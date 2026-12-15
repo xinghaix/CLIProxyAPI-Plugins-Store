@@ -4,9 +4,9 @@
     {
       "id": "anthropic-relay-compat",
       "name": "Anthropic Relay Compat",
-      "description": "Experimental: restores signed thinking blocks for streamed sequential tool calls on a selected Claude Messages credential and model. Tested with CPA v8.1.27.",
+      "description": "Experimental: restores signed thinking blocks for streamed sequential tool calls using Claude Messages credential lists and model patterns. Tested with CPA v8.1.27.",
       "author": "xinghaix",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
       "logo": "",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",
@@ -22,44 +22,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_linux_amd64.zip",
-            "sha256": "1d2edd14647f2f03213a9b4949e1012f39cbcd5f5484b90024b3a12bf08f9bc6",
-            "size": 4166971
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_linux_amd64.zip",
+            "sha256": "d3e5a090b13e9b91eca0fce16d26404053e43e22bd6287cf032526bc6a5f9442",
+            "size": 4174213
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_linux_arm64.zip",
-            "sha256": "fddda7e1456f6e0af54ba12a5433dded44708f77707ea97a9c5cd7ee426d2983",
-            "size": 3778725
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_linux_arm64.zip",
+            "sha256": "7a5d4527209c0f7965ea92d202710b7b2d0bdc57c7caa336a2852f17e038221b",
+            "size": 3783991
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_darwin_amd64.zip",
-            "sha256": "02110d82fa000a127d4f57c8b3c6effa1dbde4d3ccf8ad5ddea3a75352917b46",
-            "size": 2284958
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_darwin_amd64.zip",
+            "sha256": "dfcd0f55bfb628dbfbadaaaeec70fa803735b131dc9d99b7f9f1ae0c3f61ee0c",
+            "size": 2287855
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_darwin_arm64.zip",
-            "sha256": "5fb3a7d9a458d6c8903e9578d0828af727ff13f637af342b966b8bfc2238ec35",
-            "size": 2108886
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_darwin_arm64.zip",
+            "sha256": "a319b73dded58333a94ac0c5156542b92242e9aaaf1746f60f57b4f8681945a1",
+            "size": 2112151
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_windows_amd64.zip",
-            "sha256": "354bcd29d2c0cdde4bee3edd37f08fb550207384314a6148a8005772fb62f1b7",
-            "size": 4043042
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_windows_amd64.zip",
+            "sha256": "ec63a281bd814ffc94dd0137aa4a13cca6debc80201827ad030d7a4c126a2b9b",
+            "size": 4047630
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_windows_arm64.zip",
-            "sha256": "dfc2ebbbfa67a7b4a8e549eab4b7722e0dc339a22f810af45d707a53d01e9d27",
-            "size": 3625658
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.2.0/anthropic-relay-compat_0.2.0_windows_arm64.zip",
+            "sha256": "2ce5b23dbe8f5e454da8acaddd5fa36b0fc273d68640de04988ed6b1648e2469",
+            "size": 3629776
           }
         ]
       }
