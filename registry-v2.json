@@ -2,6 +2,69 @@
   "schema_version": 2,
   "plugins": [
     {
+      "id": "anthropic-relay-compat",
+      "name": "Anthropic Relay Compat",
+      "description": "Experimental: restores signed thinking blocks for streamed sequential tool calls on a selected Claude Messages credential and model. Tested with CPA v8.1.27.",
+      "author": "xinghaix",
+      "version": "0.1.0",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",
+      "license": "MIT",
+      "tags": [
+        "anthropic",
+        "thinking",
+        "tool-use"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_linux_amd64.zip",
+            "sha256": "1d2edd14647f2f03213a9b4949e1012f39cbcd5f5484b90024b3a12bf08f9bc6",
+            "size": 4166971
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_linux_arm64.zip",
+            "sha256": "fddda7e1456f6e0af54ba12a5433dded44708f77707ea97a9c5cd7ee426d2983",
+            "size": 3778725
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_darwin_amd64.zip",
+            "sha256": "02110d82fa000a127d4f57c8b3c6effa1dbde4d3ccf8ad5ddea3a75352917b46",
+            "size": 2284958
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_darwin_arm64.zip",
+            "sha256": "5fb3a7d9a458d6c8903e9578d0828af727ff13f637af342b966b8bfc2238ec35",
+            "size": 2108886
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_windows_amd64.zip",
+            "sha256": "354bcd29d2c0cdde4bee3edd37f08fb550207384314a6148a8005772fb62f1b7",
+            "size": 4043042
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/anthropic-relay-compat-v0.1.0/anthropic-relay-compat_0.1.0_windows_arm64.zip",
+            "sha256": "dfc2ebbbfa67a7b4a8e549eab4b7722e0dc339a22f810af45d707a53d01e9d27",
+            "size": 3625658
+          }
+        ]
+      }
+    },
+    {
       "id": "developer-role-normalizer",
       "name": "Developer Role Normalizer",
       "description": "Converts developer message roles to system for OpenAI-compatible providers (e.g. DeepSeek) that do not recognize the developer role.",
