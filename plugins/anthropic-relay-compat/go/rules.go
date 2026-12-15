@@ -14,13 +14,15 @@ type rule struct {
 
 type ruleSet map[string][]*regexp.Regexp
 
-func parseRules(raw []byte) (ruleSet, error) {
-	var cfg struct {
-		Index string `yaml:"auth-index"`
-		Model string `yaml:"model"`
-		Rules []rule `yaml:"rules"`
-	}
-	if yaml.Unmarshal(raw, &cfg) != nil {
+type config struct {
+	Diagnostics bool   `yaml:"diagnostics"`
+	Index       string `yaml:"auth-index"`
+	Model       string `yaml:"model"`
+	Rules       []rule `yaml:"rules"`
+}
+
+func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
+	if yaml.Unmarshal(raw, cfg) != nil {
 		return nil, fmt.Errorf("invalid relay config")
 	}
 	legacy := cfg.Index != "" || cfg.Model != ""
