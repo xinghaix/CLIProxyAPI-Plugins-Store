@@ -8,7 +8,7 @@ This is a third-party plugin store repository for [CLIProxyAPI](https://github.c
 
 | Plugin | Description |
 |--------|-------------|
-| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | Experimental: restores signed thinking blocks for streaming sequential tool calls on a selected credential and model. Tested with CPA v8.1.27. |
+| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | Experimental: restores signed thinking blocks for streaming sequential tool calls using credential lists and model patterns. Tested with CPA v8.1.27. |
 | [developer-role-normalizer](plugins/developer-role-normalizer/) | Converts the unsupported `developer` message role to `system` for selected OpenAI-compatible providers such as DeepSeek. |
 | [cpa-manager-plus](plugins/cpa-manager-plus/) | In-process local Runtime providing Manager Plus dashboard, usage analytics, monitoring, account inspection, and Codex quota window keeper inside CPA. |
 | [codex-oauth-base-url](plugins/codex-oauth-base-url/) | Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream without patching CPA. Inference requests only; login and token refresh still use the fixed `auth.openai.com` endpoints. |

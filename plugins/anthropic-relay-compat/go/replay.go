@@ -24,12 +24,12 @@ type entry struct {
 var mu sync.Mutex
 var active map[string]*attempt
 var saved map[digest]entry
-var index, model string
+var rules ruleSet
 
-func reset(id, m string) {
+func reset(next ruleSet) {
 	mu.Lock()
 	defer mu.Unlock()
-	index, model = id, m
+	rules = next
 	active = map[string]*attempt{}
 	saved = map[digest]entry{}
 }
@@ -44,7 +44,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	defer mu.Unlock()
 	delete(active, r.RequestID)
 	id, _ := r.Metadata["selected_auth_index"].(string)
-	if id == "" || id != index || r.Model == "" || r.Model != model || r.SourceFormat != "claude" || r.ToFormat != "claude" || r.RequestID == "" || r.CallerScope == "" || !r.Stream || len(r.Body) > 4<<20 {
+	if r.SourceFormat != "claude" || r.ToFormat != "claude" || r.RequestID == "" || r.CallerScope == "" || !r.Stream || len(r.Body) > 4<<20 || !rules.matches(id, r.Model) {
 		return nil
 	}
 	var body obj
@@ -66,7 +66,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 			delete(saved, k)
 		}
 	}
-	prefix := hash([]any{id, model, r.CallerScope, body["system"], body["tools"]})
+	prefix := hash([]any{id, r.Model, r.CallerScope, body["system"], body["tools"]})
 	changed := false
 	for i, raw := range msgs {
 		m, ok := raw.(obj)
