@@ -1,4 +1,4 @@
-# anthropic-relay-compat · 0.2.0 实验版
+# anthropic-relay-compat · 0.2.1 实验版
 
 实验版，建议先在隔离环境验证。使用 CPA v8.1.27 的插件 SDK，不适用于 CPA v7。针对客户端会移除原始签名的 Claude Messages 串行与并行工具调用。按 CPA 调度后的 `selected_auth_index` 和实际上游模型匹配，不依赖别名。API Key 和认证文件共用索引机制；不是提供商名称或密钥。仅处理 Claude → Claude 的流式和非流式请求，Codex 和 OpenAI 均不处理。需给各调用方分配独立 CPA 客户端密钥；共享密钥不能隔离终端用户。
 
@@ -20,7 +20,7 @@ plugins:
 
 兼容 v0.1.0 旧字段 `auth-index` 和 `model`（单值精确匹配）。迁移时删除旧字段再填写规则；不能混用两套非空配置。空配置不处理请求。错误配置拒绝加载，更新后检查 CPA 日志确认重载成功。
 
-在 go/ 下运行 `go test -race ./...`、`go build -buildmode=c-shared -o anthropic-relay-compat-v0.2.0.so .`。只在 Linux amd64、CPA v8.1.27 验证。ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 LICENSE.upstream。
+在 go/ 下运行 `go test -race ./...`、`go build -buildmode=c-shared -o anthropic-relay-compat-v0.2.1.so .`。只在 Linux amd64、CPA v8.1.27 验证。ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 LICENSE.upstream。
 
 临时缓存原始签名思考块，不写日志或磁盘。按 caller scope、凭证索引、模型、system、tools、可见历史和工具 ID/参数匹配，要求紧随对应 tool_result。仅处理前置带签名 thinking、文本和一个或多个 tool_use，下一条用户消息必须包含全部对应结果（顺序不限）。缓存还区分 metadata；匹配时忽略 system、工具定义与消息内容块顶层的 cache_control 位置变化，以及工具块默认的 `caller: {type: direct}` 有无差异；仍校验工具输入、ID 和其他调用方信息。不支持普通纯文本轮次、redacted_thinking 或被重写的历史。签名有效期由上游决定；本地可回放窗口 5 分钟，过期在下一次匹配请求清理，重载清空。最多 128 项、16 个在途请求，单响应 256 KiB、请求 4 MiB。未命中不干预，不保证上游接受。原型全局锁与逐块 RPC 未做负载验证。
 

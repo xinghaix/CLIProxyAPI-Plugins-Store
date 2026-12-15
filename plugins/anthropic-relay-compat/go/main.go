@@ -122,7 +122,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { reset(nil, false) }
 
-var pluginVersion = "0.2.0"
+var pluginVersion = "0.2.1"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	switch method {
