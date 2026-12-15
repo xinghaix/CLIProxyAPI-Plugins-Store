@@ -1,6 +1,18 @@
 {
   "plugins": [
     {
+      "id": "anthropic-relay-compat",
+      "name": "Anthropic Relay Compat",
+      "description": "Experimental: restores signed thinking blocks for streamed sequential tool calls on a selected Claude Messages credential and model. Tested with CPA v8.1.27.",
+      "author": "xinghaix",
+      "version": "0.1.0",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",
+      "license": "MIT",
+      "tags": ["anthropic", "thinking", "tool-use"]
+    },
+    {
       "id": "developer-role-normalizer",
       "name": "Developer Role Normalizer",
       "description": "Converts developer message roles to system for OpenAI-compatible providers (e.g. DeepSeek) that do not recognize the developer role.",
