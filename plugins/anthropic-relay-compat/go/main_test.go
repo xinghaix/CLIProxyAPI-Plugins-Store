@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	"log"
 	"testing"
 )
 
@@ -84,7 +85,7 @@ func TestRejectUnsafeRules(t *testing.T) {
 func TestProtocolAndReload(t *testing.T) {
 	configureTest(t, `rules: [{auth-indexes: [a],models: ['*']}]`)
 	r := pluginapi.RequestInterceptRequest{RequestID: "scope", Metadata: map[string]any{"selected_auth_index": "a"}, CallerScope: "user", Model: "m", SourceFormat: "claude", ToFormat: "claude", Stream: true, Body: []byte(`{"messages":[]}`)}
-	for _, change := range []func(*pluginapi.RequestInterceptRequest){func(q *pluginapi.RequestInterceptRequest) { q.ToFormat = "codex" }, func(q *pluginapi.RequestInterceptRequest) { q.SourceFormat = "openai" }, func(q *pluginapi.RequestInterceptRequest) { q.Stream = false }, func(q *pluginapi.RequestInterceptRequest) { q.CallerScope = "" }} {
+	for _, change := range []func(*pluginapi.RequestInterceptRequest){func(q *pluginapi.RequestInterceptRequest) { q.ToFormat = "codex" }, func(q *pluginapi.RequestInterceptRequest) { q.SourceFormat = "openai" }, func(q *pluginapi.RequestInterceptRequest) { q.CallerScope = "" }} {
 		q := r
 		change(&q)
 		after(q)
@@ -99,5 +100,83 @@ func TestProtocolAndReload(t *testing.T) {
 	configureTest(t, `rules: []`)
 	if len(active) != 0 || len(saved) != 0 {
 		t.Fatal("stale cache")
+	}
+}
+func TestToolReplay(t *testing.T) {
+	const signed = `{"type":"thinking","thinking":"private","signature":"fixture"}`
+	const one = `{"type":"tool_use","id":"a","name":"f","input":{"n":1}}`
+	const responseOne = `{"type":"tool_use","id":"a","name":"f","input":{"n":1},"caller":{"type":"direct"}}`
+	const two = `{"type":"tool_use","id":"b","name":"f","input":{"n":2}}`
+	const results = `{"type":"tool_result","tool_use_id":"b"},{"type":"tool_result","tool_use_id":"a"}`
+	for _, stream := range []bool{true, false} {
+		t.Run(map[bool]string{true: "stream", false: "json"}[stream], func(t *testing.T) {
+			configureTest(t, `rules: [{auth-indexes: [api], models: ['*']}]`)
+			r := pluginapi.RequestInterceptRequest{RequestID: "first", Metadata: map[string]any{"selected_auth_index": "api"}, CallerScope: "user", Model: "m", SourceFormat: "claude", ToFormat: "claude", Stream: stream, Body: []byte(`{"messages":[{"role":"user","content":"go"}]}`)}
+			after(r)
+			if stream {
+				chunk("first", []byte("data: {\"type\":\"message_start\"}\n\n"))
+				for i, b := range []string{signed, responseOne, two} {
+					var block obj
+					decode([]byte(b), &block)
+					args := block["input"]
+					if args != nil {
+						block["input"] = obj{}
+					}
+					emit := func(e obj) {
+						e["index"] = i
+						data, _ := json.Marshal(e)
+						chunk("first", []byte("data: "+string(data)+"\n\n"))
+					}
+					emit(obj{"type": "content_block_start", "content_block": block})
+					if args != nil {
+						raw, _ := json.Marshal(args)
+						emit(obj{"type": "content_block_delta", "delta": obj{"type": "input_json_delta", "partial_json": string(raw)}})
+					}
+					emit(obj{"type": "content_block_stop"})
+				}
+				chunk("first", []byte("event: message_stop\ndata: {\"type\":\"message_"))
+				chunk("first", []byte("stop\"}\n\n"))
+			} else {
+				raw, _ := json.Marshal(pluginapi.ResponseInterceptRequest{RequestID: "first", Kind: "execution", StatusCode: 200, Body: []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[` + signed + `,` + responseOne + `,` + two + `]}`)})
+				reply, err := handleMethod(pluginabi.MethodResponseInterceptAfter, raw)
+				if err != nil || !bytes.Contains(reply, []byte(`"ok":true`)) {
+					t.Fatal("response hook unavailable")
+				}
+			}
+			r.RequestID = "second"
+			r.Body = []byte(`{"messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + one + `,` + two + `]},{"role":"user","content":[` + results + `]}]}`)
+			for _, bad := range [][]byte{bytes.Replace(r.Body, []byte(results), []byte(`{"type":"tool_result","tool_use_id":"b"}`), 1), bytes.Replace(r.Body, []byte(`"n":1`), []byte(`"n":3`), 1), bytes.Replace(r.Body, []byte(`"messages"`), []byte(`"metadata":{"user_id":"different"},"messages"`), 1)} {
+				q := r
+				q.Body = bad
+				if len(after(q)) != 0 {
+					t.Error("unsafe replay")
+				}
+			}
+			if !bytes.Contains(after(r), []byte(`"signature":"fixture"`)) {
+				t.Fatal("missing parallel replay")
+			}
+			r.Body = bytes.Replace(r.Body, []byte(`"id":"b"`), []byte(`"cache_control":{"type":"ephemeral"},"id":"b"`), 1)
+			if !bytes.Contains(after(r), []byte(`"signature":"fixture"`)) {
+				t.Error("cache marker prevented replay")
+			}
+		})
+	}
+}
+func TestDiagnostics(t *testing.T) {
+	var out bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(prev)
+	r := pluginapi.RequestInterceptRequest{RequestID: "secret", CallerScope: "secret", SourceFormat: "claude", ToFormat: "claude", Model: "secret", Metadata: map[string]any{"selected_auth_index": "secret"}, Body: []byte(`{"messages":[]}`)}
+	const config = `rules: [{auth-indexes: [secret],models: ['*']}]`
+	configureTest(t, config)
+	after(r)
+	if out.Len() != 0 {
+		t.Fatal("default must be quiet")
+	}
+	configureTest(t, "diagnostics: true\n"+config)
+	after(r)
+	if !bytes.Contains(out.Bytes(), []byte("rule_hit")) || bytes.Contains(out.Bytes(), []byte("secret")) {
+		t.Fatal("missing or unsafe log")
 	}
 }

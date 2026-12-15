@@ -3,7 +3,7 @@
     {
       "id": "anthropic-relay-compat",
       "name": "Anthropic Relay Compat",
-      "description": "Experimental: restores signed thinking blocks for streamed sequential tool calls using Claude Messages credential lists and model patterns. Tested with CPA v8.1.27.",
+      "description": "Experimental: restores signed thinking blocks for streaming and non-streaming sequential or parallel tool calls using Claude Messages credential lists and model patterns. Tested with CPA v8.1.27.",
       "author": "xinghaix",
       "version": "0.2.0",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
