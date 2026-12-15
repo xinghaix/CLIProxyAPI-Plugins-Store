@@ -42,7 +42,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-	"gopkg.in/yaml.v3"
 )
 
 type envelope struct {
@@ -119,23 +118,24 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 }
 
 //export cliproxyPluginShutdown
-func cliproxyPluginShutdown() { reset("", "") }
+func cliproxyPluginShutdown() { reset(nil) }
 
-var pluginVersion = "0.1.0"
+var pluginVersion = "0.2.0"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		var req lifecycleRequest
-		var cfg struct {
-			Index string `yaml:"auth-index"`
-			Model string `yaml:"model"`
-		}
-		if json.Unmarshal(raw, &req) != nil || req.SchemaVersion < pluginabi.SchemaVersion || yaml.Unmarshal(req.ConfigYAML, &cfg) != nil {
+		if json.Unmarshal(raw, &req) != nil || req.SchemaVersion < pluginabi.SchemaVersion {
 			return nil, fmt.Errorf("unsupported schema or invalid config")
 		}
-		reset(cfg.Index, cfg.Model)
-		return okEnvelope(registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{Name: "anthropic-relay-compat", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store"}, Capabilities: registrationCapability{RequestInterceptor: true, Stream: true, RequestLifecyclePlugin: true}})
+		rules, err := parseRules(req.ConfigYAML)
+		if err != nil {
+			return nil, err
+		}
+		reset(rules)
+		return okEnvelope(registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{Name: "anthropic-relay-compat", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}}}, Capabilities: registrationCapability{RequestInterceptor: true, Stream: true, RequestLifecyclePlugin: true}})
 	case pluginabi.MethodRequestInterceptBefore:
 		return okEnvelope(pluginapi.RequestInterceptResponse{})
 	case pluginabi.MethodRequestInterceptAfter:

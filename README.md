@@ -8,7 +8,7 @@
 
 | 插件 | 说明 |
 |------|------|
-| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | 实验版：为指定凭证和模型恢复流式串行工具调用的 Thinking 签名块，已在 CPA v8.1.27 验证。 |
+| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | 实验版：按多凭证和模型通配规则恢复流式串行工具调用的 Thinking 签名块，已在 CPA v8.1.27 验证。 |
 | [developer-role-normalizer](plugins/developer-role-normalizer/) | 将不兼容上游里的 `developer` 消息角色转换为 `system`，主要面向 DeepSeek 等 OpenAI-compatible provider。 |
 | [cpa-manager-plus](plugins/cpa-manager-plus/) | 在 CPA 管理端提供 Manager Plus 风格的仪表盘、用量分析、请求监控、账号巡检、Codex 额度窗口保活与配置页，并在本地 Runtime 运行。 |
 | [codex-oauth-base-url](plugins/codex-oauth-base-url/) | 改写 Codex OAuth（ChatGPT 订阅账号）凭据的上游 base URL，让 Codex 账号指向自建或第三方上游，无需修改 CPA 源码。只影响推理请求；登录与 token 刷新仍走 `auth.openai.com` 固定地址。 |
