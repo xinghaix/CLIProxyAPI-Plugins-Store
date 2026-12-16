@@ -14,6 +14,7 @@ import (
 type obj = map[string]any
 type digest = [32]byte
 type attempt struct {
+	link    *translation
 	stream  bool
 	prefix  digest
 	expires time.Time
@@ -58,8 +59,21 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	defer mu.Unlock()
 	delete(active, r.RequestID)
 	id, _ := r.Metadata["selected_auth_index"].(string)
-	if r.SourceFormat != "claude" || r.ToFormat != "claude" || r.RequestID == "" || r.CallerScope == "" || len(r.Body) > 4<<20 {
-		trace(r.RequestID, "ineligible")
+	reason := ""
+	switch {
+	case r.Metadata["_count_tokens_operation"] == true:
+		reason = "ineligible_count_tokens"
+	case r.ToFormat != "claude":
+		reason = "ineligible_target_format"
+	case r.RequestID == "":
+		reason = "ineligible_request_id"
+	case r.CallerScope == "":
+		reason = "ineligible_caller_scope"
+	case len(r.Body) > 4<<20:
+		reason = "ineligible_body_size"
+	}
+	if reason != "" {
+		trace(r.RequestID, reason)
 		return nil
 	}
 	if !rules.matches(id, r.Model) {
@@ -67,14 +81,6 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 		return nil
 	}
 	trace(r.RequestID, "rule_hit")
-	var body obj
-	if !decode(r.Body, &body) {
-		return nil
-	}
-	msgs, ok := body["messages"].([]any)
-	if !ok {
-		return nil
-	}
 	now := time.Now()
 	for k, v := range active {
 		if now.After(v.expires) {
@@ -86,7 +92,32 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 			delete(saved, k)
 		}
 	}
-	prefix := hash([]any{id, r.Model, r.CallerScope, body["metadata"], stable(body["system"]), stable(body["tools"])})
+	var body obj
+	if !decode(r.Body, &body) || body == nil {
+		return nil
+	}
+	scope := hash([]any{id, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
+	a := &attempt{stream: r.Stream, expires: now.Add(2 * time.Minute)}
+	if len(active) < 16 {
+		active[r.RequestID] = a
+	} else {
+		trace(r.RequestID, "inflight_limit")
+		if r.SourceFormat != "claude" {
+			return nil
+		}
+	}
+	if r.SourceFormat != "claude" {
+		return bridge(r, body, a, scope)
+	}
+	return replay(r.RequestID, body, a, scope)
+}
+func replay(requestID string, body obj, a *attempt, scope digest) []byte {
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		delete(active, requestID)
+		return nil
+	}
+	prefix := hash([]any{scope, body["metadata"], stable(body["system"]), stable(body["tools"])})
 	changed := false
 	miss := false
 	for i, raw := range msgs {
@@ -111,24 +142,20 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 		if next["role"] != "user" || len(blocks) == 0 {
 			continue
 		}
-		trace(r.RequestID, "cache_hit")
+		trace(requestID, "cache_hit")
 		if complete(blocks, results) {
 			m["content"] = append(append([]any{}, v.signed...), blocks...)
 			changed = true
 		} else {
-			trace(r.RequestID, "result_mismatch")
+			trace(requestID, "result_mismatch")
 		}
 	}
 	if miss {
-		trace(r.RequestID, "cache_miss")
+		trace(requestID, "cache_miss")
 	}
-	if len(active) < 16 {
-		active[r.RequestID] = &attempt{stream: r.Stream, prefix: prefix, expires: now.Add(2 * time.Minute)}
-	} else {
-		trace(r.RequestID, "inflight_limit")
-	}
+	a.prefix = prefix
 	if changed {
-		trace(r.RequestID, "restored")
+		trace(requestID, "restored")
 		out, _ := json.Marshal(body)
 		return out
 	}
@@ -208,8 +235,12 @@ func (a *attempt) stopped() bool {
 func capture(id string, b []byte, stream bool) {
 	mu.Lock()
 	defer mu.Unlock()
-	a := active[id]
-	if a == nil || a.stream != stream {
+	if a := active[id]; a != nil && a.link == nil {
+		captureLocked(id, a, b, stream)
+	}
+}
+func captureLocked(id string, a *attempt, b []byte, stream bool) {
+	if a.stream != stream {
 		return
 	}
 	if len(a.events)+len(b) > 256<<10 || time.Now().After(a.expires) {
