@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"gopkg.in/yaml.v3"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -101,4 +102,52 @@ func (rules ruleSet) matches(id, model string) bool {
 		}
 	}
 	return false
+}
+
+func configEqual(a, b config) bool {
+	if a.Limits != b.Limits || a.Diagnostics != b.Diagnostics || a.Index != b.Index || a.Model != b.Model || a.legacy != b.legacy || len(a.Rules) != len(b.Rules) {
+		return false
+	}
+	for i := range a.Rules {
+		if !slices.Equal(a.Rules[i].Indexes, b.Rules[i].Indexes) || !slices.Equal(a.Rules[i].Models, b.Rules[i].Models) {
+			return false
+		}
+	}
+	return true
+}
+
+func ruleModels(cfg config) map[string][]string {
+	out := make(map[string][]string, len(cfg.Rules))
+	for _, r := range cfg.Rules {
+		for _, id := range r.Indexes {
+			out[id] = append(out[id], r.Models...)
+		}
+	}
+	return out
+}
+
+// narrowedAuthIndexes returns every auth-index present in oldCfg whose model
+// match set is not strictly preserved in newCfg (removed or modified rules).
+func narrowedAuthIndexes(oldCfg, newCfg config) []string {
+	oldMap := ruleModels(oldCfg)
+	newMap := ruleModels(newCfg)
+	var narrowed []string
+	for id, oldModels := range oldMap {
+		if oldCfg.legacy != newCfg.legacy {
+			narrowed = append(narrowed, id)
+			continue
+		}
+		newModels, ok := newMap[id]
+		if !ok {
+			narrowed = append(narrowed, id)
+			continue
+		}
+		for _, m := range oldModels {
+			if !slices.Contains(newModels, m) {
+				narrowed = append(narrowed, id)
+				break
+			}
+		}
+	}
+	return narrowed
 }

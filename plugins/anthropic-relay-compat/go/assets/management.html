@@ -590,7 +590,7 @@
         </svg>
         <div>
           <h1>Anthropic Relay Compat</h1>
-          <p class="brand-meta" id="version-meta">v0.3.1</p>
+          <p class="brand-meta" id="version-meta">v0.3.2</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -873,6 +873,7 @@
             capture_expired: "清理超时未完成的在途采集记录",
             capture_budget: "全局 32 MiB 流式缓冲预算不足，已放弃采集",
             cache_expired: "清理超过 cache-ttl 的过期签名缓存",
+            reconfigured: "插件配置已热更新（保留匹配规则的签名缓存与在途采集）",
             cache_evicted: "签名缓存达到上限，按 LRU 自动淘汰最旧条目",
             cache_full: "单条签名超过缓存总预算，未能写入",
             inflight_limit: "并发在途请求达到上限 (64)",
@@ -956,6 +957,7 @@
             capture_expired: "Swept expired in-flight capture attempt",
             capture_budget: "Shared 32 MiB stream buffer budget exhausted",
             cache_expired: "Swept cached entry past cache-ttl",
+            reconfigured: "Plugin config hot-reloaded (preserved cache and in-flight captures for matching rules)",
             cache_evicted: "Evicted least-recently-used cached entry to stay within cap",
             cache_full: "Entry exceeded cache budget",
             inflight_limit: "Reached max concurrent in-flight limit (64)",
@@ -1254,7 +1256,7 @@
 
         const cLine = document.getElementById("counters-line");
         cLine.replaceChildren();
-        for (const k of ["rule_hit", "translated", "captured", "restored", "cache_hit_turn", "no_signed_tool", "capture_timeout", "capture_oversize", "cache_evicted"]) {
+        for (const k of ["rule_hit", "translated", "captured", "restored", "cache_hit_turn", "reconfigure_noop", "no_signed_tool", "capture_timeout", "capture_oversize", "cache_evicted"]) {
           if (!c[k]) continue;
           const span = document.createElement("span");
           span.textContent = `${k}: `;
@@ -1267,13 +1269,13 @@
 
       function eventCategory(ev) {
         if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
-        if (ev === "captured" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired") return "capture";
+        if (ev === "captured" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured") return "capture";
         if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
         return "skip";
       }
 
       function eventTone(ev) {
-        if (ev === "restored" || ev === "captured" || ev === "cache_hit" || ev === "cache_hit_turn") return "ev-ok";
+        if (ev === "restored" || ev === "captured" || ev === "cache_hit" || ev === "cache_hit_turn" || ev === "reconfigured") return "ev-ok";
         if (ev === "capture_timeout" || ev === "capture_oversize" || ev === "capture_budget" || ev === "cache_full" || ev === "inflight_limit") return "ev-danger";
         if (ev === "result_mismatch" || ev === "no_function_tool" || ev === "ambiguous" || ev === "capture_expired" || ev === "cache_miss_empty") return "ev-warn";
         return "";

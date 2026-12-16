@@ -150,8 +150,8 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope dig
 			break
 		}
 		mu.Lock()
-		if configGen != startGen || len(active) >= maxActiveAttempts {
-			if configGen == startGen && len(active) >= maxActiveAttempts {
+		if configGen != startGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) || len(active) >= maxActiveAttempts {
+			if configGen == startGen && a.ruleGen > authInvalidGen[a.authID] && rules.matches(a.authID, a.model) && len(active) >= maxActiveAttempts {
 				traceLocked(r.RequestID, "inflight_limit")
 			}
 			mu.Unlock()
@@ -236,7 +236,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		return clean
 	}
 	a = active[id]
-	if a == nil || a.link == nil || a.link.token != token || a.link.source != r.FromFormat {
+	if a == nil || a.link == nil || a.link.token != token || a.link.source != r.FromFormat || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 		mu.Unlock()
 		clean, _ := json.Marshal(body)
 		return clean
@@ -406,14 +406,14 @@ func observeByToken(token, toFormat string, stream bool, body []byte) {
 		a.stream = true
 		effectiveStream = true
 	}
-	finished, callerKey, scope, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, effectiveStream)
+	finished, authID, model, callerKey, scope, prefix, blocks, curGen, startRuleGen, ttl := consumeLocked(id, a, b, effectiveStream)
 	if !stream && !finished {
 		deleteActiveLocked(id)
 	}
 	mu.Unlock()
 
 	if finished {
-		finalizeCapture(id, callerKey, scope, prefix, blocks, b, effectiveStream, curGen, ttl)
+		finalizeCapture(id, authID, model, callerKey, scope, prefix, blocks, b, effectiveStream, curGen, startRuleGen, ttl)
 	}
 }
 

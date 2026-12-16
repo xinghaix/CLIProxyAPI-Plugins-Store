@@ -175,9 +175,9 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 }
 
 //export cliproxyPluginShutdown
-func cliproxyPluginShutdown() { reset(nil, config{}) }
+func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.1"
+var pluginVersion = "0.3.2"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -194,7 +194,11 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		reset(parsedRules, cfg)
+		if method == pluginabi.MethodPluginRegister {
+			reset(parsedRules, cfg)
+		} else {
+			reconfigure(parsedRules, cfg)
+		}
 		return okEnvelope(registration{
 			SchemaVersion: pluginabi.SchemaVersion,
 			Metadata: pluginapi.Metadata{
