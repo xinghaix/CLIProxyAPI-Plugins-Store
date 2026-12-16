@@ -6,7 +6,7 @@
       "name": "Anthropic Relay Compat",
       "description": "Experimental: restores signed thinking blocks for upstream Anthropic Messages tool calls across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Gemini), with lock-light streaming fast paths, LRU cache eviction, and an embedded management UI. Tested with CPA v8.1.27.",
       "author": "xinghaix",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/anthropic-relay-compat/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",
@@ -23,44 +23,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_linux_amd64.zip",
-            "sha256": "f8b24e2c83ff01520f7e2777f89753e8d77629daa48d486bcb099a69b831e111",
-            "size": 4328640
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_linux_amd64.zip",
+            "sha256": "2d5acb0fcfe3ae378ff97c3b3023a97f5fc4c5b08009bbda07a09a4a8efdc39f",
+            "size": 4353568
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_linux_arm64.zip",
-            "sha256": "f6f4de14a843a0511255defd4b2e10c13c56ca4987ae14d6ded9d79c2287fd6f",
-            "size": 3927609
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_linux_arm64.zip",
+            "sha256": "e64f9dcdfe5d5eac0d5192fdc8341cac6d068e79ff8d6c1a14507ca2e356952d",
+            "size": 3951128
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_darwin_amd64.zip",
-            "sha256": "a2d1d7976d7a8a8cf5b22de07558717dfec0149a36369d19f9740664185b1c9f",
-            "size": 2387347
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_darwin_amd64.zip",
+            "sha256": "ffe9806eaefb71cfa882c12d533fb6dfff656f1af55371baf3962dd10e2b9fe1",
+            "size": 2405573
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_darwin_arm64.zip",
-            "sha256": "fb30a921fa992cd07140924fdd8c3d96b83037991a00916f860ef0e0b6b49af3",
-            "size": 2206420
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_darwin_arm64.zip",
+            "sha256": "c7da23fe0dee0e2392763e5063aeebd5629c929a95eb0b24b8be56fcbb4b8773",
+            "size": 2222289
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_windows_amd64.zip",
-            "sha256": "bdb7724bd5f4e69c22aa6d152e13b13d60661cb4cc91e3dc93359fb981f66b76",
-            "size": 4198449
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_windows_amd64.zip",
+            "sha256": "2aed5a6f8c9b74dc723b13c51458feb252de68cd0fdc4f8998a0155a324af042",
+            "size": 4219298
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.2/anthropic-relay-compat_0.3.2_windows_arm64.zip",
-            "sha256": "2056937aea8f511023b5ad819bf0286b87d72fe716d736551092f5a7186e0b3d",
-            "size": 3768659
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/anthropic-relay-compat-v0.3.3/anthropic-relay-compat_0.3.3_windows_arm64.zip",
+            "sha256": "d38e4c293bb657c5f503ae9f5c99f3ae888e2f0d95f8a6ec9cade86b6705279a",
+            "size": 3791302
           }
         ]
       }
