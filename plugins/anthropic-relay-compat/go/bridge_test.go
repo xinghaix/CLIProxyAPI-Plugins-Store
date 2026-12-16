@@ -6,6 +6,8 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -23,7 +25,8 @@ func callPluginJSON(t *testing.T, method string, x any) []byte {
 	return out.Body
 }
 
-func TestTranslatedReplay(t *testing.T) {
+func TestTranslatedReplay(t *testing.T) { synctest.Test(t, translatedReplay) }
+func translatedReplay(t *testing.T) {
 	configureTest(t, `rules: [{auth-indexes: [abc],models: ['*']}]`)
 	r := pluginapi.RequestInterceptRequest{
 		ToFormat:     "claude",
@@ -60,6 +63,7 @@ func TestTranslatedReplay(t *testing.T) {
 	}
 	a, _ := turn("a", "one", "")
 	b, _ := turn("b", "two", "")
+	time.Sleep(122 * time.Second) // Simulated CPA response latency.
 	if bytes.Equal(a, b) {
 		t.Fatal("colliding requests")
 	}
@@ -72,14 +76,15 @@ func TestTranslatedReplay(t *testing.T) {
 			ToFormat:        "openai",
 			Model:           "m",
 			OriginalRequest: x.src,
-			Body:            []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"part","signature":"` + x.sig + `"},{"type":"tool_use","id":"t1","name":"f","input":{}}]}`),
+			Body:            []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"` + strings.Repeat("p", 300<<10) + `","signature":"` + x.sig + `"},{"type":"tool_use","id":"t1","name":"f","input":{}}]}`),
 		})
 	}
+	time.Sleep(10 * time.Minute)
 	const history = `,{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"OK"}]}`
 	for scope, sig := range map[string]string{"one": "first", "two": "second", "other": ""} {
 		_, out := turn("next"+scope, scope, history)
 		if bytes.Contains(out, []byte(`"signature"`)) != (sig != "") || !bytes.Contains(out, []byte(sig)) {
-			t.Fatalf("scope %s got %s", scope, out)
+			t.Fatalf("unexpected signature for scope %s", scope)
 		}
 	}
 }
