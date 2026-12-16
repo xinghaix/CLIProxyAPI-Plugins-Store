@@ -43,7 +43,7 @@ func TestScopedReplay(t *testing.T) {
 func configureTest(t *testing.T, config string) {
 	t.Helper()
 	raw, _ := json.Marshal(lifecycleRequest{SchemaVersion: pluginabi.SchemaVersion, ConfigYAML: []byte(config)})
-	if _, err := handleMethod(pluginabi.MethodPluginReconfigure, raw); err != nil {
+	if _, err := handleMethod(pluginabi.MethodPluginRegister, raw); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -32,10 +32,13 @@ const (
 type attempt struct {
 	link      *translation
 	stream    bool
+	authID    string
+	model     string
 	callerKey digest
 	scope     digest
 	prefix    digest
 	cacheGen  uint64
+	ruleGen   uint64
 	expires   time.Time
 	rawBytes  int
 	sse       *sseParser
@@ -45,6 +48,8 @@ type entry struct {
 	expires   time.Time
 	signed    []byte
 	seq       uint64
+	authID    string
+	model     string
 	callerKey digest
 	turnKey   digest
 }
@@ -75,8 +80,11 @@ var (
 	lruSeq                     uint64
 	configGen                  uint64
 	cacheGen                   uint64
+	ruleGen                    uint64
+	authInvalidGen             map[string]uint64
 	rules                      ruleSet
 	currentCfg                 config
+	configured                 bool
 	diagnostics                bool
 	limit                      limits
 	startedAt                  = time.Now().UTC()
@@ -100,6 +108,8 @@ func init() {
 	saved = map[digest]entry{}
 	byTurn = map[digest]turnSlot{}
 	scopeBlockedUntil = map[digest]time.Time{}
+	authInvalidGen = map[string]uint64{}
+	ruleGen = 1
 	eventCounts = map[string]uint64{}
 	recentEvents = make([]diagEvent, recentEventsCap)
 	limit = defaultLimits()
@@ -195,16 +205,30 @@ func markNormalizedLocked(a *attempt) {
 func reset(next ruleSet, cfg config) {
 	mu.Lock()
 	defer mu.Unlock()
+	resetLocked(next, cfg, true)
+}
+
+func shutdownReset() {
+	mu.Lock()
+	defer mu.Unlock()
+	resetLocked(nil, config{}, false)
+}
+
+func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	configGen++
 	cacheGen++
+	ruleGen++
+	authInvalidGen = map[string]uint64{}
 	rules = next
-	currentCfg = cloneConfig(cfg)
-	diagnostics = cfg.Diagnostics
 	if cfg.Limits.KiB > 0 {
 		limit = cfg.Limits
 	} else {
 		limit = defaultLimits()
+		cfg.Limits = limit
 	}
+	currentCfg = cloneConfig(cfg)
+	configured = isConfigured
+	diagnostics = cfg.Diagnostics
 	active = map[string]*attempt{}
 	byToken = map[string]string{}
 	saved = map[digest]entry{}
@@ -217,6 +241,90 @@ func reset(next ruleSet, cfg config) {
 	activeDirectStream.Store(0)
 	activeDirectNonStream.Store(0)
 	reconfigAt = time.Now().UTC()
+}
+
+// reconfigure applies hot config reloads without wiping cached signatures or killing
+// in-flight captures for unchanged/still-matching rules. CPA invokes MethodPluginReconfigure
+// on every config.yaml change (even unrelated keys/models/other plugins).
+func reconfigure(next ruleSet, cfg config) {
+	mu.Lock()
+	defer mu.Unlock()
+	if cfg.Limits.KiB <= 0 {
+		cfg.Limits = defaultLimits()
+	}
+	if !configured {
+		resetLocked(next, cfg, true)
+		return
+	}
+	if configEqual(currentCfg, cfg) {
+		eventCounts["reconfigure_noop"]++
+		return
+	}
+	narrowed := narrowedAuthIndexes(currentCfg, cfg)
+	if len(narrowed) > 0 {
+		ruleGen++
+		for _, authID := range narrowed {
+			authInvalidGen[authID] = ruleGen
+		}
+		if len(authInvalidGen) > maxByTurnEntries {
+			// Bound historical invalidation map; bump floor via cacheGen only on extreme churn.
+			cacheGen++
+			authInvalidGen = map[string]uint64{}
+		}
+	}
+	rules = next
+	currentCfg = cloneConfig(cfg)
+	diagnostics = cfg.Diagnostics
+	limit = cfg.Limits
+	reconfigAt = time.Now().UTC()
+	now := time.Now()
+	sweepExpiredLocked("", now)
+	maxSaveExp := now.Add(limit.TTL)
+	maxActExp := now.Add(limit.Timeout)
+	// Prune cached signatures whose rule was removed (preserving bounded eviction tombstones
+	// in byTurn), and clamp live expiries if cache-ttl was shortened.
+	var toEvict []digest
+	for k, v := range saved {
+		if !next.matches(v.authID, v.model) {
+			toEvict = append(toEvict, k)
+		} else if v.expires.After(maxSaveExp) {
+			v.expires = maxSaveExp
+			saved[k] = v
+		}
+	}
+	for _, k := range toEvict {
+		evictSavedLocked(k, now)
+	}
+	// Clamp ordinary live byTurn pointers to shortened TTL without shortening ambiguity/evicted tombstones.
+	for k, s := range byTurn {
+		if !s.ambiguous && !s.evicted && s.expires.After(maxSaveExp) {
+			s.expires = maxSaveExp
+			byTurn[k] = s
+		}
+	}
+	// Cancel in-flight captures whose rule was removed, advance ruleGen on still-matching
+	// attempts so narrowed-sibling patterns never wrongly reject them, and clamp deadlines.
+	var cancelIDs []string
+	for id, a := range active {
+		if !next.matches(a.authID, a.model) {
+			cancelIDs = append(cancelIDs, id)
+		} else {
+			if len(narrowed) > 0 && a.ruleGen <= authInvalidGen[a.authID] {
+				a.ruleGen = ruleGen + 1
+			}
+			if a.expires.After(maxActExp) {
+				a.expires = maxActExp
+			}
+		}
+	}
+	for _, id := range cancelIDs {
+		deleteActiveLocked(id)
+	}
+	if len(narrowed) > 0 {
+		// Advance ruleGen past authInvalidGen so newly started attempts for any re-added rule succeed.
+		ruleGen++
+	}
+	traceLocked("", "reconfigured")
 }
 
 func cloneConfig(cfg config) config {
@@ -461,6 +569,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	sweepExpiredLocked(r.RequestID, now)
 	curGen := configGen
 	curCacheGen := cacheGen
+	curRuleGen := ruleGen
 	curTimeout := limit.Timeout
 	if len(active) >= maxActiveAttempts {
 		traceLocked(r.RequestID, "inflight_limit")
@@ -478,7 +587,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	}
 	callerKey := hash(r.CallerScope)
 	scope := hash([]any{id, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
-	a := &attempt{stream: r.Stream, callerKey: callerKey, scope: scope, cacheGen: curCacheGen, expires: now.Add(curTimeout)}
+	a := &attempt{stream: r.Stream, authID: id, model: r.Model, callerKey: callerKey, scope: scope, cacheGen: curCacheGen, ruleGen: curRuleGen, expires: now.Add(curTimeout)}
 
 	if r.SourceFormat != "claude" {
 		return bridge(r, body, a, scope, curGen)
@@ -624,7 +733,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	}
 	now := time.Now()
 	mu.Lock()
-	if configGen != startGen {
+	if configGen != startGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 		mu.Unlock()
 		return nil
 	}
@@ -723,10 +832,10 @@ func capture(id string, b []byte, stream bool) {
 		mu.Unlock()
 		return
 	}
-	finished, callerKey, scope, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, stream)
+	finished, authID, model, callerKey, scope, prefix, blocks, curGen, startRuleGen, ttl := consumeLocked(id, a, b, stream)
 	mu.Unlock()
 	if finished {
-		finalizeCapture(id, callerKey, scope, prefix, blocks, b, stream, curGen, ttl)
+		finalizeCapture(id, authID, model, callerKey, scope, prefix, blocks, b, stream, curGen, startRuleGen, ttl)
 	}
 }
 
@@ -745,12 +854,12 @@ func rejectCaptureLocked(id string, a *attempt, n int) bool {
 
 // consumeLocked processes one chunk or non-stream response under mu.
 // When finished is true, active[id] has already been removed and caller must call finalizeCapture outside mu.
-func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool, callerKey, scope, prefix digest, blocks []any, curGen uint64, ttl time.Duration) {
+func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool, authID, model string, callerKey, scope, prefix digest, blocks []any, curGen, startRuleGen uint64, ttl time.Duration) {
 	if a.stream != stream {
-		return false, digest{}, digest{}, digest{}, nil, 0, 0
+		return false, "", "", digest{}, digest{}, digest{}, nil, 0, 0, 0
 	}
 	if rejectCaptureLocked(id, a, len(b)) {
-		return false, digest{}, digest{}, digest{}, nil, 0, 0
+		return false, "", "", digest{}, digest{}, digest{}, nil, 0, 0, 0
 	}
 	a.rawBytes += len(b)
 	if stream {
@@ -762,28 +871,31 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool,
 		if budgetExceeded {
 			deleteActiveLocked(id)
 			traceLocked(id, "capture_budget")
-			return false, digest{}, digest{}, digest{}, nil, 0, 0
+			return false, "", "", digest{}, digest{}, digest{}, nil, 0, 0, 0
 		}
 		if aborted {
 			deleteActiveLocked(id)
 			traceLocked(id, "no_signed_tool")
-			return false, digest{}, digest{}, digest{}, nil, 0, 0
+			return false, "", "", digest{}, digest{}, digest{}, nil, 0, 0, 0
 		}
 		if !done {
-			return false, digest{}, digest{}, digest{}, nil, 0, 0
+			return false, "", "", digest{}, digest{}, digest{}, nil, 0, 0, 0
 		}
 		blocks = a.sse.blocks
 	}
+	authID = a.authID
+	model = a.model
 	callerKey = a.callerKey
 	scope = a.scope
 	prefix = a.prefix
 	curGen = a.cacheGen
+	startRuleGen = a.ruleGen
 	ttl = limit.TTL
 	deleteActiveLocked(id)
-	return true, callerKey, scope, prefix, blocks, curGen, ttl
+	return true, authID, model, callerKey, scope, prefix, blocks, curGen, startRuleGen, ttl
 }
 
-func finalizeCapture(id string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen uint64, ttl time.Duration) {
+func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
 	if !stream {
 		var msg struct {
 			Type, Role string
@@ -810,10 +922,13 @@ func finalizeCapture(id string, callerKey, scope, prefix digest, blocks []any, r
 
 	mu.Lock()
 	defer mu.Unlock()
-	if cacheGen != startCacheGen {
+	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !rules.matches(authID, model) {
 		return
 	}
 	now := time.Now()
+	if limit.TTL > 0 && limit.TTL < ttl {
+		ttl = limit.TTL
+	}
 	for k, v := range saved {
 		if !now.Before(v.expires) {
 			deleteSavedLocked(k)
@@ -898,7 +1013,7 @@ func finalizeCapture(id string, callerKey, scope, prefix digest, blocks []any, r
 		traceLocked(id, "cache_evicted")
 	}
 	lruSeq++
-	saved[key] = entry{expires: exp, signed: raw, seq: lruSeq, callerKey: callerKey, turnKey: turnKey}
+	saved[key] = entry{expires: exp, signed: raw, seq: lruSeq, authID: authID, model: model, callerKey: callerKey, turnKey: turnKey}
 	savedBytes += cap(raw)
 	// Skip writing new ordinary byTurn pointers while this caller's fallback is failed-closed,
 	// but ALWAYS invalidate any existing conflicting live pointer in place (or extend the block).
