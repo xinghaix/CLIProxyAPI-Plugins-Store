@@ -221,12 +221,13 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		clean, _ := json.Marshal(body)
 		return clean
 	}
+	callerKey := a.callerKey
 	scope := a.link.scope
 	curGen := configGen
 	mu.Unlock()
 
 	// Hash conversation history outside mu, then briefly lock to check saved cache and mark normalized.
-	plan := prepareReplay(body, scope)
+	plan := prepareReplay(body, callerKey, scope)
 
 	mu.Lock()
 	if configGen != curGen {
@@ -250,7 +251,11 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	}
 	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now())
 	if miss {
-		traceLocked(id, "cache_miss")
+		if len(saved) == 0 {
+			traceLocked(id, "cache_miss_empty")
+		} else {
+			traceLocked(id, "cache_miss")
+		}
 	}
 	a.prefix = plan.prefix
 	mu.Unlock()
@@ -401,14 +406,14 @@ func observeByToken(token, toFormat string, stream bool, body []byte) {
 		a.stream = true
 		effectiveStream = true
 	}
-	finished, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, effectiveStream)
+	finished, callerKey, scope, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, effectiveStream)
 	if !stream && !finished {
 		deleteActiveLocked(id)
 	}
 	mu.Unlock()
 
 	if finished {
-		finalizeCapture(id, prefix, blocks, b, effectiveStream, curGen, ttl)
+		finalizeCapture(id, callerKey, scope, prefix, blocks, b, effectiveStream, curGen, ttl)
 	}
 }
 

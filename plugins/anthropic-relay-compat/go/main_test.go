@@ -23,7 +23,7 @@ func TestScopedReplay(t *testing.T) {
 	for _, change := range []func(*pluginapi.RequestInterceptRequest){func(x *pluginapi.RequestInterceptRequest) { x.CallerScope = "other" }, func(x *pluginapi.RequestInterceptRequest) { x.Model = "other" }, func(x *pluginapi.RequestInterceptRequest) { x.Metadata = nil }, func(x *pluginapi.RequestInterceptRequest) {
 		x.Metadata = map[string]any{"selected_auth_index": "other"}
 	}, func(x *pluginapi.RequestInterceptRequest) {
-		x.Body = bytes.Replace(x.Body, []byte(`"go"`), []byte(`"no"`), 1)
+		x.Body = bytes.Replace(x.Body, []byte(`"input":{}`), []byte(`"input":{"mut":1}`), 1)
 	}} {
 		x := r
 		change(&x)
