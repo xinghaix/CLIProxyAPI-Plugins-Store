@@ -67,6 +67,8 @@ type registration struct {
 }
 
 type registrationCapability struct {
+	Normalize              bool `json:"request_normalizer"`
+	Before                 bool `json:"response_before_translator"`
 	RequestInterceptor     bool `json:"request_interceptor"`
 	Response               bool `json:"response_interceptor"`
 	Omit                   bool `json:"response_interceptor_omit_request_bodies"`
@@ -122,7 +124,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { reset(nil, false) }
 
-var pluginVersion = "0.2.1"
+var pluginVersion = "0.2.2"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	switch method {
@@ -138,7 +140,20 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		}
 		reset(rules, cfg.Diagnostics)
 		return okEnvelope(registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{Name: "anthropic-relay-compat", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
-			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}, {Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Log replay status only (no prompt, credential or signature)."}}}, Capabilities: registrationCapability{RequestInterceptor: true, Stream: true, Response: true, Omit: true, RequestLifecyclePlugin: true}})
+			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}, {Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Log replay status only (no prompt, credential or signature)."}}}, Capabilities: registrationCapability{Normalize: true, Before: true, RequestInterceptor: true, Stream: true, Response: true, Omit: true, RequestLifecyclePlugin: true}})
+	case pluginabi.MethodRequestNormalize:
+		var r pluginapi.RequestTransformRequest
+		if json.Unmarshal(raw, &r) != nil {
+			return nil, fmt.Errorf("bad transform")
+		}
+		return okEnvelope(pluginapi.PayloadResponse{Body: normalize(r)})
+	case pluginabi.MethodResponseNormalizeBefore:
+		var r pluginapi.ResponseTransformRequest
+		if json.Unmarshal(raw, &r) != nil {
+			return nil, fmt.Errorf("bad response transform")
+		}
+		observe(r)
+		return okEnvelope(pluginapi.PayloadResponse{})
 	case pluginabi.MethodRequestInterceptBefore:
 		return okEnvelope(pluginapi.RequestInterceptResponse{})
 	case pluginabi.MethodRequestInterceptAfter:
