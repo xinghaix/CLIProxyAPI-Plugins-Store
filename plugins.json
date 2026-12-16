@@ -5,7 +5,7 @@
       "name": "Anthropic Relay Compat",
       "description": "Experimental: restores signed thinking blocks for upstream Anthropic Messages tool calls across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Gemini), with lock-light streaming fast paths, LRU cache eviction, and an embedded management UI. Tested with CPA v8.1.27.",
       "author": "xinghaix",
-      "version": "0.3.3",
+      "version": "0.3.4",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/anthropic-relay-compat/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",

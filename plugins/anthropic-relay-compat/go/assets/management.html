@@ -1260,7 +1260,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Anthropic Relay Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.3</span>
+          <span class="badge badge-version" id="badge-version">v0.3.4</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -2596,7 +2596,7 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.3");
+    $("badge-version").textContent = "v" + (st.version || "0.3.4");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
@@ -2636,7 +2636,7 @@
     kvRt.textContent = "";
     const cfg = st.config || {};
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.3")],
+      [t("kvVersion"), "v" + (st.version || "0.3.4")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],

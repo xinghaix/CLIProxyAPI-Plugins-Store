@@ -545,6 +545,19 @@ func activeRetainedBytesLocked(exclude *attempt) int {
 
 func after(r pluginapi.RequestInterceptRequest) []byte {
 	id, _ := r.Metadata["selected_auth_index"].(string)
+
+	mu.Lock()
+	deleteActiveLocked(r.RequestID)
+	if !rules.matches(id, r.Model) {
+		// Quietly skip unrelated non-Claude channels (e.g. Codex/Gemini/OpenAI)
+		// and count_tokens probes so they do not flood diagnostic events.
+		if r.ToFormat == "claude" && r.Metadata["_count_tokens_operation"] != true {
+			traceLocked(r.RequestID, "rule_miss")
+		}
+		mu.Unlock()
+		return nil
+	}
+
 	reason := ""
 	switch {
 	case r.Metadata["_count_tokens_operation"] == true:
@@ -558,16 +571,8 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	case len(r.Body) > maxRequestBytes:
 		reason = "ineligible_body_size"
 	}
-
-	mu.Lock()
-	deleteActiveLocked(r.RequestID)
 	if reason != "" {
 		traceLocked(r.RequestID, reason)
-		mu.Unlock()
-		return nil
-	}
-	if !rules.matches(id, r.Model) {
-		traceLocked(r.RequestID, "rule_miss")
 		mu.Unlock()
 		return nil
 	}
@@ -617,6 +622,28 @@ type replayPlan struct {
 	valid      bool
 }
 
+// needsSignatureReplay reports whether an assistant turn carries at least one
+// tool_use block and does not already include a thinking/redacted_thinking block.
+// Plain-text assistant turns and already-signed turns are never cached for replay
+// and must not produce false cache_miss diagnostics.
+func needsSignatureReplay(content any) bool {
+	blocks, ok := content.([]any)
+	if !ok {
+		return false
+	}
+	hasTool := false
+	for _, raw := range blocks {
+		b, _ := raw.(obj)
+		switch b["type"] {
+		case "thinking", "redacted_thinking":
+			return false
+		case "tool_use":
+			hasTool = true
+		}
+	}
+	return hasTool
+}
+
 func prepareReplay(body obj, callerKey, scope digest) replayPlan {
 	msgs, ok := body["messages"].([]any)
 	if !ok {
@@ -632,7 +659,7 @@ func prepareReplay(body obj, callerKey, scope digest) replayPlan {
 		keyMsg := maps.Clone(m)
 		keyMsg["content"] = stable(m["content"])
 		prefix = hash([]any{prefix, keyMsg})
-		if m["role"] == "assistant" && i+1 < len(msgs) {
+		if m["role"] == "assistant" && i+1 < len(msgs) && needsSignatureReplay(m["content"]) {
 			turnKey := hash([]any{scope, obj{"role": "assistant", "content": keyMsg["content"]}})
 			cands = append(cands, replayCandidate{msgIdx: i, prefix: prefix, turnKey: turnKey})
 		}

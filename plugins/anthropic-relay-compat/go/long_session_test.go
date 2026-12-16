@@ -352,3 +352,72 @@ func TestRecentEventsCoalescedPerRequestWhileCountersExact(t *testing.T) {
 		t.Fatalf("expected 1 coalesced cache_hit event row per request, got %d (events=%+v)", hitRows, events)
 	}
 }
+
+func TestPlainTextAndAlreadySignedAssistantTurnsDoNotEmitFalseCacheMiss(t *testing.T) {
+	var out bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(prev)
+
+	configureTest(t, "diagnostics: true\nrules: [{auth-indexes: [abc], models: ['*']}]")
+	baseReq := pluginapi.RequestInterceptRequest{
+		CallerScope:  "u-plain-miss",
+		Model:        "gemini-4-neon-cc-any",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Metadata:     map[string]any{"selected_auth_index": "abc"},
+	}
+
+	// Turn 1: capture a signed tool call.
+	r1 := baseReq
+	r1.RequestID = "pm-1"
+	r1.Body = []byte(`{"messages":[{"role":"user","content":"start"}]}`)
+	after(r1)
+	capture("pm-1", []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"th1","signature":"sig-1"},{"type":"tool_use","id":"call_1","name":"lookup","input":{"k":1}}]}`), false)
+
+	// Turn 2: history contains Turn 1 (unsigned tool_use -> hit), followed by a plain-text
+	// assistant reply (string and text-block array) and an already-signed tool turn.
+	// None of the non-target assistant turns may emit cache_miss or cache_miss_empty.
+	_ = callManagement(t, "POST", "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+	out.Reset()
+	r2 := baseReq
+	r2.RequestID = "pm-2"
+	r2.Body = []byte(`{"messages":[` +
+		`{"role":"user","content":"start"},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"lookup","input":{"k":1}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok"}]},` +
+		`{"role":"assistant","content":[{"type":"text","text":"Here is the answer."}]},` +
+		`{"role":"user","content":"follow-up 1"},` +
+		`{"role":"assistant","content":"Plain string reply."},` +
+		`{"role":"user","content":"follow-up 2"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"kept","signature":"sig-kept"},{"type":"tool_use","id":"call_kept","name":"lookup","input":{"k":2}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_kept","content":"ok2"}]}` +
+		`]}`)
+	got := after(r2)
+	if !bytes.Contains(got, []byte(`"signature":"sig-1"`)) {
+		t.Fatalf("expected sig-1 restored, got %s", got)
+	}
+	if bytes.Contains(out.Bytes(), []byte("cache_miss")) {
+		t.Fatalf("plain-text / already-signed assistant turns emitted false cache_miss: %s", out.String())
+	}
+	mu.Lock()
+	missCount := eventCounts["cache_miss"] + eventCounts["cache_miss_empty"]
+	mu.Unlock()
+	if missCount != 0 {
+		t.Fatalf("expected 0 cache_miss counts, got %d", missCount)
+	}
+
+	// Genuine uncached unsigned tool_use turn MUST still emit cache_miss.
+	out.Reset()
+	r3 := baseReq
+	r3.RequestID = "pm-3"
+	r3.Body = []byte(`{"messages":[` +
+		`{"role":"user","content":"start"},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"call_unknown","name":"lookup","input":{"k":9}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_unknown","content":"ok"}]}` +
+		`]}`)
+	after(r3)
+	if !bytes.Contains(out.Bytes(), []byte("event=cache_miss\n")) {
+		t.Fatalf("expected real cache_miss for uncached tool_use turn, got %s", out.String())
+	}
+}
