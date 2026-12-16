@@ -80,8 +80,14 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 	if !bytes.Contains(page.Body, []byte(`const PLUGIN_ID = "anthropic-relay-compat"`)) || !bytes.Contains(page.Body, []byte("/v0/management/plugins/${PLUGIN_ID}/status")) {
 		t.Fatal("management page missing status endpoint wiring")
 	}
-	if bytes.Contains(page.Body, []byte("/v0/management/claude-api-key")) {
-		t.Fatal("management page must not fetch raw /v0/management/claude-api-key secrets")
+	if !bytes.Contains(page.Body, []byte("extractRedactedClaudeKeys")) || !bytes.Contains(page.Body, []byte("maskApiKey")) {
+		t.Fatal("management page missing in-memory API key redaction helpers")
+	}
+	if !bytes.Contains(page.Body, []byte("refreshCredentialsOnly")) || !bytes.Contains(page.Body, []byte("credFilterDisabled")) {
+		t.Fatal("management page missing credential refresh / disabled filter controls")
+	}
+	if bytes.Contains(page.Body, []byte("manualIdxPlaceholder")) {
+		t.Fatal("management page should not render manual auth-index input box")
 	}
 	if bytes.Contains(page.Body, []byte(`id="lang-select"`)) || bytes.Contains(page.Body, []byte(`id="theme-select"`)) {
 		t.Fatal("management page must inherit CPAMC native theme & language without redundant plugin switchers")
@@ -320,5 +326,70 @@ func TestManagementStatusCredentialsAndCacheClear(t *testing.T) {
 	}
 	if len(payload2.Events) != 0 || len(payload2.Counters) != 0 {
 		t.Errorf("diagnostics not reset: counters=%v events=%d", payload2.Counters, len(payload2.Events))
+	}
+}
+
+func TestManagementStatusDisabledFileCredentialsAndMetadata(t *testing.T) {
+	prevModels := fetchHostAuthModels
+	prevFiles := fetchHostAuthFiles
+	defer func() {
+		fetchHostAuthModels = prevModels
+		fetchHostAuthFiles = prevFiles
+	}()
+
+	// Host omits disabled OAuth file from auth.models, but keeps it in auth.list.
+	fetchHostAuthModels = func() ([]pluginapi.HostAuthModels, error) {
+		return []pluginapi.HostAuthModels{
+			{ID: "claude:apikey:***", AuthIndex: "idx-api-active", Provider: "claude", Models: []string{"claude-sonnet-4-6"}},
+		}, nil
+	}
+	fetchHostAuthFiles = func() ([]pluginapi.HostAuthFileEntry, error) {
+		return []pluginapi.HostAuthFileEntry{
+			{
+				ID:          "claude-backup.json",
+				AuthIndex:   "idx-oauth-disabled",
+				Provider:    "claude",
+				Name:        "/var/auth/claude-backup.json",
+				Label:       "secret-file-label",
+				Note:        "backup	account\nmax",
+				BaseURL:     "https://u:pw@relay.example.com:8443/v1?token=secret",
+				Status:      "disabled",
+				Disabled:    true,
+				Unavailable: true,
+				Priority:    5,
+				Source:      "file",
+			},
+		}, nil
+	}
+
+	// Pre-configure rule targeting the disabled OAuth credential; must NOT warn as orphaned.
+	configureTest(t, "diagnostics: false\nrules:\n  - auth-indexes: [idx-api-active, idx-oauth-disabled]\n    models: ['*']\n")
+	resp := callManagement(t, http.MethodGet, "/v0/management/plugins/anthropic-relay-compat/status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status HTTP %d: %s", resp.StatusCode, resp.Body)
+	}
+	for _, secret := range []string{"secret-file-label", "u:pw", "token=secret", "/var/auth/"} {
+		if bytes.Contains(resp.Body, []byte(secret)) {
+			t.Fatalf("status response leaked %q: %s", secret, resp.Body)
+		}
+	}
+	var payload statusResponse
+	if err := json.Unmarshal(resp.Body, &payload); err != nil {
+		t.Fatalf("decode statusResponse: %v", err)
+	}
+	if len(payload.Credentials) != 2 {
+		t.Fatalf("expected 2 credentials (enabled + disabled file), got %+v", payload.Credentials)
+	}
+	if payload.Credentials[0].AuthIndex != "idx-api-active" || payload.Credentials[0].Disabled {
+		t.Fatalf("expected active credential sorted first, got %+v", payload.Credentials[0])
+	}
+	dis := payload.Credentials[1]
+	if dis.AuthIndex != "idx-oauth-disabled" || !dis.Disabled || dis.Status != "disabled" || dis.Name != "claude-backup.json" || dis.Label != "claude-backup.json" || dis.Note != "backup account max" || dis.BaseURL != "https://relay.example.com:8443" || dis.Priority != 5 || !dis.Unavailable {
+		t.Fatalf("unexpected disabled OAuth metadata: %+v", dis)
+	}
+	for _, w := range payload.Warnings {
+		if w.Code == "orphaned_auth_index" {
+			t.Fatalf("disabled file credential must not trigger orphaned_auth_index: %+v", payload.Warnings)
+		}
 	}
 }

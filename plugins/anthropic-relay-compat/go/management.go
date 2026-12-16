@@ -92,15 +92,19 @@ type runtimeView struct {
 }
 
 type credentialView struct {
-	AuthIndex string   `json:"auth_index"`
-	Kind      string   `json:"kind"`
-	Provider  string   `json:"provider"`
-	Label     string   `json:"label,omitempty"`
-	Email     string   `json:"email,omitempty"`
-	BaseURL   string   `json:"base_url,omitempty"`
-	Status    string   `json:"status,omitempty"`
-	Disabled  bool     `json:"disabled,omitempty"`
-	Models    []string `json:"models"`
+	AuthIndex   string   `json:"auth_index"`
+	Provider    string   `json:"provider"`
+	Kind        string   `json:"kind"` // "api_key" or "oauth"
+	Label       string   `json:"label"`
+	Name        string   `json:"name,omitempty"`
+	Email       string   `json:"email,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	BaseURL     string   `json:"base_url,omitempty"`
+	Status      string   `json:"status,omitempty"`
+	Disabled    bool     `json:"disabled,omitempty"`
+	Unavailable bool     `json:"unavailable,omitempty"`
+	Priority    int      `json:"priority,omitempty"`
+	Models      []string `json:"models,omitempty"`
 }
 
 type statusWarning struct {
@@ -405,36 +409,31 @@ func buildStatus(query url.Values) statusResponse {
 
 	// Query host credential metadata outside mu (never returns plaintext secrets).
 	authModels, errModels := fetchHostAuthModels()
-	authFiles, _ := fetchHostAuthFiles()
-	if errModels != nil {
+	authFiles, errFiles := fetchHostAuthFiles()
+	if errModels != nil && errFiles != nil {
 		return resp
 	}
 
 	fileByIdx := map[string]pluginapi.HostAuthFileEntry{}
-	for _, f := range authFiles {
-		if idx := strings.TrimSpace(f.AuthIndex); idx != "" {
-			fileByIdx[idx] = f
-		}
-	}
-
 	foundIdx := map[string]string{}
-	creds := make([]credentialView, 0, len(authModels))
-	for _, m := range authModels {
-		idx := strings.TrimSpace(m.AuthIndex)
+	for _, f := range authFiles {
+		idx := strings.TrimSpace(f.AuthIndex)
 		if idx == "" {
 			continue
 		}
-		prov := strings.TrimSpace(m.Provider)
-		foundIdx[idx] = prov
-		isClaude := strings.EqualFold(prov, "claude")
-		if !isClaude && !configuredIdx[idx] {
-			continue
+		fileByIdx[idx] = f
+		if prov := strings.TrimSpace(f.Provider); prov != "" {
+			foundIdx[idx] = prov
 		}
-		f, hasFile := fileByIdx[idx]
+	}
+
+	seenCred := map[string]bool{}
+	creds := make([]credentialView, 0, len(authModels)+len(authFiles))
+	buildCred := func(idx, prov, id string, rawModels []string, f pluginapi.HostAuthFileEntry, hasFile bool) credentialView {
 		kind := "api_key"
 		if hasFile && f.AccountType != "api_key" {
 			kind = "oauth"
-		} else if !strings.Contains(m.ID, ":apikey:") && !strings.HasPrefix(m.ID, "claude:apikey") && hasFile {
+		} else if !strings.Contains(id, ":apikey:") && !strings.HasPrefix(id, "claude:apikey") && hasFile {
 			kind = "oauth"
 		}
 		shortIdx := idx
@@ -442,36 +441,90 @@ func buildStatus(query url.Values) statusResponse {
 			shortIdx = shortIdx[:8]
 		}
 		email := ""
-		if kind == "oauth" {
-			email = strings.TrimSpace(f.Email)
+		name := ""
+		note := ""
+		if hasFile {
+			if kind == "oauth" {
+				email = strings.TrimSpace(f.Email)
+			}
+			name = safeFileBaseName(f.Name)
+			note = truncateCleanText(f.Note, 120)
 		}
 		// Never expose raw credential IDs or arbitrary file labels that could contain secrets.
 		label := fmt.Sprintf("%s %s (%s)", prov, kindLabel(kind), shortIdx)
 		if email != "" {
 			label = email
+		} else if name != "" {
+			label = name
 		}
-		models := append([]string(nil), m.Models...)
+		models := append([]string(nil), rawModels...)
 		sort.Strings(models)
 		if models == nil {
 			models = []string{}
 		}
 		status := strings.TrimSpace(f.Status)
+		disabled := f.Disabled || strings.EqualFold(status, "disabled")
 		if status == "" {
-			status = "active"
+			if disabled {
+				status = "disabled"
+			} else if f.Unavailable {
+				status = "unavailable"
+			} else {
+				status = "active"
+			}
 		}
-		creds = append(creds, credentialView{
-			AuthIndex: idx,
-			Kind:      kind,
-			Provider:  prov,
-			Label:     label,
-			Email:     email,
-			BaseURL:   sanitizeBaseURL(f.BaseURL),
-			Status:    status,
-			Disabled:  f.Disabled,
-			Models:    models,
-		})
+		return credentialView{
+			AuthIndex:   idx,
+			Kind:        kind,
+			Provider:    prov,
+			Label:       label,
+			Name:        name,
+			Email:       email,
+			Note:        note,
+			BaseURL:     sanitizeBaseURL(f.BaseURL),
+			Status:      status,
+			Disabled:    disabled,
+			Unavailable: f.Unavailable,
+			Priority:    f.Priority,
+			Models:      models,
+		}
 	}
+
+	for _, m := range authModels {
+		idx := strings.TrimSpace(m.AuthIndex)
+		if idx == "" {
+			continue
+		}
+		prov := strings.TrimSpace(m.Provider)
+		foundIdx[idx] = prov
+		isClaude := strings.EqualFold(prov, "claude") || strings.EqualFold(prov, "anthropic")
+		if !isClaude && !configuredIdx[idx] {
+			continue
+		}
+		f, hasFile := fileByIdx[idx]
+		creds = append(creds, buildCred(idx, prov, m.ID, m.Models, f, hasFile))
+		seenCred[idx] = true
+	}
+
+	// Include file-backed credentials (e.g. disabled OAuth files) even when omitted from host.auth.models.
+	for _, f := range authFiles {
+		idx := strings.TrimSpace(f.AuthIndex)
+		if idx == "" || seenCred[idx] {
+			continue
+		}
+		prov := strings.TrimSpace(f.Provider)
+		isClaude := strings.EqualFold(prov, "claude") || strings.EqualFold(prov, "anthropic")
+		if !isClaude && !configuredIdx[idx] {
+			continue
+		}
+		creds = append(creds, buildCred(idx, prov, f.ID, nil, f, true))
+		seenCred[idx] = true
+	}
+
 	sort.Slice(creds, func(i, j int) bool {
+		if creds[i].Disabled != creds[j].Disabled {
+			return !creds[i].Disabled
+		}
 		if creds[i].Kind != creds[j].Kind {
 			return creds[i].Kind < creds[j].Kind
 		}
@@ -487,7 +540,7 @@ func buildStatus(query url.Values) statusResponse {
 		prov, exists := foundIdx[idx]
 		if !exists {
 			orphaned = append(orphaned, idx)
-		} else if !strings.EqualFold(prov, "claude") {
+		} else if !strings.EqualFold(prov, "claude") && !strings.EqualFold(prov, "anthropic") {
 			nonClaude = append(nonClaude, idx+" ("+prov+")")
 		}
 	}
@@ -506,6 +559,48 @@ func buildStatus(query url.Values) statusResponse {
 		})
 	}
 	return resp
+}
+
+func safeFileBaseName(raw string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if s == "" || strings.Contains(s, ":") {
+		return ""
+	}
+	if i := strings.LastIndex(s, "/"); i >= 0 {
+		s = s[i+1:]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || s == "." || s == ".." {
+		return ""
+	}
+	return truncateCleanText(s, 120)
+}
+
+func truncateCleanText(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	prevSpace := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			if !prevSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				prevSpace = true
+				count++
+			}
+		} else {
+			b.WriteRune(r)
+			prevSpace = r == ' '
+			count++
+		}
+		if count >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func kindLabel(kind string) string {
