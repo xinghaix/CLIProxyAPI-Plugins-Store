@@ -10,11 +10,14 @@ typedef struct {
 	size_t len;
 } cliproxy_buffer;
 
+typedef int (*cliproxy_host_call_fn)(void*, const char*, const uint8_t*, size_t, cliproxy_buffer*);
+typedef void (*cliproxy_host_free_fn)(void*, size_t);
+
 typedef struct {
 	uint32_t abi_version;
 	void* host_ctx;
-	void* call;
-	void* free_buffer;
+	cliproxy_host_call_fn call;
+	cliproxy_host_free_fn free_buffer;
 } cliproxy_host_api;
 
 typedef int (*cliproxy_plugin_call_fn)(char*, uint8_t*, size_t, cliproxy_buffer*);
@@ -28,6 +31,25 @@ typedef struct {
 	cliproxy_plugin_shutdown_fn shutdown;
 } cliproxy_plugin_api;
 
+static const cliproxy_host_api* stored_host;
+
+static void store_host_api(const cliproxy_host_api* host) {
+	stored_host = host;
+}
+
+static int call_host_api(const char* method, const uint8_t* request, size_t request_len, cliproxy_buffer* response) {
+	if (stored_host == NULL || stored_host->call == NULL) {
+		return 1;
+	}
+	return stored_host->call(stored_host->host_ctx, method, request, request_len, response);
+}
+
+static void free_host_buffer(void* ptr, size_t len) {
+	if (stored_host != NULL && stored_host->free_buffer != NULL && ptr != NULL) {
+		stored_host->free_buffer(ptr, len);
+	}
+}
+
 extern int cliproxyPluginCall(char*, uint8_t*, size_t, cliproxy_buffer*);
 extern void cliproxyPluginFree(void*, size_t);
 extern void cliproxyPluginShutdown(void);
@@ -37,7 +59,6 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
-
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -70,24 +91,51 @@ type registrationCapability struct {
 	Normalize              bool `json:"request_normalizer"`
 	Before                 bool `json:"response_before_translator"`
 	RequestInterceptor     bool `json:"request_interceptor"`
+	OmitBefore             bool `json:"request_interceptor_omit_body_before"`
 	Response               bool `json:"response_interceptor"`
 	Omit                   bool `json:"response_interceptor_omit_request_bodies"`
 	Stream                 bool `json:"response_stream_interceptor"`
+	OmitStreamHeader       bool `json:"stream_chunk_omit_request_bodies_on_header_init"`
 	RequestLifecyclePlugin bool `json:"request_lifecycle_plugin"`
+	ManagementAPI          bool `json:"management_api"`
 }
+
+var emptyOK = []byte(`{"ok":true,"result":{}}`)
 
 func main() {}
 
 //export cliproxy_plugin_init
-func cliproxy_plugin_init(_ *C.cliproxy_host_api, plugin *C.cliproxy_plugin_api) C.int {
+func cliproxy_plugin_init(host *C.cliproxy_host_api, plugin *C.cliproxy_plugin_api) C.int {
 	if plugin == nil {
 		return 1
 	}
+	C.store_host_api(host)
 	plugin.abi_version = C.uint32_t(pluginabi.ABIVersion)
 	plugin.call = C.cliproxy_plugin_call_fn(C.cliproxyPluginCall)
 	plugin.free_buffer = C.cliproxy_plugin_free_fn(C.cliproxyPluginFree)
 	plugin.shutdown = C.cliproxy_plugin_shutdown_fn(C.cliproxyPluginShutdown)
 	return 0
+}
+
+// fastSkipMethod avoids C.GoBytes allocation and JSON decoding when no matching
+// in-flight attempts exist for the called hot-path hook.
+func fastSkipMethod(method string) bool {
+	switch method {
+	case pluginabi.MethodRequestInterceptBefore:
+		return true
+	case pluginabi.MethodResponseNormalizeBefore:
+		return activeTranslated.Load() == 0
+	case pluginabi.MethodResponseInterceptStreamChunk:
+		return activeDirectStream.Load() == 0
+	case pluginabi.MethodResponseInterceptAfter:
+		return activeDirectNonStream.Load() == 0
+	case pluginabi.MethodRequestComplete:
+		return activeTotal.Load() == 0
+	case pluginabi.MethodRequestNormalize:
+		return ticketsIssued.Load() == 0
+	default:
+		return false
+	}
 }
 
 //export cliproxyPluginCall
@@ -100,11 +148,16 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		writeResponse(response, errorEnvelope("invalid_method", "method is required"))
 		return 1
 	}
+	methodName := C.GoString(method)
+	if fastSkipMethod(methodName) {
+		writeResponse(response, emptyOK)
+		return 0
+	}
 	var requestBytes []byte
 	if request != nil && requestLen > 0 {
 		requestBytes = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
 	}
-	raw, errHandle := handleMethod(C.GoString(method), requestBytes)
+	raw, errHandle := handleMethod(methodName, requestBytes)
 	if errHandle != nil {
 		writeResponse(response, errorEnvelope("plugin_error", errHandle.Error()))
 		return 1
@@ -124,9 +177,12 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { reset(nil, config{}) }
 
-var pluginVersion = "0.2.3"
+var pluginVersion = "0.3.0"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
+	if fastSkipMethod(method) {
+		return emptyOK, nil
+	}
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		var req lifecycleRequest
@@ -134,66 +190,150 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 			return nil, fmt.Errorf("unsupported schema or invalid config")
 		}
 		var cfg config
-		rules, err := cfg.parseRules(req.ConfigYAML)
+		parsedRules, err := cfg.parseRules(req.ConfigYAML)
 		if err != nil {
 			return nil, err
 		}
-		reset(rules, cfg)
-		return okEnvelope(registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{Name: "anthropic-relay-compat", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
-			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}, {Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Log replay status only (no prompt, credential or signature)."},
-				{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Description: "Capture deadline: 1s to 1h (default 15m)."},
-				{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Description: "Signature replay window: 1s to 24h (default 30m)."},
-				{Name: "max-response-kib", Type: pluginapi.ConfigFieldTypeInteger, Description: "Per-response limit in KiB: 1 to 4096 (default 2048)."},
-			}}, Capabilities: registrationCapability{Normalize: true, Before: true, RequestInterceptor: true, Stream: true, Response: true, Omit: true, RequestLifecyclePlugin: true}})
+		reset(parsedRules, cfg)
+		return okEnvelope(registration{
+			SchemaVersion: pluginabi.SchemaVersion,
+			Metadata: pluginapi.Metadata{
+				Name:             "anthropic-relay-compat",
+				Version:          pluginVersion,
+				Author:           "xinghaix",
+				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+				Logo:             pluginLogoURL,
+				ConfigFields: []pluginapi.ConfigField{
+					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组，每项包含 auth-indexes（精确索引）和 models（支持 * 通配）。Each rule requires auth-indexes and models arrays; only models support *."},
+					{Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "向 stderr 输出脱敏诊断日志（不含提示词、凭证或签名）。Log sanitized replay status to stderr."},
+					{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Default: "15m", Description: "在途采集超时（1s 至 1h，默认 15m）。Capture deadline: 1s to 1h."},
+					{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Default: "30m", Description: "签名回放缓存有效期（1s 至 24h，默认 30m）。Signature replay window: 1s to 24h."},
+					{Name: "max-response-kib", Type: pluginapi.ConfigFieldTypeInteger, Default: 2048, Description: "单次响应采集上限 KiB（1 至 4096，默认 2048）。Per-response limit in KiB: 1 to 4096."},
+				},
+			},
+			Capabilities: registrationCapability{
+				Normalize:              true,
+				Before:                 true,
+				RequestInterceptor:     true,
+				OmitBefore:             true,
+				Response:               true,
+				Omit:                   true,
+				Stream:                 true,
+				OmitStreamHeader:       true,
+				RequestLifecyclePlugin: true,
+				ManagementAPI:          true,
+			},
+		})
+	case pluginabi.MethodManagementRegister:
+		return okEnvelope(managementRegistration())
+	case pluginabi.MethodManagementHandle:
+		return handleManagement(raw)
 	case pluginabi.MethodRequestNormalize:
 		var r pluginapi.RequestTransformRequest
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, fmt.Errorf("bad transform")
 		}
-		return okEnvelope(pluginapi.PayloadResponse{Body: normalize(r)})
-	case pluginabi.MethodResponseNormalizeBefore:
-		var r pluginapi.ResponseTransformRequest
-		if json.Unmarshal(raw, &r) != nil {
-			return nil, fmt.Errorf("bad response transform")
+		if out := normalize(r); out != nil {
+			return okEnvelope(pluginapi.PayloadResponse{Body: out})
 		}
-		observe(r)
-		return okEnvelope(pluginapi.PayloadResponse{})
+		return emptyOK, nil
+	case pluginabi.MethodResponseNormalizeBefore:
+		if err := observeRaw(raw); err != nil {
+			return nil, err
+		}
+		return emptyOK, nil
 	case pluginabi.MethodRequestInterceptBefore:
-		return okEnvelope(pluginapi.RequestInterceptResponse{})
+		return emptyOK, nil
 	case pluginabi.MethodRequestInterceptAfter:
 		var r pluginapi.RequestInterceptRequest
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, fmt.Errorf("bad request")
 		}
-		return okEnvelope(pluginapi.RequestInterceptResponse{Body: after(r)})
+		if out := after(r); out != nil {
+			return okEnvelope(pluginapi.RequestInterceptResponse{Body: out})
+		}
+		return emptyOK, nil
 	case pluginabi.MethodResponseInterceptAfter:
-		var r pluginapi.ResponseInterceptRequest
+		var r struct {
+			RequestID  string
+			Kind       string
+			StatusCode int
+			Stream     bool
+			Body       []byte
+		}
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, fmt.Errorf("bad response")
 		}
 		if r.Kind == pluginapi.ResponseInterceptKindExecution && r.StatusCode == 200 && !r.Stream {
 			capture(r.RequestID, r.Body, false)
 		}
-		return okEnvelope(pluginapi.ResponseInterceptResponse{})
+		return emptyOK, nil
 	case pluginabi.MethodResponseInterceptStreamChunk:
-		var r pluginapi.StreamChunkInterceptRequest
+		var r struct {
+			RequestID string
+			Body      []byte
+		}
 		if json.Unmarshal(raw, &r) != nil {
 			return nil, fmt.Errorf("bad chunk")
 		}
 		chunk(r.RequestID, r.Body)
-		return okEnvelope(pluginapi.StreamChunkInterceptResponse{})
+		return emptyOK, nil
 	case pluginabi.MethodRequestComplete:
-		var r pluginapi.RequestCompletion
-		if json.Unmarshal(raw, &r) == nil {
+		var r struct {
+			RequestID string
+		}
+		if json.Unmarshal(raw, &r) == nil && r.RequestID != "" {
 			mu.Lock()
-			delete(active, r.RequestID)
+			deleteActiveLocked(r.RequestID)
 			mu.Unlock()
 		}
-		return okEnvelope(struct{}{})
+		return emptyOK, nil
 	default:
 		return errorEnvelope("unknown_method", "unsupported"), nil
 	}
 }
+
+func callHost(method string, payload any) (json.RawMessage, error) {
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	cMethod := C.CString(method)
+	defer C.free(unsafe.Pointer(cMethod))
+	var response C.cliproxy_buffer
+	var request *C.uint8_t
+	if len(rawPayload) > 0 {
+		allocated := C.CBytes(rawPayload)
+		if allocated == nil {
+			return nil, fmt.Errorf("allocate host callback request")
+		}
+		defer C.free(allocated)
+		request = (*C.uint8_t)(allocated)
+	}
+	code := C.call_host_api(cMethod, request, C.size_t(len(rawPayload)), &response)
+	var rawResponse []byte
+	if response.ptr != nil {
+		if response.len > 0 {
+			rawResponse = C.GoBytes(response.ptr, C.int(response.len))
+		}
+		C.free_host_buffer(response.ptr, response.len)
+	}
+	if len(rawResponse) == 0 {
+		return nil, fmt.Errorf("host callback %s returned no response, code=%d", method, int(code))
+	}
+	var result envelope
+	if err := json.Unmarshal(rawResponse, &result); err != nil {
+		return nil, err
+	}
+	if code != 0 || !result.OK {
+		if result.Error != nil {
+			return nil, fmt.Errorf("%s: %s", result.Error.Code, result.Error.Message)
+		}
+		return nil, fmt.Errorf("host callback %s failed", method)
+	}
+	return append(json.RawMessage(nil), result.Result...), nil
+}
+
 func okEnvelope(v any) ([]byte, error) {
 	raw, errMarshal := json.Marshal(v)
 	if errMarshal != nil {

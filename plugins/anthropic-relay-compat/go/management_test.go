@@ -1,0 +1,205 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+func callManagement(t *testing.T, method, reqPath string) managementResponse {
+	t.Helper()
+	raw, _ := json.Marshal(managementRequest{
+		Method: method,
+		Path:   reqPath,
+	})
+	res, err := handleMethod(pluginabi.MethodManagementHandle, raw)
+	if err != nil {
+		t.Fatalf("management.handle(%s %s) err=%v", method, reqPath, err)
+	}
+	var env envelope
+	if err := json.Unmarshal(res, &env); err != nil || !env.OK {
+		t.Fatalf("management.handle(%s %s) bad envelope: err=%v res=%s", method, reqPath, err, res)
+	}
+	var out managementResponse
+	if err := json.Unmarshal(env.Result, &out); err != nil {
+		t.Fatalf("decode managementResponse: %v", err)
+	}
+	return out
+}
+
+func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
+	res, err := handleMethod(pluginabi.MethodManagementRegister, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("management.register failed: %v", err)
+	}
+	var env envelope
+	if err := json.Unmarshal(res, &env); err != nil || !env.OK {
+		t.Fatalf("bad envelope: %s", res)
+	}
+	var reg managementRegistrationResponse
+	if err := json.Unmarshal(env.Result, &reg); err != nil {
+		t.Fatalf("decode management registration: %v", err)
+	}
+	if len(reg.Resources) != 1 || reg.Resources[0].Path != "/app" || reg.Resources[0].Menu == "" {
+		t.Fatalf("unexpected resources: %+v", reg.Resources)
+	}
+	routeSet := map[string]bool{}
+	for _, r := range reg.Routes {
+		routeSet[r.Method+" "+r.Path] = true
+	}
+	for _, want := range []string{
+		"GET /plugins/anthropic-relay-compat/status",
+		"POST /plugins/anthropic-relay-compat/cache/clear",
+		"POST /plugins/anthropic-relay-compat/diagnostics/reset",
+	} {
+		if !routeSet[want] {
+			t.Errorf("missing management route %q in %v", want, routeSet)
+		}
+	}
+
+	page := callManagement(t, http.MethodGet, "/v0/resource/plugins/anthropic-relay-compat/app")
+	if page.StatusCode != http.StatusOK {
+		t.Fatalf("page status=%d", page.StatusCode)
+	}
+	if ct := page.Headers.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("unexpected content-type: %q", ct)
+	}
+	if csp := page.Headers.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'self'") || !strings.Contains(csp, "script-src 'sha256-") || strings.Contains(csp, "script-src 'unsafe-inline'") {
+		t.Fatalf("missing hash-pinned strict CSP: %q", csp)
+	}
+	if !bytes.Contains(page.Body, []byte("enc::v2::")) || !bytes.Contains(page.Body, []byte("enc::v1::")) {
+		t.Fatal("management page missing CPAMC enc::v2:: / enc::v1:: auth support")
+	}
+	if !bytes.Contains(page.Body, []byte(`const PLUGIN_ID = "anthropic-relay-compat"`)) || !bytes.Contains(page.Body, []byte("/v0/management/plugins/${PLUGIN_ID}/status")) {
+		t.Fatal("management page missing status endpoint wiring")
+	}
+	if bytes.Contains(page.Body, []byte("/v0/management/claude-api-key")) {
+		t.Fatal("management page must not fetch raw /v0/management/claude-api-key secrets")
+	}
+}
+
+func TestSanitizeBaseURL(t *testing.T) {
+	if got := sanitizeBaseURL("https://user:secret@relay.example.com:8443/v1?token=abc#frag"); got != "https://relay.example.com:8443" {
+		t.Fatalf("sanitizeBaseURL leaked credentials/query: %q", got)
+	}
+	if got := sanitizeBaseURL("javascript:alert(1)"); got != "" {
+		t.Fatalf("sanitizeBaseURL accepted unsafe scheme: %q", got)
+	}
+}
+
+func TestManagementStatusCredentialsAndCacheClear(t *testing.T) {
+	prevModels := fetchHostAuthModels
+	prevFiles := fetchHostAuthFiles
+	defer func() {
+		fetchHostAuthModels = prevModels
+		fetchHostAuthFiles = prevFiles
+	}()
+
+	fetchHostAuthModels = func() ([]pluginapi.HostAuthModels, error) {
+		return []pluginapi.HostAuthModels{
+			{ID: "claude:apikey:secret-label-token", AuthIndex: "idx-api-1", Provider: "claude", Models: []string{"claude-sonnet-4-5", "gemini-4-neon-cc-format"}},
+			{ID: "claude-oauth.json", AuthIndex: "idx-oauth-1", Provider: "claude", Models: []string{"claude-opus-4-6"}},
+			{ID: "codex-oauth.json", AuthIndex: "idx-codex-1", Provider: "codex", Models: []string{"gpt-5"}},
+		}, nil
+	}
+	fetchHostAuthFiles = func() ([]pluginapi.HostAuthFileEntry, error) {
+		return []pluginapi.HostAuthFileEntry{
+			{ID: "claude-oauth.json", AuthIndex: "idx-oauth-1", Provider: "claude", Label: "secret-file-label", Email: "user@example.com", BaseURL: "https://u:pw@relay.example.com/v1?k=secret", Status: "active", Source: "file"},
+		}, nil
+	}
+
+	configureTest(t, "diagnostics: false\nrules:\n  - auth-indexes: [idx-api-1, idx-missing, idx-codex-1]\n    models: ['claude-*', 'gemini-4-neon-cc-format']\n")
+	// Clear prior tests' in-memory counters so this test measures a clean delta.
+	_ = callManagement(t, http.MethodPost, "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+	// Exercise one capture so counters, events and saved cache are populated.
+	r := pluginapi.RequestInterceptRequest{
+		RequestID:    "secret-req-id",
+		CallerScope:  "secret-caller",
+		Model:        "claude-sonnet-4-5",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Stream:       false,
+		Metadata:     map[string]any{"selected_auth_index": "idx-api-1"},
+		Body:         []byte(`{"messages":[{"role":"user","content":"secret-prompt"}]}`),
+	}
+	after(r)
+	capture("secret-req-id", []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"secret-thinking","signature":"secret-signature"},{"type":"tool_use","id":"t1","name":"lookup","input":{}}]}`), false)
+
+	resp := callManagement(t, http.MethodGet, "/v0/management/plugins/anthropic-relay-compat/status")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status HTTP %d: %s", resp.StatusCode, resp.Body)
+	}
+	// Never leak raw request IDs, prompts, thinking, signatures, raw credential IDs, or URL tokens into management status.
+	for _, secret := range []string{"secret-req-id", "secret-caller", "secret-prompt", "secret-thinking", "secret-signature", "secret-label-token", "secret-file-label", "u:pw", "k=secret"} {
+		if bytes.Contains(resp.Body, []byte(secret)) {
+			t.Fatalf("status response leaked secret %q: %s", secret, resp.Body)
+		}
+	}
+	var payload statusResponse
+	if err := json.Unmarshal(resp.Body, &payload); err != nil {
+		t.Fatalf("decode statusResponse: %v", err)
+	}
+	if payload.Version != pluginVersion {
+		t.Errorf("version=%q want %q", payload.Version, pluginVersion)
+	}
+	if payload.Runtime.SavedCount != 1 || payload.Runtime.SavedBytes <= 0 {
+		t.Errorf("unexpected saved runtime: %+v", payload.Runtime)
+	}
+	if payload.Counters["rule_hit"] != 1 || payload.Counters["captured"] != 1 {
+		t.Errorf("unexpected counters: %+v", payload.Counters)
+	}
+	if len(payload.Events) < 2 {
+		t.Errorf("expected sanitized ring-buffer events even when stderr diagnostics is off, got %+v", payload.Events)
+	}
+	// Verify both Claude API key and OAuth credentials are present, plus warning for orphaned + non-Claude indexes.
+	credByIdx := map[string]credentialView{}
+	for _, c := range payload.Credentials {
+		credByIdx[c.AuthIndex] = c
+	}
+	if c, ok := credByIdx["idx-api-1"]; !ok || c.Kind != "api_key" || len(c.Models) != 2 {
+		t.Errorf("missing/wrong claude api_key credential: %+v", c)
+	}
+	if c, ok := credByIdx["idx-oauth-1"]; !ok || c.Kind != "oauth" || c.Email != "user@example.com" {
+		t.Errorf("missing/wrong claude oauth credential: %+v", c)
+	}
+	hasOrphan, hasNonClaude := false, false
+	for _, w := range payload.Warnings {
+		if w.Code == "orphaned_auth_index" && strings.Contains(w.Detail, "idx-missing") {
+			hasOrphan = true
+		}
+		if w.Code == "non_claude_auth_index" && strings.Contains(w.Detail, "idx-codex-1") {
+			hasNonClaude = true
+		}
+	}
+	if !hasOrphan || !hasNonClaude {
+		t.Errorf("missing expected warnings: %+v", payload.Warnings)
+	}
+
+	// Clear cache via management route.
+	clr := callManagement(t, http.MethodPost, "/v0/management/plugins/anthropic-relay-compat/cache/clear")
+	if clr.StatusCode != http.StatusOK {
+		t.Fatalf("cache clear HTTP %d: %s", clr.StatusCode, clr.Body)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("cache not cleared: len(saved)=%d", len(saved))
+	}
+
+	// Reset diagnostics counters and ring buffer.
+	rst := callManagement(t, http.MethodPost, "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+	if rst.StatusCode != http.StatusOK {
+		t.Fatalf("diagnostics reset HTTP %d: %s", rst.StatusCode, rst.Body)
+	}
+	resp2 := callManagement(t, http.MethodGet, "/v0/management/plugins/anthropic-relay-compat/status")
+	var payload2 statusResponse
+	if err := json.Unmarshal(resp2.Body, &payload2); err != nil {
+		t.Fatalf("decode statusResponse after reset: %v", err)
+	}
+	if len(payload2.Events) != 0 || len(payload2.Counters) != 0 {
+		t.Errorf("diagnostics not reset: counters=%v events=%d", payload2.Counters, len(payload2.Events))
+	}
+}

@@ -3,71 +3,264 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	"io"
 	"log"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 type obj = map[string]any
 type digest = [32]byte
-type attempt struct {
-	link    *translation
-	stream  bool
-	prefix  digest
-	expires time.Time
-	events  []byte
-	scanned int
-}
 
-// Separate budgets for retained SSE buffers and encoded signed blocks.
-const retainedBudget = 32 << 20
+const (
+	// Separate budgets for retained SSE parser buffers and encoded signed blocks.
+	retainedBudget    = 32 << 20
+	maxActiveAttempts = 64
+	maxSavedEntries   = 128
+	maxRequestBytes   = 4 << 20
+	recentEventsCap   = 120
+)
+
+type attempt struct {
+	link     *translation
+	stream   bool
+	prefix   digest
+	expires  time.Time
+	rawBytes int
+	sse      *sseParser
+}
 
 type entry struct {
 	expires time.Time
 	signed  []byte
+	seq     uint64
 }
 
-var mu sync.Mutex
-var active map[string]*attempt
-var saved map[digest]entry
-var rules ruleSet
+type diagEvent struct {
+	TimestampMs int64  `json:"ts_ms"`
+	RequestHash string `json:"request"`
+	Event       string `json:"event"`
+}
 
-var diagnostics bool
+var (
+	mu           sync.Mutex
+	active       map[string]*attempt
+	byToken      map[string]string
+	saved        map[digest]entry
+	savedBytes   int
+	lruSeq       uint64
+	configGen    uint64
+	rules        ruleSet
+	currentCfg   config
+	diagnostics  bool
+	limit        limits
+	startedAt    = time.Now().UTC()
+	reconfigAt   = startedAt
+	eventCounts  map[string]uint64
+	recentEvents []diagEvent
+	recentCursor int
+	recentFull   bool
 
-// Called under mu; only constant event names and a request correlation digest.
-func trace(id, event string) {
+	// Lock-free fast-path counters kept strictly in sync with active under mu.
+	activeTotal           atomic.Int32
+	activeTranslated      atomic.Int32
+	activeDirectStream    atomic.Int32
+	activeDirectNonStream atomic.Int32
+	ticketsIssued         atomic.Int64
+)
+
+func init() {
+	active = map[string]*attempt{}
+	byToken = map[string]string{}
+	saved = map[digest]entry{}
+	eventCounts = map[string]uint64{}
+	recentEvents = make([]diagEvent, recentEventsCap)
+	limit = defaultLimits()
+}
+
+func requestDigestHex(id string) string {
+	d := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(d[:6])
+}
+
+// Called under mu; records only constant event names and a request correlation digest.
+func traceLocked(id, event string) {
+	if eventCounts == nil {
+		eventCounts = map[string]uint64{}
+	}
+	eventCounts[event]++
+	reqHex := requestDigestHex(id)
+	if len(recentEvents) == recentEventsCap {
+		recentEvents[recentCursor] = diagEvent{
+			TimestampMs: time.Now().UnixMilli(),
+			RequestHash: reqHex,
+			Event:       event,
+		}
+		recentCursor++
+		if recentCursor >= recentEventsCap {
+			recentCursor = 0
+			recentFull = true
+		}
+	}
 	if diagnostics {
-		d := sha256.Sum256([]byte(id))
-		log.Printf("anthropic-relay-compat request=%x event=%s", d[:6], event)
+		log.Printf("anthropic-relay-compat request=%s event=%s", reqHex, event)
 	}
 }
 
-var limit limits
+func trace(id, event string) {
+	mu.Lock()
+	traceLocked(id, event)
+	mu.Unlock()
+}
 
-func (l limits) responseBytes() int { return int(l.KiB) << 10 }
+func adjustAttemptCountersLocked(a *attempt, delta int32) {
+	if a == nil {
+		return
+	}
+	activeTotal.Add(delta)
+	if a.link != nil {
+		if a.link.normalized {
+			activeTranslated.Add(delta)
+		}
+		return
+	}
+	if a.stream {
+		activeDirectStream.Add(delta)
+	} else {
+		activeDirectNonStream.Add(delta)
+	}
+}
+
+func setActiveLocked(id string, a *attempt) {
+	if _, ok := active[id]; ok {
+		deleteActiveLocked(id)
+	}
+	active[id] = a
+	if a.link != nil && a.link.token != "" {
+		byToken[a.link.token] = id
+	}
+	adjustAttemptCountersLocked(a, 1)
+}
+
+func deleteActiveLocked(id string) *attempt {
+	a, ok := active[id]
+	if !ok {
+		return nil
+	}
+	delete(active, id)
+	if a.link != nil && a.link.token != "" {
+		if owner, exists := byToken[a.link.token]; exists && owner == id {
+			delete(byToken, a.link.token)
+		}
+	}
+	adjustAttemptCountersLocked(a, -1)
+	return a
+}
+
+func markNormalizedLocked(a *attempt) {
+	if a == nil || a.link == nil || a.link.normalized {
+		return
+	}
+	a.link.normalized = true
+	activeTranslated.Add(1)
+}
 
 func reset(next ruleSet, cfg config) {
 	mu.Lock()
 	defer mu.Unlock()
+	configGen++
 	rules = next
+	currentCfg = cloneConfig(cfg)
 	diagnostics = cfg.Diagnostics
-	limit = cfg.Limits
+	if cfg.Limits.KiB > 0 {
+		limit = cfg.Limits
+	} else {
+		limit = defaultLimits()
+	}
 	active = map[string]*attempt{}
+	byToken = map[string]string{}
 	saved = map[digest]entry{}
+	savedBytes = 0
+	activeTotal.Store(0)
+	activeTranslated.Store(0)
+	activeDirectStream.Store(0)
+	activeDirectNonStream.Store(0)
+	reconfigAt = time.Now().UTC()
 }
+
+func cloneConfig(cfg config) config {
+	out := cfg
+	if len(cfg.Rules) > 0 {
+		out.Rules = make([]rule, len(cfg.Rules))
+		for i, r := range cfg.Rules {
+			out.Rules[i] = rule{
+				Indexes: append([]string(nil), r.Indexes...),
+				Models:  append([]string(nil), r.Models...),
+			}
+		}
+	}
+	return out
+}
+
+func (l limits) responseBytes() int { return int(l.KiB) << 10 }
+
 func hash(v any) digest { b, _ := json.Marshal(v); return sha256.Sum256(b) }
+
+// Single-pass strict JSON decoder rejecting trailing tokens.
 func decode(b []byte, v any) bool {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	return json.Valid(b) && dec.Decode(v) == nil
+	if dec.Decode(v) != nil {
+		return false
+	}
+	var extra any
+	return dec.Decode(&extra) == io.EOF
 }
+
+func deleteSavedLocked(k digest) {
+	v, ok := saved[k]
+	if !ok {
+		return
+	}
+	delete(saved, k)
+	savedBytes -= cap(v.signed)
+	if savedBytes < 0 {
+		savedBytes = 0
+	}
+}
+
+func sweepExpiredLocked(id string, now time.Time) {
+	for k, v := range active {
+		if !now.Before(v.expires) {
+			traceLocked(k, "capture_expired")
+			deleteActiveLocked(k)
+		}
+	}
+	for k, v := range saved {
+		if !now.Before(v.expires) {
+			deleteSavedLocked(k)
+			traceLocked(id, "cache_expired")
+		}
+	}
+}
+
+func activeRetainedBytesLocked(exclude *attempt) int {
+	total := 0
+	for _, other := range active {
+		if other != exclude && other.sse != nil {
+			total += other.sse.retainedBytes()
+		}
+	}
+	return total
+}
+
 func after(r pluginapi.RequestInterceptRequest) []byte {
-	mu.Lock()
-	defer mu.Unlock()
-	delete(active, r.RequestID)
 	id, _ := r.Metadata["selected_auth_index"].(string)
 	reason := ""
 	switch {
@@ -79,103 +272,168 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 		reason = "ineligible_request_id"
 	case r.CallerScope == "":
 		reason = "ineligible_caller_scope"
-	case len(r.Body) > 4<<20:
+	case len(r.Body) > maxRequestBytes:
 		reason = "ineligible_body_size"
 	}
+
+	mu.Lock()
+	deleteActiveLocked(r.RequestID)
 	if reason != "" {
-		trace(r.RequestID, reason)
+		traceLocked(r.RequestID, reason)
+		mu.Unlock()
 		return nil
 	}
 	if !rules.matches(id, r.Model) {
-		trace(r.RequestID, "rule_miss")
+		traceLocked(r.RequestID, "rule_miss")
+		mu.Unlock()
 		return nil
 	}
-	trace(r.RequestID, "rule_hit")
+	traceLocked(r.RequestID, "rule_hit")
 	now := time.Now()
-	for k, v := range active {
-		if !now.Before(v.expires) {
-			trace(k, "capture_expired")
-			delete(active, k)
+	sweepExpiredLocked(r.RequestID, now)
+	curGen := configGen
+	curTimeout := limit.Timeout
+	if len(active) >= maxActiveAttempts {
+		traceLocked(r.RequestID, "inflight_limit")
+		if r.SourceFormat != "claude" {
+			mu.Unlock()
+			return nil
 		}
 	}
-	cacheRemaining(r.RequestID, now)
+	mu.Unlock()
+
+	// Decode and hash outside the global mutex so concurrent streams never stall.
 	var body obj
 	if !decode(r.Body, &body) || body == nil {
 		return nil
 	}
 	scope := hash([]any{id, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
-	a := &attempt{stream: r.Stream, expires: now.Add(limit.Timeout)}
-	if len(active) < 16 {
-		active[r.RequestID] = a
-	} else {
-		trace(r.RequestID, "inflight_limit")
-		if r.SourceFormat != "claude" {
-			return nil
-		}
-	}
+	a := &attempt{stream: r.Stream, expires: now.Add(curTimeout)}
+
 	if r.SourceFormat != "claude" {
-		return bridge(r, body, a, scope)
+		return bridge(r, body, a, scope, curGen)
 	}
-	return replay(r.RequestID, body, a, scope)
+	return replayDirect(r.RequestID, body, a, scope, curGen)
 }
-func replay(requestID string, body obj, a *attempt, scope digest) []byte {
+
+type replayCandidate struct {
+	msgIdx int
+	prefix digest
+}
+
+type replayPlan struct {
+	prefix     digest
+	candidates []replayCandidate
+	msgs       []any
+	valid      bool
+}
+
+func prepareReplay(body obj, scope digest) replayPlan {
 	msgs, ok := body["messages"].([]any)
 	if !ok {
-		delete(active, requestID)
-		return nil
+		return replayPlan{}
 	}
 	prefix := hash([]any{scope, body["metadata"], stable(body["system"]), stable(body["tools"])})
-	changed := false
-	miss := false
+	var cands []replayCandidate
 	for i, raw := range msgs {
 		m, ok := raw.(obj)
 		if !ok {
-			return nil
+			return replayPlan{}
 		}
 		keyMsg := maps.Clone(m)
 		keyMsg["content"] = stable(m["content"])
 		prefix = hash([]any{prefix, keyMsg})
-		if m["role"] != "assistant" || i+1 >= len(msgs) {
-			continue
+		if m["role"] == "assistant" && i+1 < len(msgs) {
+			cands = append(cands, replayCandidate{msgIdx: i, prefix: prefix})
 		}
-		v, ok := saved[prefix]
-		if ok && !time.Now().Before(v.expires) {
-			delete(saved, prefix)
-			trace(requestID, "cache_expired")
+	}
+	return replayPlan{prefix: prefix, candidates: cands, msgs: msgs, valid: true}
+}
+
+type matchedRestore struct {
+	msgIdx int
+	raw    []byte
+}
+
+func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time) ([]matchedRestore, bool) {
+	var matched []matchedRestore
+	miss := false
+	for _, cand := range plan.candidates {
+		v, ok := saved[cand.prefix]
+		if ok && !now.Before(v.expires) {
+			deleteSavedLocked(cand.prefix)
+			traceLocked(requestID, "cache_expired")
 			ok = false
 		}
 		if !ok {
 			miss = true
 			continue
 		}
-		next, _ := msgs[i+1].(obj)
-		results, _ := next["content"].([]any)
+		m, _ := plan.msgs[cand.msgIdx].(obj)
+		next, _ := plan.msgs[cand.msgIdx+1].(obj)
 		blocks, _ := m["content"].([]any)
 		if next["role"] != "user" || len(blocks) == 0 {
 			continue
 		}
-		trace(requestID, "cache_hit")
+		traceLocked(requestID, "cache_hit")
+		results, _ := next["content"].([]any)
 		if complete(blocks, results) {
-			var signed []any
-			if !decode(v.signed, &signed) {
-				continue
-			}
-			m["content"] = append(signed, blocks...)
-			changed = true
+			lruSeq++
+			v.seq = lruSeq
+			saved[cand.prefix] = v
+			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
 		} else {
-			trace(requestID, "result_mismatch")
+			traceLocked(requestID, "result_mismatch")
 		}
 	}
+	return matched, miss
+}
+
+func applyRestores(msgs []any, matched []matchedRestore) bool {
+	changed := false
+	for _, item := range matched {
+		m, _ := msgs[item.msgIdx].(obj)
+		blocks, _ := m["content"].([]any)
+		var signed []any
+		if !decode(item.raw, &signed) {
+			continue
+		}
+		m["content"] = append(signed, blocks...)
+		changed = true
+	}
+	return changed
+}
+
+func replayDirect(requestID string, body obj, a *attempt, scope digest, startGen uint64) []byte {
+	plan := prepareReplay(body, scope)
+	if !plan.valid {
+		return nil
+	}
+	now := time.Now()
+	mu.Lock()
+	if configGen != startGen {
+		mu.Unlock()
+		return nil
+	}
+	matched, miss := lookupReplayMatchesLocked(requestID, plan, now)
 	if miss {
-		trace(requestID, "cache_miss")
+		traceLocked(requestID, "cache_miss")
 	}
-	a.prefix = prefix
-	if changed {
-		trace(requestID, "restored")
-		out, _ := json.Marshal(body)
-		return out
+	a.prefix = plan.prefix
+	if len(active) < maxActiveAttempts {
+		setActiveLocked(requestID, a)
 	}
-	return nil
+	mu.Unlock()
+
+	if len(matched) == 0 {
+		return nil
+	}
+	if !applyRestores(plan.msgs, matched) {
+		return nil
+	}
+	trace(requestID, "restored")
+	out, _ := json.Marshal(body)
+	return out
 }
 
 // Cache placement can move between turns. Never strip fields inside tool inputs.
@@ -203,6 +461,7 @@ func stable(v any) any {
 	}
 	return out
 }
+
 func complete(blocks, results []any) bool {
 	pending := map[string]bool{}
 	for _, raw := range blocks {
@@ -230,99 +489,89 @@ func complete(blocks, results []any) bool {
 	}
 	return len(pending) == 0
 }
+
 func chunk(id string, b []byte) { capture(id, b, true) }
 
-// An SSE event header or tool argument containing message_stop is not a stop.
-func (a *attempt) stopped() bool {
-	for {
-		line, _, ok := bytes.Cut(a.events[a.scanned:], []byte("\n"))
-		if !ok {
-			return false
-		}
-		a.scanned += len(line) + 1
-		if bytes.HasPrefix(line, []byte("data:")) && bytes.Contains(line, []byte("message_stop")) {
-			var e struct{ Type string }
-			if decode(line[5:], &e) && e.Type == "message_stop" {
-				return true
-			}
-		}
-	}
-}
 func capture(id string, b []byte, stream bool) {
-	mu.Lock()
-	defer mu.Unlock()
-	if a := active[id]; a != nil && a.link == nil {
-		captureLocked(id, a, b, stream)
-	}
-}
-func cacheRemaining(id string, now time.Time) int {
-	remaining := retainedBudget
-	for k, v := range saved {
-		if !now.Before(v.expires) {
-			delete(saved, k)
-			trace(id, "cache_expired")
-			continue
+	if stream {
+		if activeDirectStream.Load() == 0 {
+			return
 		}
-		remaining -= cap(v.signed)
+	} else if activeDirectNonStream.Load() == 0 {
+		return
 	}
-	return remaining
+	mu.Lock()
+	a := active[id]
+	if a == nil || a.link != nil {
+		mu.Unlock()
+		return
+	}
+	finished, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, stream)
+	mu.Unlock()
+	if finished {
+		finalizeCapture(id, prefix, blocks, b, stream, curGen, ttl)
+	}
 }
 
-func rejectCapture(id string, a *attempt, n int) bool {
+func rejectCaptureLocked(id string, a *attempt, n int) bool {
 	switch {
 	case !time.Now().Before(a.expires):
-		trace(id, "capture_timeout")
-	case n > limit.responseBytes()-len(a.events):
-		trace(id, "capture_oversize")
+		traceLocked(id, "capture_timeout")
+	case n > limit.responseBytes()-a.rawBytes:
+		traceLocked(id, "capture_oversize")
 	default:
 		return false
 	}
-	delete(active, id)
+	deleteActiveLocked(id)
 	return true
 }
-func captureLocked(id string, a *attempt, b []byte, stream bool) {
-	if a.stream != stream {
-		return
-	}
-	if rejectCapture(id, a, len(b)) {
-		return
-	}
-	if stream {
-		if need := len(a.events) + len(b); need > cap(a.events) {
-			// Charge capacity, not just current length. Avoid append overallocating past the budget.
-			available := retainedBudget
-			for _, other := range active {
-				if other != a {
-					available -= cap(other.events)
-				}
-			}
-			if need > available {
-				delete(active, id)
-				trace(id, "capture_budget")
-				return
-			}
-			capacity := min(available, limit.responseBytes(), max(need, 2*cap(a.events)))
-			buf := make([]byte, len(a.events), capacity)
-			copy(buf, a.events)
-			a.events = buf
-		}
-		a.events = append(a.events, b...)
-		if !a.stopped() {
-			return
-		}
-	}
-	delete(active, id)
 
-	var blocks []any
+// consumeLocked processes one chunk or non-stream response under mu.
+// When finished is true, active[id] has already been removed and caller must call finalizeCapture outside mu.
+func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool, prefix digest, blocks []any, curGen uint64, ttl time.Duration) {
+	if a.stream != stream {
+		return false, digest{}, nil, 0, 0
+	}
+	if rejectCaptureLocked(id, a, len(b)) {
+		return false, digest{}, nil, 0, 0
+	}
+	a.rawBytes += len(b)
 	if stream {
-		blocks = parse(a.events)
-	} else {
+		if a.sse == nil {
+			a.sse = &sseParser{}
+		}
+		available := retainedBudget - activeRetainedBytesLocked(a)
+		done, aborted, budgetExceeded := a.sse.feed(b, available, limit.responseBytes())
+		if budgetExceeded {
+			deleteActiveLocked(id)
+			traceLocked(id, "capture_budget")
+			return false, digest{}, nil, 0, 0
+		}
+		if aborted {
+			deleteActiveLocked(id)
+			traceLocked(id, "no_signed_tool")
+			return false, digest{}, nil, 0, 0
+		}
+		if !done {
+			return false, digest{}, nil, 0, 0
+		}
+		blocks = a.sse.blocks
+	}
+	prefix = a.prefix
+	curGen = configGen
+	ttl = limit.TTL
+	deleteActiveLocked(id)
+	return true, prefix, blocks, curGen, ttl
+}
+
+func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte, stream bool, startGen uint64, ttl time.Duration) {
+	if !stream {
 		var msg struct {
 			Type, Role string
 			Stop       string `json:"stop_reason"`
 			Content    []any
 		}
-		if decode(b, &msg) && msg.Type == "message" && msg.Role == "assistant" && msg.Stop == "tool_use" {
+		if decode(rawNonStream, &msg) && msg.Type == "message" && msg.Role == "assistant" && msg.Stop == "tool_use" {
 			blocks = msg.Content
 		}
 	}
@@ -331,21 +580,61 @@ func captureLocked(id string, a *attempt, b []byte, stream bool) {
 		trace(id, "no_signed_tool")
 		return
 	}
-	key := hash([]any{a.prefix, obj{"role": "assistant", "content": stable(visible)}})
-	now := time.Now()
-	remaining := cacheRemaining(id, now)
-	if _, exists := saved[key]; exists {
-		delete(saved, key)
-		trace(id, "ambiguous")
-		return
-	}
+	key := hash([]any{prefix, obj{"role": "assistant", "content": stable(visible)}})
 	raw, err := json.Marshal(signed)
-	if err != nil || len(saved) >= 128 || cap(raw) > remaining {
+	if err != nil {
 		trace(id, "cache_full")
 		return
 	}
-	trace(id, "captured")
-	saved[key] = entry{now.Add(limit.TTL), raw}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if configGen != startGen {
+		return
+	}
+	now := time.Now()
+	for k, v := range saved {
+		if !now.Before(v.expires) {
+			deleteSavedLocked(k)
+			traceLocked(id, "cache_expired")
+		}
+	}
+	if _, exists := saved[key]; exists {
+		deleteSavedLocked(key)
+		traceLocked(id, "ambiguous")
+		return
+	}
+	if cap(raw) > retainedBudget {
+		traceLocked(id, "cache_full")
+		return
+	}
+	// Evict least-recently-used entries instead of failing with a cache_full cliff under long TTLs.
+	evicted := false
+	for len(saved) >= maxSavedEntries || savedBytes+cap(raw) > retainedBudget {
+		var victim digest
+		var minSeq uint64
+		first := true
+		for k, v := range saved {
+			if first || v.seq < minSeq {
+				first = false
+				minSeq = v.seq
+				victim = k
+			}
+		}
+		if first {
+			traceLocked(id, "cache_full")
+			return
+		}
+		deleteSavedLocked(victim)
+		evicted = true
+	}
+	if evicted {
+		traceLocked(id, "cache_evicted")
+	}
+	lruSeq++
+	saved[key] = entry{expires: now.Add(ttl), signed: raw, seq: lruSeq}
+	savedBytes += cap(raw)
+	traceLocked(id, "captured")
 }
 
 func split(blocks []any) ([]any, []any) {
@@ -382,100 +671,278 @@ func split(blocks []any) ([]any, []any) {
 	}
 	return blocks[:n:n], blocks[n:]
 }
-func parse(data []byte) []any {
-	var blocks []any
-	var block obj
-	var input, thinking, sig, text bytes.Buffer
-	started := false
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			continue
+
+// Incremental Anthropic SSE parser with immediate early bailout on non-thinking responses
+// and strict memory accounting against retainedBudget.
+type sseParser struct {
+	pending       []byte
+	started       bool
+	blocks        []any
+	block         obj
+	blockType     string
+	thinking      bytes.Buffer
+	sig           bytes.Buffer
+	text          bytes.Buffer
+	input         bytes.Buffer
+	tools         map[string]bool
+	thinkingCount int
+	parsedBytes   int
+}
+
+func (p *sseParser) retainedBytes() int {
+	return cap(p.pending) + p.parsedBytes + p.thinking.Cap() + p.sig.Cap() + p.text.Cap() + p.input.Cap()
+}
+
+func (p *sseParser) appendPending(data []byte, available, maxResp int) bool {
+	if len(data) == 0 {
+		return true
+	}
+	need := len(p.pending) + len(data)
+	if need > cap(p.pending) {
+		other := p.retainedBytes() - cap(p.pending)
+		room := available - other
+		if need > room {
+			return false
 		}
-		var e struct {
-			Type  string
-			Index int
-			Block obj `json:"content_block"`
-			Delta struct {
-				Type, Thinking, Signature, Text string
-				Input                           string `json:"partial_json"`
+		capacity := min(room, maxResp, max(need, 2*cap(p.pending)))
+		buf := make([]byte, len(p.pending), capacity)
+		copy(buf, p.pending)
+		p.pending = buf
+	}
+	p.pending = append(p.pending, data...)
+	return true
+}
+
+func (p *sseParser) feed(chunk []byte, available, maxResp int) (done, aborted, budgetExceeded bool) {
+	rest := chunk
+	for len(rest) > 0 {
+		nl := bytes.IndexByte(rest, '\n')
+		if nl < 0 {
+			if !p.appendPending(rest, available, maxResp) {
+				return false, false, true
+			}
+			return false, false, false
+		}
+		var line []byte
+		if len(p.pending) > 0 {
+			if !p.appendPending(rest[:nl], available, maxResp) {
+				return false, false, true
+			}
+			line = p.pending
+		} else {
+			line = rest[:nl]
+		}
+		rest = rest[nl+1:]
+
+		lineDone, lineAborted, lineBudget := p.processLine(line, available)
+		if len(p.pending) > 0 {
+			if cap(p.pending) > 16<<10 {
+				p.pending = nil
+			} else {
+				p.pending = p.pending[:0]
 			}
 		}
-		if !decode(line[5:], &e) {
-			return nil
+		if lineBudget {
+			return false, false, true
 		}
-		switch e.Type {
-		case "message_start":
-			if started {
-				return nil
-			}
-			started = true
-		case "content_block_start":
-			if !started || block != nil || e.Block == nil || e.Index != len(blocks) {
-				return nil
-			}
-			block = e.Block
-			input.Reset()
-			thinking.Reset()
-			sig.Reset()
-			text.Reset()
-			if s, _ := block["thinking"].(string); s != "" {
-				thinking.WriteString(s)
-			}
-			if s, _ := block["signature"].(string); s != "" {
-				sig.WriteString(s)
-			}
-			if s, _ := block["text"].(string); s != "" {
-				text.WriteString(s)
-			}
-		case "content_block_delta":
-			if block == nil || e.Index != len(blocks) {
-				return nil
-			}
-			switch e.Delta.Type {
-			case "thinking_delta":
-				thinking.WriteString(e.Delta.Thinking)
-			case "signature_delta":
-				sig.WriteString(e.Delta.Signature)
-			case "text_delta":
-				text.WriteString(e.Delta.Text)
-			case "input_json_delta":
-				input.WriteString(e.Delta.Input)
-			default:
-				return nil
-			}
-		case "content_block_stop":
-			if block == nil || e.Index != len(blocks) {
-				return nil
-			}
-			switch block["type"] {
-			case "thinking":
-				block["thinking"] = thinking.String()
-				block["signature"] = sig.String()
-			case "text":
-				block["text"] = text.String()
-			case "tool_use":
-				if input.Len() > 0 {
-					var args obj
-					if !decode(input.Bytes(), &args) {
-						return nil
-					}
-					block["input"] = args
-				}
-			default:
-				return nil
-			}
-			blocks = append(blocks, block)
-			block = nil
-		case "message_stop":
-			if block == nil {
-				return blocks
-			}
-			return nil
-		case "ping", "message_delta":
-		default:
-			return nil
+		if lineAborted {
+			return false, true, false
+		}
+		if lineDone {
+			return true, false, false
 		}
 	}
-	return nil
+	return false, false, false
+}
+
+func (p *sseParser) processLine(line []byte, available int) (done, aborted, budgetExceeded bool) {
+	line = bytes.TrimSpace(line)
+	if !bytes.HasPrefix(line, []byte("data:")) {
+		return false, false, false
+	}
+	var e struct {
+		Type  string
+		Index int
+		Block obj `json:"content_block"`
+		Delta struct {
+			Type, Thinking, Signature, Text string
+			Input                           string `json:"partial_json"`
+		}
+	}
+	if !decode(line[5:], &e) {
+		return false, true, false
+	}
+	switch e.Type {
+	case "message_start":
+		if p.started {
+			return false, true, false
+		}
+		p.started = true
+	case "content_block_start":
+		if !p.started || p.block != nil || e.Block == nil || e.Index != len(p.blocks) {
+			return false, true, false
+		}
+		typ, _ := e.Block["type"].(string)
+		switch typ {
+		case "thinking":
+			if len(p.blocks) != p.thinkingCount {
+				return false, true, false
+			}
+			if _, ok := e.Block["thinking"].(string); !ok {
+				return false, true, false
+			}
+		case "text":
+			// First block must be thinking; bail out immediately on ordinary text responses.
+			if p.thinkingCount == 0 {
+				return false, true, false
+			}
+			if _, ok := e.Block["text"].(string); !ok {
+				return false, true, false
+			}
+		case "tool_use":
+			if p.thinkingCount == 0 {
+				return false, true, false
+			}
+			id, _ := e.Block["id"].(string)
+			name, _ := e.Block["name"].(string)
+			if id == "" || name == "" || p.tools[id] {
+				return false, true, false
+			}
+		default:
+			return false, true, false
+		}
+		p.block = e.Block
+		p.blockType = typ
+		// Charge the raw start line bytes to account for block maps, IDs, and initial inputs.
+		p.parsedBytes += len(line)
+		p.thinking.Reset()
+		p.sig.Reset()
+		p.text.Reset()
+		p.input.Reset()
+		if s, _ := p.block["thinking"].(string); s != "" {
+			p.thinking.WriteString(s)
+		}
+		if s, _ := p.block["signature"].(string); s != "" {
+			p.sig.WriteString(s)
+		}
+		if s, _ := p.block["text"].(string); s != "" {
+			p.text.WriteString(s)
+		}
+		if p.retainedBytes() > available {
+			return false, false, true
+		}
+	case "content_block_delta":
+		if p.block == nil || e.Index != len(p.blocks) {
+			return false, true, false
+		}
+		switch e.Delta.Type {
+		case "thinking_delta":
+			if p.blockType != "thinking" {
+				return false, true, false
+			}
+			if len(e.Delta.Thinking)+p.retainedBytes() > available {
+				return false, false, true
+			}
+			p.thinking.WriteString(e.Delta.Thinking)
+		case "signature_delta":
+			if p.blockType != "thinking" {
+				return false, true, false
+			}
+			if len(e.Delta.Signature)+p.retainedBytes() > available {
+				return false, false, true
+			}
+			p.sig.WriteString(e.Delta.Signature)
+		case "text_delta":
+			if p.blockType != "text" {
+				return false, true, false
+			}
+			if len(e.Delta.Text)+p.retainedBytes() > available {
+				return false, false, true
+			}
+			p.text.WriteString(e.Delta.Text)
+		case "input_json_delta":
+			if p.blockType != "tool_use" {
+				return false, true, false
+			}
+			if len(e.Delta.Input)+p.retainedBytes() > available {
+				return false, false, true
+			}
+			p.input.WriteString(e.Delta.Input)
+		default:
+			return false, true, false
+		}
+		if p.retainedBytes() > available {
+			return false, false, true
+		}
+	case "content_block_stop":
+		if p.block == nil || e.Index != len(p.blocks) {
+			return false, true, false
+		}
+		switch p.blockType {
+		case "thinking":
+			if p.sig.Len() == 0 {
+				return false, true, false
+			}
+			p.block["thinking"] = p.thinking.String()
+			p.block["signature"] = p.sig.String()
+			p.parsedBytes += p.thinking.Len() + p.sig.Len()
+			p.thinkingCount++
+			if p.thinking.Cap() > 16<<10 {
+				p.thinking = bytes.Buffer{}
+			} else {
+				p.thinking.Reset()
+			}
+			if p.sig.Cap() > 16<<10 {
+				p.sig = bytes.Buffer{}
+			} else {
+				p.sig.Reset()
+			}
+		case "text":
+			p.block["text"] = p.text.String()
+			p.parsedBytes += p.text.Len()
+			if p.text.Cap() > 16<<10 {
+				p.text = bytes.Buffer{}
+			} else {
+				p.text.Reset()
+			}
+		case "tool_use":
+			if p.input.Len() > 0 {
+				var args obj
+				if !decode(p.input.Bytes(), &args) || args == nil {
+					return false, true, false
+				}
+				p.block["input"] = args
+				p.parsedBytes += p.input.Len()
+			} else if _, ok := p.block["input"].(obj); !ok {
+				return false, true, false
+			}
+			id, _ := p.block["id"].(string)
+			if p.tools == nil {
+				p.tools = map[string]bool{}
+			}
+			p.tools[id] = true
+			if p.input.Cap() > 16<<10 {
+				p.input = bytes.Buffer{}
+			} else {
+				p.input.Reset()
+			}
+		default:
+			return false, true, false
+		}
+		p.blocks = append(p.blocks, p.block)
+		p.block = nil
+		p.blockType = ""
+		if p.retainedBytes() > available {
+			return false, false, true
+		}
+	case "message_stop":
+		if p.block != nil || p.thinkingCount == 0 || len(p.tools) == 0 {
+			return false, true, false
+		}
+		return true, false, false
+	case "ping", "message_delta":
+	default:
+		return false, true, false
+	}
+	return false, false, false
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
@@ -13,13 +14,29 @@ import (
 )
 
 // CPA 8.1.27 omits request IDs on both native translation hooks.
-// Bind a 192-bit random ticket to the selected attempt so concurrent requests
-// never share state, and keep token matching resilient to pre-translation edits.
-// ponytail: global mutex + linear scan over <=16 active attempts; index by token if cap grows.
+// Bind a 192-bit random ticket to the selected attempt and index active attempts by token.
 type translation struct {
 	scope         digest
 	token, source string
 	normalized    bool
+}
+
+// Cleanup must survive attempt expiry or a config reset between translation passes.
+// ticketPrefix is 32 printable ASCII bytes (no JSON escaping), so its 3 Base64 alignment
+// phases let observe() locate the ticket without decoding megabyte-scale OriginalRequest.
+var (
+	ticketPrefix      = "[arc:" + rand.Text() + ":"
+	ticketPrefixBytes = []byte(ticketPrefix)
+	ticketPattern     = regexp.MustCompile(regexp.QuoteMeta(ticketPrefix) + `[0-9a-f]{48}[dn]\]`)
+	ticketB64Needles  = buildTicketB64Needles(ticketPrefixBytes)
+)
+
+func buildTicketB64Needles(prefix []byte) [3][]byte {
+	return [3][]byte{
+		[]byte(base64.StdEncoding.EncodeToString(prefix[0:30])),
+		[]byte(base64.StdEncoding.EncodeToString(prefix[1:31])),
+		[]byte(base64.StdEncoding.EncodeToString(prefix[2:32])),
+	}
 }
 
 func allowedToolSet(body obj) (map[string]bool, bool) {
@@ -111,11 +128,7 @@ func candidateTools(body obj, source string) []obj {
 	return out
 }
 
-// Cleanup must survive attempt expiry or a config reset between translation passes.
-var ticketPrefix = "[arc:" + rand.Text() + ":"
-var ticketPattern = regexp.MustCompile(regexp.QuoteMeta(ticketPrefix) + `[0-9a-f]{48}[dn]\]`)
-
-func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope digest) []byte {
+func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope digest, startGen uint64) []byte {
 	for _, t := range candidateTools(body, r.SourceFormat) {
 		desc, ok := t["description"].(string)
 		// CPA omits null descriptions when translating to Claude.
@@ -133,14 +146,24 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope dig
 		token := ticketPrefix + hex.EncodeToString(nonce[:]) + suffix
 		t["description"] = desc + token
 		out, err := json.Marshal(body)
-		if err != nil || len(out) > 4<<20 {
+		if err != nil || len(out) > maxRequestBytes {
 			break
 		}
+		mu.Lock()
+		if configGen != startGen || len(active) >= maxActiveAttempts {
+			if configGen == startGen && len(active) >= maxActiveAttempts {
+				traceLocked(r.RequestID, "inflight_limit")
+			}
+			mu.Unlock()
+			return nil
+		}
+		ticketsIssued.Add(1)
 		a.link = &translation{scope: scope, token: token, source: r.SourceFormat}
-		trace(r.RequestID, "translation_pending")
+		setActiveLocked(r.RequestID, a)
+		traceLocked(r.RequestID, "translation_pending")
+		mu.Unlock()
 		return out
 	}
-	delete(active, r.RequestID)
 	trace(r.RequestID, "no_function_tool")
 	return nil
 }
@@ -150,7 +173,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		return nil
 	}
 	var body obj
-	if !bytes.Contains(r.Body, []byte(ticketPrefix)) || !decode(r.Body, &body) {
+	if !bytes.Contains(r.Body, ticketPrefixBytes) || !decode(r.Body, &body) {
 		return nil
 	}
 	tools, _ := body["tools"].([]any)
@@ -170,82 +193,378 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	if token == "" {
 		return nil
 	}
+
 	mu.Lock()
-	defer mu.Unlock()
-	for id, a := range active {
-		l := a.link
-		if l == nil || l.token != token || l.source != r.FromFormat {
-			continue
-		}
-		clean, err := json.Marshal(body)
-		if err != nil {
-			return nil
-		}
-		if !time.Now().Before(a.expires) {
-			trace(id, "capture_expired")
-			delete(active, id)
-			return clean
-		}
-		if len(clean) > 4<<20 {
-			delete(active, id)
-			return clean
-		}
-		l.normalized = true
-		trace(id, "translated")
-		if out := replay(id, body, a, l.scope); out != nil {
-			return out
-		}
+	id, ok := byToken[token]
+	if !ok {
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
 		return clean
 	}
-	clean, _ := json.Marshal(body)
-	return clean
+	a := active[id]
+	if a == nil || a.link == nil || a.link.source != r.FromFormat {
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	now := time.Now()
+	if !now.Before(a.expires) {
+		traceLocked(id, "capture_expired")
+		deleteActiveLocked(id)
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	if len(r.Body)-len(token) > maxRequestBytes {
+		deleteActiveLocked(id)
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	scope := a.link.scope
+	curGen := configGen
+	mu.Unlock()
+
+	// Hash conversation history outside mu, then briefly lock to check saved cache and mark normalized.
+	plan := prepareReplay(body, scope)
+
+	mu.Lock()
+	if configGen != curGen {
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	a = active[id]
+	if a == nil || a.link == nil || a.link.token != token || a.link.source != r.FromFormat {
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	markNormalizedLocked(a)
+	traceLocked(id, "translated")
+	if !plan.valid {
+		deleteActiveLocked(id)
+		mu.Unlock()
+		clean, _ := json.Marshal(body)
+		return clean
+	}
+	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now())
+	if miss {
+		traceLocked(id, "cache_miss")
+	}
+	a.prefix = plan.prefix
+	mu.Unlock()
+
+	if len(matched) > 0 && applyRestores(plan.msgs, matched) {
+		trace(id, "restored")
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		return nil
+	}
+	return out
 }
+
+func observeRaw(raw []byte) error {
+	if activeTranslated.Load() == 0 {
+		return nil
+	}
+	parsed, ok := scanResponseTransform(raw)
+	if ok {
+		if parsed.fromFormat != "claude" || parsed.toFormat == "claude" {
+			return nil
+		}
+		if len(parsed.bodyB64) == 0 {
+			return nil
+		}
+		// Reject non-data SSE lines by decoding only a tiny prefix before touching OriginalRequest.
+		if parsed.stream && !b64StartsWithDataPrefix(parsed.bodyB64) {
+			return nil
+		}
+		if len(parsed.origB64) == 0 || base64.StdEncoding.DecodedLen(len(parsed.origB64)) > maxRequestBytes+4 {
+			return nil
+		}
+		token := extractTicketFromB64(parsed.origB64)
+		if token == "" {
+			return nil
+		}
+		// Verify token ownership and per-response size limit BEFORE decoding the full Body.
+		estLen := base64.StdEncoding.DecodedLen(len(parsed.bodyB64))
+		mu.Lock()
+		id, exists := byToken[token]
+		a := active[id]
+		if !exists || a == nil || a.link == nil || !a.link.normalized || a.link.source != parsed.toFormat {
+			mu.Unlock()
+			return nil
+		}
+		if estLen > limit.responseBytes()+4 {
+			rejectCaptureLocked(id, a, estLen)
+			mu.Unlock()
+			return nil
+		}
+		mu.Unlock()
+
+		body := make([]byte, estLen)
+		n, err := base64.StdEncoding.Decode(body, parsed.bodyB64)
+		if err != nil {
+			return errBadResponseTransform
+		}
+		observeByToken(token, parsed.toFormat, parsed.stream, body[:n])
+		return nil
+	}
+	// Fallback to standard JSON decoding if envelope has unusual escapes or structure.
+	var r pluginapi.ResponseTransformRequest
+	if json.Unmarshal(raw, &r) != nil {
+		return errBadResponseTransform
+	}
+	observe(r)
+	return nil
+}
+
+func b64StartsWithDataPrefix(bodyB64 []byte) bool {
+	headLen := min(len(bodyB64), 32)
+	headLen -= headLen % 4
+	if headLen == 0 {
+		return false
+	}
+	var head [32]byte
+	n, err := base64.StdEncoding.Decode(head[:], bodyB64[:headLen])
+	if err != nil {
+		return true // Let full decoder/fallback handle unexpected encoding.
+	}
+	trimmed := bytes.TrimLeft(head[:n], " 	\r\n")
+	if len(trimmed) == 0 {
+		// All leading decoded bytes were whitespace; allow full decode if body continues.
+		return len(bodyB64) > headLen
+	}
+	if len(trimmed) < len("data:") && len(bodyB64) > headLen {
+		return bytes.HasPrefix([]byte("data:"), trimmed)
+	}
+	return bytes.HasPrefix(trimmed, []byte("data:"))
+}
+
+var errBadResponseTransform = &badInputError{"bad response transform"}
+
+type badInputError struct{ msg string }
+
+func (e *badInputError) Error() string { return e.msg }
 
 func observe(r pluginapi.ResponseTransformRequest) {
 	if r.FromFormat != "claude" || r.ToFormat == "claude" {
 		return
 	}
-	mu.Lock()
-	idle := len(active) == 0
-	mu.Unlock()
-	if idle || len(r.OriginalRequest) > 4<<20 {
+	if activeTranslated.Load() == 0 || len(r.OriginalRequest) > maxRequestBytes {
 		return
 	}
-	// CPA supplies no request ID here. Scan once outside the lock, not once per attempt.
+	if r.Stream && !bytes.HasPrefix(bytes.TrimSpace(r.Body), []byte("data:")) {
+		return
+	}
 	token := string(ticketPattern.Find(r.OriginalRequest))
 	if token == "" {
 		return
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	for id, a := range active {
-		l := a.link
-		if l == nil || !l.normalized || l.source != r.ToFormat || l.token != token {
-			continue
-		}
-		b := r.Body
-		if rejectCapture(id, a, len(b)) {
+	observeByToken(token, r.ToFormat, r.Stream, r.Body)
+}
+
+func observeByToken(token, toFormat string, stream bool, body []byte) {
+	var b []byte
+	isAggregatedSSE := false
+	if stream {
+		trimmed := bytes.TrimSpace(body)
+		if !bytes.HasPrefix(trimmed, []byte("data:")) {
 			return
 		}
+		b = append(bytes.Clone(trimmed), '\n', '\n')
+	} else {
+		b = body
 		// ClaudeExecutor streams upstream even for non-streaming translated clients
 		// and passes the aggregated SSE payload into TranslateNonStream.
-		if !r.Stream && !a.stream && !json.Valid(b) {
-			a.stream = true
-			captureLocked(id, a, append(bytes.Clone(b), '\n', '\n'), true)
-			delete(active, id)
-			return
+		if !json.Valid(b) {
+			isAggregatedSSE = true
+			b = append(bytes.Clone(b), '\n', '\n')
 		}
-		if r.Stream {
-			trimmed := bytes.TrimSpace(b)
-			if !bytes.HasPrefix(trimmed, []byte("data:")) {
-				return
-			}
-			b = append(bytes.Clone(trimmed), '\n', '\n')
-		}
-		captureLocked(id, a, b, r.Stream)
-		if !r.Stream {
-			delete(active, id)
-		}
+	}
+
+	mu.Lock()
+	id, ok := byToken[token]
+	if !ok {
+		mu.Unlock()
 		return
 	}
+	a := active[id]
+	if a == nil || a.link == nil || !a.link.normalized || a.link.source != toFormat {
+		mu.Unlock()
+		return
+	}
+	effectiveStream := stream
+	if isAggregatedSSE && !a.stream {
+		a.stream = true
+		effectiveStream = true
+	}
+	finished, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, effectiveStream)
+	if !stream && !finished {
+		deleteActiveLocked(id)
+	}
+	mu.Unlock()
+
+	if finished {
+		finalizeCapture(id, prefix, blocks, b, effectiveStream, curGen, ttl)
+	}
+}
+
+type scannedResponseTransform struct {
+	fromFormat string
+	toFormat   string
+	stream     bool
+	origB64    []byte
+	bodyB64    []byte
+}
+
+// scanResponseTransform extracts only the fields observe needs from a CPA
+// pluginapi.ResponseTransformRequest JSON envelope without walking or base64-decoding
+// megabyte-scale OriginalRequest / TranslatedRequest strings byte by byte.
+func scanResponseTransform(raw []byte) (scannedResponseTransform, bool) {
+	var out scannedResponseTransform
+	i := skipWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return out, false
+	}
+	i = skipWS(raw, i+1)
+	if i < len(raw) && raw[i] == '}' {
+		return out, true
+	}
+	for i < len(raw) {
+		if raw[i] != '"' {
+			return out, false
+		}
+		keyStart := i + 1
+		keyEnd := bytes.IndexByte(raw[keyStart:], '"')
+		if keyEnd < 0 {
+			return out, false
+		}
+		key := raw[keyStart : keyStart+keyEnd]
+		if bytes.IndexByte(key, '\\') >= 0 {
+			return out, false
+		}
+		i = skipWS(raw, keyStart+keyEnd+1)
+		if i >= len(raw) || raw[i] != ':' {
+			return out, false
+		}
+		i = skipWS(raw, i+1)
+		if i >= len(raw) {
+			return out, false
+		}
+
+		switch raw[i] {
+		case '"':
+			valStart := i + 1
+			relEnd := bytes.IndexByte(raw[valStart:], '"')
+			if relEnd < 0 {
+				return out, false
+			}
+			val := raw[valStart : valStart+relEnd]
+			if bytes.IndexByte(val, '\\') >= 0 {
+				return out, false
+			}
+			switch string(key) {
+			case "FromFormat":
+				out.fromFormat = string(val)
+			case "ToFormat":
+				out.toFormat = string(val)
+			case "OriginalRequest":
+				out.origB64 = val
+			case "Body":
+				out.bodyB64 = val
+			}
+			i = valStart + relEnd + 1
+		case 't':
+			if i+4 > len(raw) || string(raw[i:i+4]) != "true" {
+				return out, false
+			}
+			if string(key) == "Stream" {
+				out.stream = true
+			}
+			i += 4
+		case 'f':
+			if i+5 > len(raw) || string(raw[i:i+5]) != "false" {
+				return out, false
+			}
+			i += 5
+		case 'n':
+			if i+4 > len(raw) || string(raw[i:i+4]) != "null" {
+				return out, false
+			}
+			i += 4
+		default:
+			return out, false
+		}
+
+		i = skipWS(raw, i)
+		if i >= len(raw) {
+			return out, false
+		}
+		if raw[i] == ',' {
+			i = skipWS(raw, i+1)
+			continue
+		}
+		if raw[i] == '}' {
+			if skipWS(raw, i+1) != len(raw) {
+				return out, false
+			}
+			return out, true
+		}
+		return out, false
+	}
+	return out, false
+}
+
+func skipWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// extractTicketFromB64 locates the 82-byte [arc:...] ticket inside Base64-encoded
+// OriginalRequest bytes by scanning for the 3 phase-aligned Base64 prefixes and decoding
+// only a tiny <=128-byte window around the match.
+func extractTicketFromB64(origB64 []byte) string {
+	for _, needle := range ticketB64Needles {
+		search := origB64
+		offset := 0
+		for len(search) >= len(needle) {
+			idx := bytes.Index(search, needle)
+			if idx < 0 {
+				break
+			}
+			pos := offset + idx
+			if pos%4 == 0 {
+				winStart := pos - 4
+				if winStart < 0 {
+					winStart = 0
+				}
+				winEnd := pos + 124
+				if winEnd > len(origB64) {
+					winEnd = len(origB64)
+				}
+				winEnd -= (winEnd - winStart) % 4
+				if winEnd > winStart {
+					var buf [128]byte
+					if n, err := base64.StdEncoding.Decode(buf[:], origB64[winStart:winEnd]); err == nil {
+						if match := ticketPattern.Find(buf[:n]); len(match) > 0 {
+							return string(match)
+						}
+					}
+				}
+			}
+			offset = pos + 1
+			search = origB64[offset:]
+		}
+	}
+	return ""
 }
