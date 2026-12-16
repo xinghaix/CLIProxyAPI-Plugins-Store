@@ -1,4 +1,4 @@
-# anthropic-relay-compat · 0.3.3 实验版
+# anthropic-relay-compat · 0.3.4 实验版
 
 实验版，建议先在隔离环境验证。使用 CPA v8.1.27 的插件 SDK（Schema v13），不适用于 CPA v7。针对客户端会移除原始签名的 Claude Messages 串行与并行工具调用。按 CPA 调度后的 `selected_auth_index` 和实际上游模型匹配，不依赖别名。API Key 和认证文件共用索引机制；不是提供商名称或密钥。只要上游目标协议是 Anthropic Messages（`claude`），无论下游客户端是 Claude、OpenAI Chat Completions、OpenAI Responses 还是 Gemini（流式和非流式）均生效；非 Anthropic 上游不处理。需给各调用方分配独立 CPA 客户端密钥；共享密钥不能隔离终端用户。
 
@@ -39,7 +39,7 @@ plugins:
 
 ```bash
 go test -race ./...
-go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.3.so .
+go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.4.so .
 ```
 
 只在 Linux amd64、CPA v8.1.27 验证。ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 LICENSE.upstream。
@@ -49,6 +49,7 @@ go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.3.so .
 - 临时缓存原始签名思考块，不写日志或磁盘。优先按 caller scope、源协议、凭证索引、模型、system、tools、可见历史与完整前缀精确匹配（`cache_hit`）；当长会话发生动态 `system`/`tools` 更新、上下文裁剪/压缩或 CPA 派生 `metadata.user_id` 漂移导致前缀未命中时，自动回退到同调用方、同凭证、同模型、同协议、同调用方自带 `metadata` 隔离的按轮次兜底索引（`cache_hit_turn`），仍严格校验该轮完整的 `tool_use` ID/名称/参数、紧随其后的 `tool_result` 完整性及歧义冲突剔除（`ambiguous`）。
 - 非 Claude 下游通过 CPA 原生协议转换钩子在 Anthropic 侧恢复与采集签名（要求请求包含可用的非延迟加载函数工具定义，仅有 custom 或 `defer_loading` 工具时跳过，且在同一插件实例内自动剥离关联标记；替换动态库或停用插件前须排空在途请求）。
 - 仅处理前置带签名 `thinking`、文本和一个或多个 `tool_use`，下一条用户消息必须包含全部对应结果（顺序不限）。缓存还区分 `metadata`；匹配时忽略 `system`、工具定义与消息内容块顶层的 `cache_control` 位置变化、工具块默认的 `caller: {type: direct}` 有无差异，以及跨协议译码时纯空白 `text` 块丢弃或相邻纯 `text` 块合并造成的差异；仍校验工具输入、ID、非空白文本和其他调用方信息。Gemini 等客户端必须保留工具调用 ID，缺失或重写时不回放。不支持普通纯文本轮次、`redacted_thinking` 或被重写的历史。
+- **诊断降噪与精确命中率（v0.3.4）**：`after()` 改为先校验规则归属，未命中规则的非 Claude 渠道（Codex / OpenAI / Gemini）及 `count_tokens` 请求静默跳过，不再刷屏 `ineligible_target_format`（仅在规则误配非 Claude 凭证时记录）；历史回放查表跳过普通纯文本与已带 `thinking` 块的助手轮次，消除误报 `cache_miss` 与命中率失真。
 - **长会话滑动续期与兼容加固（v0.3.3）**：每次命中回放并通过 `tool_result` 完整性校验后，自动将 `saved` 与对应 `byTurn` 槽位的过期时间滑动续期至 `now + cache-ttl`（若存在 `ambiguous` 墓碑则同步顺延以维持 fail-closed，空闲超过 `cache-ttl` 仍正常过期），避免持续超过 30 分钟的活跃长会话中途触发 `cache_expired` 掉签名；兼容无摘要纯签名 `thinking` 块与省略 `input` 的零参 `tool_use`；LRU 条目上限提升至 512 条（仍受 32 MiB 硬预算约束），并对单次请求内的重复诊断事件行去重而保持精确计数。
 - **管理页原生体验与分页（v0.3.3）**：管理页自动继承 CPAMC 宿主主题配色（羊毛纸/纯白/暗色）与当前语言（简体/繁体/英文），移除多余的插件内主题/语言开关，样式、留白与交互与 CPAMC 官方桌面端及移动端对齐；诊断事件接入后端真实分页与筛选（首屏默认 20 条/页），规则与凭证选择器支持 5 项/页分页与关键词检索。
 - **无感热重载保活（v0.3.2）**：CPA 在 `config.yaml` 任意变更（包括其他插件或无关模型/密钥保存）时都会触发所有已加载插件的 `reconfigure`。v0.3.2 仅在首次加载或停机时重置内存，热重载期间若插件配置未变则直接跳过（记入 `reconfigure_noop` 计数），配置变更时也仅清理被移除规则对应的缓存与在途采集、收缩缩短后的 TTL/超时，不再无故清空所有活跃会话的签名缓存或中断在途流采集。
