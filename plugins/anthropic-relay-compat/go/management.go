@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,7 @@ type managementRequest struct {
 	Method  string      `json:"Method"`
 	Path    string      `json:"Path"`
 	Headers http.Header `json:"Headers,omitempty"`
+	Query   url.Values  `json:"Query,omitempty"`
 	Body    []byte      `json:"Body,omitempty"`
 }
 
@@ -107,15 +109,19 @@ type statusWarning struct {
 }
 
 type statusResponse struct {
-	Version        string            `json:"version"`
-	StartedAt      string            `json:"started_at"`
-	ReconfiguredAt string            `json:"reconfigured_at"`
-	Config         configView        `json:"config"`
-	Runtime        runtimeView       `json:"runtime"`
-	Counters       map[string]uint64 `json:"counters"`
-	Events         []diagEvent       `json:"events"`
-	Credentials    []credentialView  `json:"credentials"`
-	Warnings       []statusWarning   `json:"warnings"`
+	Version          string            `json:"version"`
+	StartedAt        string            `json:"started_at"`
+	ReconfiguredAt   string            `json:"reconfigured_at"`
+	Config           configView        `json:"config"`
+	Runtime          runtimeView       `json:"runtime"`
+	Counters         map[string]uint64 `json:"counters"`
+	Events           []diagEvent       `json:"events"`
+	EventsTotal      int               `json:"events_total"`
+	EventsPage       int               `json:"events_page"`
+	EventsPageSize   int               `json:"events_page_size"`
+	EventsTotalPages int               `json:"events_total_pages"`
+	Credentials      []credentialView  `json:"credentials"`
+	Warnings         []statusWarning   `json:"warnings"`
 }
 
 // Mockable host callback hooks for unit testing.
@@ -144,12 +150,25 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	reqPath := path.Clean("/" + strings.TrimSpace(req.Path))
+	rawPath := strings.TrimSpace(req.Path)
+	query := url.Values{}
+	if qIdx := strings.IndexByte(rawPath, '?'); qIdx >= 0 {
+		if parsed, _ := url.ParseQuery(rawPath[qIdx+1:]); parsed != nil {
+			for k, vs := range parsed {
+				query[k] = append([]string(nil), vs...)
+			}
+		}
+		rawPath = rawPath[:qIdx]
+	}
+	for k, vs := range req.Query {
+		query[k] = append([]string(nil), vs...)
+	}
+	reqPath := path.Clean("/" + rawPath)
 	if strings.EqualFold(req.Method, http.MethodGet) && (reqPath == resourceAppPath || strings.HasPrefix(reqPath, "/v0/resource/plugins/anthropic-relay-compat/app")) {
 		return okEnvelope(managementPageResponse())
 	}
 	if strings.EqualFold(req.Method, http.MethodGet) && (reqPath == managementStatusRel || reqPath == managementStatusAbs) {
-		return okEnvelope(jsonMgmtResponse(http.StatusOK, buildStatus()))
+		return okEnvelope(jsonMgmtResponse(http.StatusOK, buildStatus(query)))
 	}
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementCacheClearRel || reqPath == managementCacheClearAbs) {
 		mu.Lock()
@@ -225,7 +244,83 @@ func snapshotRecentEventsLocked() []diagEvent {
 	return out
 }
 
-func buildStatus() statusResponse {
+func diagEventCategory(ev string) string {
+	switch ev {
+	case "cache_hit", "cache_hit_turn", "restored", "cache_miss", "cache_miss_empty", "result_mismatch":
+		return "replay"
+	case "captured", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
+		return "capture"
+	case "cache_full", "inflight_limit", "ambiguous":
+		return "issue"
+	default:
+		if strings.HasPrefix(ev, "capture_") {
+			return "issue"
+		}
+		return "skip"
+	}
+}
+
+func paginateEvents(all []diagEvent, query url.Values) (pageItems []diagEvent, total, page, pageSize, totalPages int) {
+	cat := strings.ToLower(strings.TrimSpace(query.Get("events_category")))
+	if cat == "" {
+		cat = "all"
+	}
+	q := strings.ToLower(strings.TrimSpace(query.Get("events_q")))
+
+	filtered := all
+	if cat != "all" || q != "" {
+		filtered = make([]diagEvent, 0, len(all))
+		for _, e := range all {
+			if cat != "all" && diagEventCategory(e.Event) != cat {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(e.RequestHash), q) && !strings.Contains(strings.ToLower(e.Event), q) {
+				continue
+			}
+			filtered = append(filtered, e)
+		}
+	}
+	total = len(filtered)
+	rawSize := strings.TrimSpace(query.Get("events_page_size"))
+	if rawSize == "" {
+		if total == 0 {
+			return []diagEvent{}, 0, 1, recentEventsCap, 1
+		}
+		return filtered, total, 1, total, 1
+	}
+	parsedSize, err := strconv.Atoi(rawSize)
+	if err != nil || parsedSize <= 0 {
+		parsedSize = 20
+	}
+	if parsedSize > recentEventsCap {
+		parsedSize = recentEventsCap
+	}
+	pageSize = parsedSize
+	totalPages = (total + pageSize - 1) / pageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	page = 1
+	if rawPage := strings.TrimSpace(query.Get("events_page")); rawPage != "" {
+		if p, err := strconv.Atoi(rawPage); err == nil && p > 0 {
+			page = p
+		}
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * pageSize
+	if start >= total {
+		return []diagEvent{}, total, page, pageSize, totalPages
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	return filtered[start:end], total, page, pageSize, totalPages
+}
+
+func buildStatus(query url.Values) statusResponse {
 	now := time.Now()
 	mu.Lock()
 	sweepExpiredLocked("status-sweep", now)
@@ -243,8 +338,10 @@ func buildStatus() statusResponse {
 	for k, v := range eventCounts {
 		counts[k] = v
 	}
-	events := snapshotRecentEventsLocked()
+	allEvents := snapshotRecentEventsLocked()
 	mu.Unlock()
+
+	events, eventsTotal, eventsPage, eventsPageSize, eventsTotalPages := paginateEvents(allEvents, query)
 
 	rulesOut := cfgSnap.Rules
 	if rulesOut == nil {
@@ -282,10 +379,14 @@ func buildStatus() statusResponse {
 			SavedBudgetBytes:  retainedBudget,
 			HitRate:           hitRate,
 		},
-		Counters:    counts,
-		Events:      events,
-		Credentials: []credentialView{},
-		Warnings:    []statusWarning{},
+		Counters:         counts,
+		Events:           events,
+		EventsTotal:      eventsTotal,
+		EventsPage:       eventsPage,
+		EventsPageSize:   eventsPageSize,
+		EventsTotalPages: eventsTotalPages,
+		Credentials:      []credentialView{},
+		Warnings:         []statusWarning{},
 	}
 
 	if len(rulesOut) == 0 {

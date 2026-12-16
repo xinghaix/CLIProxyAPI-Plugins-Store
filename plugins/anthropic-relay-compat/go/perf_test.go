@@ -352,7 +352,7 @@ func TestConcurrentLifecycleAndStatusRace(t *testing.T) {
 				chunk(reqID, []byte("data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"f\",\"input\":{}}}\n\n"))
 				chunk(reqID, []byte("data: {\"type\":\"content_block_stop\",\"index\":1}\n\n"))
 				chunk(reqID, []byte("data: {\"type\":\"message_stop\"}\n\n"))
-				_ = buildStatus()
+				_ = buildStatus(nil)
 			}
 		}(i)
 	}
