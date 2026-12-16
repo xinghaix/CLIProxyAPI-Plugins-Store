@@ -126,11 +126,11 @@ func TestCacheLRUEviction(t *testing.T) {
 		capture(r.RequestID, []byte(resp), false)
 	}
 
-	for i := 0; i < 128; i++ {
+	for i := 0; i < maxSavedEntries; i++ {
 		captureOne(i)
 	}
-	if len(saved) != 128 {
-		t.Fatalf("len(saved)=%d want 128", len(saved))
+	if len(saved) != maxSavedEntries {
+		t.Fatalf("len(saved)=%d want %d", len(saved), maxSavedEntries)
 	}
 	// Refresh entry 0 via replay hit so entry 1 becomes LRU.
 	if restored := after(makeTurn2(0)); !bytes.Contains(restored, []byte(`"signature":"sig-0"`)) {
@@ -141,11 +141,11 @@ func TestCacheLRUEviction(t *testing.T) {
 	deleteActiveLocked("replay-0")
 	mu.Unlock()
 
-	// Insert 2 more entries (128, 129); entries 1 and 2 must be evicted, 0/128/129 must survive.
-	captureOne(128)
-	captureOne(129)
-	if len(saved) != 128 {
-		t.Fatalf("len(saved)=%d want 128 after LRU eviction", len(saved))
+	// Insert 2 more entries (maxSavedEntries, maxSavedEntries+1); entries 1 and 2 must be evicted, 0 and the new entries must survive.
+	captureOne(maxSavedEntries)
+	captureOne(maxSavedEntries + 1)
+	if len(saved) != maxSavedEntries {
+		t.Fatalf("len(saved)=%d want %d after LRU eviction", len(saved), maxSavedEntries)
 	}
 	if !bytes.Contains(out.Bytes(), []byte("event=cache_evicted")) {
 		t.Fatalf("expected cache_evicted diagnostic, got %s", out.String())
@@ -156,8 +156,9 @@ func TestCacheLRUEviction(t *testing.T) {
 	if restored := after(makeTurn2(1)); len(restored) != 0 {
 		t.Fatalf("stale entry 1 should have been evicted")
 	}
-	if restored := after(makeTurn2(129)); !bytes.Contains(restored, []byte(`"signature":"sig-129"`)) {
-		t.Fatalf("newest entry 129 should be present after LRU eviction")
+	newestSig := fmt.Sprintf(`"signature":"sig-%d"`, maxSavedEntries+1)
+	if restored := after(makeTurn2(maxSavedEntries + 1)); !bytes.Contains(restored, []byte(newestSig)) {
+		t.Fatalf("newest entry %d should be present after LRU eviction", maxSavedEntries+1)
 	}
 	assertActiveCounters(t)
 }

@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.2"
+var pluginVersion = "0.3.3"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -211,7 +211,7 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组，每项包含 auth-indexes（精确索引）和 models（支持 * 通配）。Each rule requires auth-indexes and models arrays; only models support *."},
 					{Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "向 stderr 输出脱敏诊断日志（不含提示词、凭证或签名）。Log sanitized replay status to stderr."},
 					{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Default: "15m", Description: "在途采集超时（1s 至 1h，默认 15m）。Capture deadline: 1s to 1h."},
-					{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Default: "30m", Description: "签名回放缓存有效期（1s 至 24h，默认 30m）。Signature replay window: 1s to 24h."},
+					{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Default: "30m", Description: "签名回放缓存有效期（1s 至 24h，默认 30m；活跃命中回放时自动滑动续期）。Signature replay window: 1s to 24h (slides on verified replay hits)."},
 					{Name: "max-response-kib", Type: pluginapi.ConfigFieldTypeInteger, Default: 2048, Description: "单次响应采集上限 KiB（1 至 4096，默认 2048）。Per-response limit in KiB: 1 to 4096."},
 				},
 			},

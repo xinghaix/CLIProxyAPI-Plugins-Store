@@ -590,7 +590,7 @@
         </svg>
         <div>
           <h1>Anthropic Relay Compat</h1>
-          <p class="brand-meta" id="version-meta">v0.3.2</p>
+          <p class="brand-meta" id="version-meta">v0.3.3</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -822,7 +822,7 @@
           presetDefault: "默认 (15m / 2048 KiB / 30m)", presetLong: "长思考 Agent (30m / 4096 KiB / 1h)", presetCompact: "紧凑 (5m / 512 KiB / 15m)",
           lblTimeout: "在途采集超时 (capture-timeout)", hintTimeout: "范围 1s 至 1h（例：15m、30m）。从请求命中规则起算。",
           lblKiB: "单响应采集上限 (max-response-kib)", hintKiB: "整数 1 至 4096 KiB（默认 2048 = 2 MiB）。",
-          lblTTL: "签名回放有效期 (cache-ttl)", hintTTL: "范围 1s 至 24h（例：30m、1h）。从采集成功起算。",
+          lblTTL: "签名回放有效期 (cache-ttl)", hintTTL: "范围 1s 至 24h（例：30m、1h）。活跃命中回放时自动滑动续期，空闲超时后清理。",
           lblDiag: "向 CPA 容器标准错误输出脱敏诊断日志 (diagnostics)",
           needKey: "未检测到管理台登录态，请输入 CLIProxyAPI 管理密钥后连接。",
           authFailed: "鉴权失败（HTTP {status}），请检查管理密钥。",
@@ -906,7 +906,7 @@
           presetDefault: "Default (15m / 2048 KiB / 30m)", presetLong: "Long Agent (30m / 4096 KiB / 1h)", presetCompact: "Compact (5m / 512 KiB / 15m)",
           lblTimeout: "Capture timeout (capture-timeout)", hintTimeout: "1s to 1h (e.g. 15m, 30m). Measured from rule match.",
           lblKiB: "Max response size (max-response-kib)", hintKiB: "Integer 1 to 4096 KiB (default 2048 = 2 MiB).",
-          lblTTL: "Replay window (cache-ttl)", hintTTL: "1s to 24h (e.g. 30m, 1h). Measured from capture completion.",
+          lblTTL: "Replay window (cache-ttl)", hintTTL: "1s to 24h (e.g. 30m, 1h). Slides on verified replay hits; expires when idle.",
           lblDiag: "Emit sanitized diagnostics to CPA stderr (diagnostics)",
           needKey: "No Management Center session found. Enter the CLIProxyAPI management key to connect.",
           authFailed: "Authentication failed (HTTP {status}). Verify your management key.",
