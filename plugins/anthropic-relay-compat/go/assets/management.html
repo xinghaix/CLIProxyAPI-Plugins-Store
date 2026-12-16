@@ -892,7 +892,50 @@
     gap: 8px;
     margin-bottom: 8px;
   }
-  .cred-search-row .input { flex: 1; }
+  .cred-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .cred-head-row .field-label { margin-bottom: 0; }
+  .cred-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .cred-search-row .input { flex: 1; min-width: 165px; }
+  .cred-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+  }
+  .cred-seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease;
+  }
+  .cred-seg button:hover { color: var(--text-primary); }
+  .cred-seg button.active {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    box-shadow: var(--shadow);
+  }
   .cred-list {
     display: flex;
     flex-direction: column;
@@ -907,17 +950,26 @@
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
     cursor: pointer;
-    transition: border-color var(--dur-hover) ease, background-color var(--dur-hover) ease;
+    transition: border-color var(--dur-hover) ease, background-color var(--dur-hover) ease, opacity var(--dur-hover) ease;
   }
   .cred-opt:hover { border-color: var(--border-hover); background: var(--bg-hover); }
   .cred-opt.selected {
     border-color: var(--primary-color);
     background: var(--primary-8);
   }
+  .cred-opt.is-disabled {
+    border-style: dashed;
+    opacity: 0.9;
+  }
+  .cred-opt.is-disabled.selected {
+    border-style: solid;
+    opacity: 1;
+  }
   .cred-opt input[type="checkbox"] {
-    margin-top: 2px;
+    margin-top: 3px;
     accent-color: var(--primary-solid);
     cursor: pointer;
+    flex-shrink: 0;
   }
   .cred-meta { min-width: 0; flex: 1; }
   .cred-name {
@@ -929,12 +981,50 @@
     gap: 6px;
     flex-wrap: wrap;
   }
+  .cred-key-mask {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .cred-url-row {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
   .cred-sub {
     margin-top: 2px;
     font-size: 11.5px;
     color: var(--text-tertiary);
     font-family: var(--font-mono);
     word-break: break-all;
+  }
+  .cred-disabled-hint {
+    margin-top: 5px;
+    font-size: 11.5px;
+    color: var(--warning-text);
+    background: var(--warning-bg);
+    border: 1px solid var(--warning-border);
+    border-radius: 5px;
+    padding: 2px 7px;
+    display: inline-block;
+  }
+  .cred-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .cred-dot-ok { background: var(--success-badge-text); }
+  .cred-dot-off { background: var(--text-tertiary); }
+  .cred-dot-warn { background: var(--warning-text); }
+  .badge-disabled {
+    background: var(--bg-tertiary);
+    color: var(--text-tertiary);
+    border-color: var(--border-primary);
   }
   .sub-pager {
     display: flex;
@@ -1260,7 +1350,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Anthropic Relay Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.4</span>
+          <span class="badge badge-version" id="badge-version">v0.3.5</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -1613,16 +1703,22 @@
       nextPage: "下一页",
       lastPage: "末页",
       rulesTitle: "匹配规则（凭证 × 上游模型）",
-      rulesSub: "按 CPA 调度后的 auth-index 与实际发往上游的模型名匹配；凭证元数据由宿主安全回调获取，不含明文密钥",
+      rulesSub: "按 CPA 调度后的 auth-index 与实际发往上游的模型名匹配；API Key 仅在浏览器内存脱敏展示，已禁用凭证支持提前勾选预配（转发由 CPA 后台拦截）",
       addRule: "新增规则",
       ruleNum: "规则 #{n}",
       deleteRule: "删除",
-      selectCreds: "选择 Claude 凭证（支持多选）",
+      selectCreds: "选择 Claude 凭证（支持多选，含已禁用凭证）",
+      refreshCreds: "刷新凭证",
+      refreshCredsOk: "已刷新最新凭证列表",
+      refreshCredsKeepDraft: "已刷新最新凭证列表（已保留未保存草稿）",
+      credFilterAll: "全部 ({n})",
+      credFilterEnabled: "启用 ({n})",
+      credFilterDisabled: "禁用 ({n})",
       selectedCount: "已选 {n} 项",
-      credSearchPlaceholder: "搜索凭证名称、auth-index 或模型...",
-      noCreds: "未发现可用 Claude 凭证，或可在下方手动输入 auth-index",
+      credSearchPlaceholder: "按名称 / 脱敏Key / API地址 / 备注 / 索引 / 模型搜索...",
+      noCreds: "未发现 Claude 凭证，请点击右上角「刷新凭证」重新获取",
       noCredMatch: "没有匹配的凭证",
-      manualIdxPlaceholder: "手动添加 auth-index 并回车...",
+      unknownSavedIdxHint: "已移除或未知的历史索引：",
       modelsLabel: "模型匹配规则（支持精确名、前缀* 或 *）",
       modelPlaceholder: "输入模型模式（如 * 或 claude-*）后回车...",
       addBtn: "添加",
@@ -1678,7 +1774,15 @@
       reqFilterTip: "点击按此请求摘要筛选",
       oauthTag: "OAuth",
       apiKeyTag: "API Key",
+      enabledTag: "启用中",
       disabledTag: "已禁用",
+      unavailableTag: "冷却中",
+      defaultApiUrl: "官方默认 (api.anthropic.com)",
+      notePrefix: "备注",
+      disabledPreconfigHint: "已预配规则 · CPA 后台启用该凭证后自动生效",
+      disabledWeightZero: "权重 {w}",
+      disabledExcludedAll: "全模型排除",
+      disabledFileHint: "文件已禁用",
       evDesc: {
         rule_hit: "命中规则，进入签名处理链路",
         translation_pending: "非 Claude 请求已挂接关联标记，等待协议转换",
@@ -1762,16 +1866,22 @@
       nextPage: "下一頁",
       lastPage: "末頁",
       rulesTitle: "比對規則（憑證 × 上游模型）",
-      rulesSub: "依 CPA 排程後的 auth-index 與實際發往上游的模型名比對；憑證中繼資料由宿主安全回呼取得",
+      rulesSub: "依 CPA 排程後的 auth-index 與實際發往上游的模型名比對；API Key 僅在瀏覽器記憶體去敏顯示，已停用憑證支援提前勾選預配（轉發由 CPA 背景攔截）",
       addRule: "新增規則",
       ruleNum: "規則 #{n}",
       deleteRule: "刪除",
-      selectCreds: "選擇 Claude 憑證（可複選）",
+      selectCreds: "選擇 Claude 憑證（可複選，含已停用憑證）",
+      refreshCreds: "重新整理憑證",
+      refreshCredsOk: "已重新整理最新憑證清單",
+      refreshCredsKeepDraft: "已重新整理最新憑證清單（已保留未儲存草稿）",
+      credFilterAll: "全部 ({n})",
+      credFilterEnabled: "啟用 ({n})",
+      credFilterDisabled: "停用 ({n})",
       selectedCount: "已選 {n} 項",
-      credSearchPlaceholder: "搜尋憑證名稱、auth-index 或模型...",
-      noCreds: "未發現可用 Claude 憑證，或可在下方手動輸入 auth-index",
+      credSearchPlaceholder: "依名稱 / 去敏Key / API位址 / 備註 / 索引 / 模型搜尋...",
+      noCreds: "未發現 Claude 憑證，請點擊右上角「重新整理憑證」重新取得",
       noCredMatch: "沒有符合的憑證",
-      manualIdxPlaceholder: "手動新增 auth-index 並按 Enter...",
+      unknownSavedIdxHint: "已移除或未知的歷史索引：",
       modelsLabel: "模型比對規則（支援精確名、前綴* 或 *）",
       modelPlaceholder: "輸入模型模式（如 * 或 claude-*）後按 Enter...",
       addBtn: "新增",
@@ -1827,7 +1937,15 @@
       reqFilterTip: "點擊依此請求摘要篩選",
       oauthTag: "OAuth",
       apiKeyTag: "API Key",
+      enabledTag: "啟用中",
       disabledTag: "已停用",
+      unavailableTag: "冷卻中",
+      defaultApiUrl: "官方預設 (api.anthropic.com)",
+      notePrefix: "備註",
+      disabledPreconfigHint: "已預配規則 · CPA 背景啟用該憑證後自動生效",
+      disabledWeightZero: "權重 {w}",
+      disabledExcludedAll: "全模型排除",
+      disabledFileHint: "檔案已停用",
       evDesc: {
         rule_hit: "命中規則，進入簽名處理鏈路",
         translation_pending: "非 Claude 請求已掛接關聯標記，等待協議轉換",
@@ -1911,16 +2029,22 @@
       nextPage: "Next",
       lastPage: "Last",
       rulesTitle: "Matching Rules (Credentials × Upstream Models)",
-      rulesSub: "Matches CPA-selected auth-index and upstream model name; credential metadata comes from redacted host callbacks",
+      rulesSub: "Matches CPA-selected auth-index and upstream model name; API keys are masked in browser memory only, and disabled credentials can be pre-configured (CPA blocks dispatch while disabled)",
       addRule: "Add Rule",
       ruleNum: "Rule #{n}",
       deleteRule: "Remove",
-      selectCreds: "Select Claude Credentials (multi-select)",
+      selectCreds: "Select Claude Credentials (multi-select, incl. disabled)",
+      refreshCreds: "Refresh Credentials",
+      refreshCredsOk: "Credentials refreshed",
+      refreshCredsKeepDraft: "Credentials refreshed (unsaved draft preserved)",
+      credFilterAll: "All ({n})",
+      credFilterEnabled: "Enabled ({n})",
+      credFilterDisabled: "Disabled ({n})",
       selectedCount: "{n} selected",
-      credSearchPlaceholder: "Search credential label, auth-index, or model...",
-      noCreds: "No Claude credentials discovered; you can still add an auth-index manually below",
+      credSearchPlaceholder: "Search name, masked key, API URL, note, auth-index, or model...",
+      noCreds: "No Claude credentials discovered. Click \"Refresh Credentials\" above to reload.",
       noCredMatch: "No matching credentials",
-      manualIdxPlaceholder: "Add auth-index manually and press Enter...",
+      unknownSavedIdxHint: "Removed or unknown saved indexes:",
       modelsLabel: "Model Patterns (exact, prefix*, or *)",
       modelPlaceholder: "Enter model pattern (e.g. * or claude-*) and press Enter...",
       addBtn: "Add",
@@ -1976,7 +2100,15 @@
       reqFilterTip: "Click to filter by this request digest",
       oauthTag: "OAuth",
       apiKeyTag: "API Key",
+      enabledTag: "Enabled",
       disabledTag: "Disabled",
+      unavailableTag: "Cooldown",
+      defaultApiUrl: "Default (api.anthropic.com)",
+      notePrefix: "Note",
+      disabledPreconfigHint: "Pre-configured · activates automatically once enabled in CPA",
+      disabledWeightZero: "weight {w}",
+      disabledExcludedAll: "all models excluded",
+      disabledFileHint: "file disabled",
       evDesc: {
         rule_hit: "Rule matched; entered signature pipeline",
         translation_pending: "Non-Claude request tagged for protocol translation",
@@ -2013,7 +2145,7 @@
     }
   };
 
-  const ruleCredState = new WeakMap(); // rule object -> { q: "", page: 1 }
+  const ruleCredState = new WeakMap(); // rule object -> { q: "", filter: "all", page: 1 }
 
   const state = {
     lang: "zh-CN",
@@ -2023,6 +2155,9 @@
     connected: false,
     authFailed: false,
     status: null,
+    claudeKeyMeta: [],
+    mergedCreds: [],
+    refreshingCreds: false,
     rawConfig: null,
     rawConfigHash: "",
     draft: null,
@@ -2480,12 +2615,213 @@
     renderOverview();
   }
 
+  function maskApiKey(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (s.length <= 8) return "***";
+    if (s.length <= 12) return s.slice(0, 3) + "…" + s.slice(-3);
+    return s.slice(0, 6) + "…" + s.slice(-4);
+  }
+
+  function sanitizeDisplayBaseURL(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      const cleanPath = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "";
+      return u.origin + cleanPath;
+    } catch {
+      return "";
+    }
+  }
+
+  // Extract only redacted metadata in browser memory; never retain raw API keys or headers.
+  function extractRedactedClaudeKeys(data) {
+    const arr = Array.isArray(data)
+      ? data
+      : (data && Array.isArray(data["claude-api-key"]) ? data["claude-api-key"] : []);
+    const out = [];
+    for (const item of arr) {
+      if (!item || typeof item !== "object") continue;
+      const idx = String(item["auth-index"] || item.auth_index || "").trim();
+      if (!idx) continue;
+      const prefix = String(item.prefix || "").trim();
+      const keyMask = maskApiKey(item["api-key"] || item.api_key || "");
+      const baseURL = sanitizeDisplayBaseURL(item["base-url"] || item.base_url || "");
+      const priority = typeof item.priority === "number" && Number.isFinite(item.priority) ? item.priority : 0;
+      const hasWeight = typeof item.weight === "number" && Number.isFinite(item.weight);
+      const weight = hasWeight ? item.weight : null;
+      const excluded = Array.isArray(item["excluded-models"])
+        ? item["excluded-models"]
+        : (Array.isArray(item.excluded_models) ? item.excluded_models : []);
+      const weightOff = hasWeight && weight <= 0;
+      const exclAll = excluded.some((m) => String(m || "").trim() === "*");
+      const explicitDisabled = Boolean(item.disabled);
+      const disabled = explicitDisabled || weightOff || exclAll;
+      let disabledReasonKind = "";
+      if (weightOff) disabledReasonKind = "weight";
+      else if (exclAll) disabledReasonKind = "excluded";
+      else if (explicitDisabled) disabledReasonKind = "disabled";
+      const modelSet = new Set();
+      if (Array.isArray(item.models)) {
+        for (const m of item.models) {
+          if (typeof m === "string") {
+            const name = m.trim();
+            if (name) modelSet.add(name);
+          } else if (m && typeof m === "object") {
+            const name = String(m.name || "").trim();
+            const alias = String(m.alias || "").trim();
+            if (name) modelSet.add(name);
+            else if (alias) modelSet.add(alias);
+          }
+        }
+      }
+      out.push({
+        auth_index: idx,
+        prefix,
+        key_mask: keyMask,
+        base_url: baseURL,
+        priority,
+        weight,
+        disabled,
+        disabled_reason_kind: disabledReasonKind,
+        disabled_weight: weightOff ? weight : null,
+        models: Array.from(modelSet).sort()
+      });
+    }
+    return out;
+  }
+
+  async function fetchRedactedClaudeKeys() {
+    const res = await apiFetch("/v0/management/claude-api-key");
+    if (!res.ok || !res.data) return null;
+    return extractRedactedClaudeKeys(res.data);
+  }
+
+  function rebuildMergedCreds() {
+    const hostCreds = (state.status && Array.isArray(state.status.credentials)) ? state.status.credentials : [];
+    const keyMetaByIdx = new Map();
+    for (const km of (state.claudeKeyMeta || [])) {
+      keyMetaByIdx.set(km.auth_index, km);
+    }
+
+    const merged = [];
+    const seen = new Set();
+    for (const raw of hostCreds) {
+      const idx = String(raw.auth_index || "").trim();
+      if (!idx) continue;
+      seen.add(idx);
+      const km = keyMetaByIdx.get(idx) || null;
+      const kind = raw.kind === "oauth" ? "oauth" : "api_key";
+      const prefix = km ? km.prefix : "";
+      const keyMask = km ? km.key_mask : "";
+      const baseURL = (km && km.base_url) || sanitizeDisplayBaseURL(raw.base_url || "");
+      const modelSet = new Set(Array.isArray(raw.models) ? raw.models : []);
+      if (km && Array.isArray(km.models)) {
+        for (const m of km.models) modelSet.add(m);
+      }
+      const models = Array.from(modelSet).sort();
+      const fileDisabled = Boolean(raw.disabled) || String(raw.status || "").toLowerCase() === "disabled";
+      const disabled = fileDisabled || Boolean(km && km.disabled);
+      const unavailable = !disabled && (Boolean(raw.unavailable) || String(raw.status || "").toLowerCase() === "unavailable");
+      let disabledReasonKind = "";
+      let disabledWeight = null;
+      if (km && km.disabled) {
+        disabledReasonKind = km.disabled_reason_kind;
+        disabledWeight = km.disabled_weight;
+      } else if (fileDisabled) {
+        disabledReasonKind = "file";
+      }
+      const priority = (km && km.priority) ? km.priority : (typeof raw.priority === "number" ? raw.priority : 0);
+      const weight = km ? km.weight : null;
+      const email = String(raw.email || "").trim();
+      const name = String(raw.name || "").trim();
+      const note = String(raw.note || "").trim();
+      let displayName = "";
+      if (kind === "oauth") {
+        displayName = email || name || raw.label || idx;
+      } else {
+        displayName = prefix || keyMask || raw.label || idx;
+      }
+      merged.push({
+        auth_index: idx,
+        provider: raw.provider || "claude",
+        kind,
+        label: raw.label || displayName,
+        display_name: displayName,
+        prefix,
+        key_mask: keyMask,
+        name,
+        email,
+        note,
+        base_url: baseURL,
+        status: disabled ? "disabled" : (unavailable ? "unavailable" : (raw.status || "active")),
+        disabled,
+        unavailable,
+        disabled_reason_kind: disabledReasonKind,
+        disabled_weight: disabledWeight,
+        priority,
+        weight,
+        models
+      });
+    }
+
+    // Include any API key entry from /v0/management/claude-api-key omitted from host.auth.models (e.g. disabled keys).
+    for (const km of (state.claudeKeyMeta || [])) {
+      if (seen.has(km.auth_index)) continue;
+      seen.add(km.auth_index);
+      const shortIdx = km.auth_index.slice(0, 8);
+      const displayName = km.prefix || km.key_mask || ("claude API Key (" + shortIdx + ")");
+      merged.push({
+        auth_index: km.auth_index,
+        provider: "claude",
+        kind: "api_key",
+        label: displayName,
+        display_name: displayName,
+        prefix: km.prefix,
+        key_mask: km.key_mask,
+        name: "",
+        email: "",
+        note: "",
+        base_url: km.base_url,
+        status: km.disabled ? "disabled" : "active",
+        disabled: km.disabled,
+        unavailable: false,
+        disabled_reason_kind: km.disabled_reason_kind,
+        disabled_weight: km.disabled_weight,
+        priority: km.priority,
+        weight: km.weight,
+        models: km.models.slice()
+      });
+    }
+
+    merged.sort((a, b) => {
+      if (a.disabled !== b.disabled) return a.disabled ? 1 : -1;
+      if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+      if (a.display_name !== b.display_name) return a.display_name.localeCompare(b.display_name);
+      return a.auth_index < b.auth_index ? -1 : (a.auth_index > b.auth_index ? 1 : 0);
+    });
+    state.mergedCreds = merged;
+  }
+
+  function formatDisabledReason(c) {
+    if (!c || !c.disabled) return "";
+    if (c.disabled_reason_kind === "weight") {
+      return t("disabledWeightZero", { w: c.disabled_weight == null ? 0 : c.disabled_weight });
+    }
+    if (c.disabled_reason_kind === "excluded") return t("disabledExcludedAll");
+    if (c.disabled_reason_kind === "file") return t("disabledFileHint");
+    return "";
+  }
+
   async function refreshAll(forceResetDraft) {
     const seq = ++state.fetchSeq;
     const startDirtySeq = state.dirtySeq;
-    const [stRes, cfgRes] = await Promise.all([
+    const [stRes, cfgRes, keyMeta] = await Promise.all([
       apiFetch(buildStatusURL()),
-      apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`)
+      apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`),
+      fetchRedactedClaudeKeys()
     ]);
     if (seq !== state.fetchSeq) return;
     if (stRes.status === 401 || stRes.status === 403 || cfgRes.status === 401 || cfgRes.status === 403) {
@@ -2499,6 +2835,8 @@
     }
     setConnBadge("ok");
     state.status = stRes.data;
+    if (keyMeta !== null) state.claudeKeyMeta = keyMeta;
+    rebuildMergedCreds();
     state.eventsPage = stRes.data.events_page || 1;
     // Only advance the optimistic concurrency baseline when resetting/initializing the draft.
     if (!state.draft || (forceResetDraft && state.dirtySeq === startDirtySeq) || !state.dirty) {
@@ -2513,6 +2851,34 @@
       state.dirty = false;
     }
     renderAll();
+  }
+
+  async function refreshCredentialsOnly() {
+    if (state.refreshingCreds) return;
+    state.refreshingCreds = true;
+    try {
+      const [stRes, keyMeta] = await Promise.all([
+        apiFetch(buildStatusURL()),
+        fetchRedactedClaudeKeys()
+      ]);
+      if (stRes.status === 401 || stRes.status === 403) {
+        setConnBadge("auth");
+        return;
+      }
+      if (!stRes.ok || !stRes.data) {
+        showToast(t("connError"), "err");
+        return;
+      }
+      setConnBadge("ok");
+      state.status = stRes.data;
+      if (keyMeta !== null) state.claudeKeyMeta = keyMeta;
+      rebuildMergedCreds();
+      renderWarnings();
+      renderRules();
+      showToast(t(state.dirty ? "refreshCredsKeepDraft" : "refreshCredsOk"), "ok");
+    } finally {
+      state.refreshingCreds = false;
+    }
   }
 
   function markDirty() {
@@ -2580,14 +2946,21 @@
     const box = $("warnings-box");
     box.textContent = "";
     const warns = (state.status && state.status.warnings) || [];
+    const knownKeyIdx = new Set((state.claudeKeyMeta || []).map((k) => k.auth_index));
     for (const w of warns) {
+      let detail = w.detail || "";
+      if (w.code === "orphaned_auth_index" && knownKeyIdx.size > 0 && detail) {
+        const remaining = detail.split(",").map((s) => s.trim()).filter((s) => s && !knownKeyIdx.has(s));
+        if (!remaining.length) continue;
+        detail = remaining.join(", ");
+      }
       const div = document.createElement("div");
       div.className = "banner " + (w.code === "orphaned_auth_index" || w.code === "non_claude_auth_index" ? "banner-danger" : "banner-warn");
-      let msg = w.detail || w.code;
+      let msg = detail || w.code;
       if (w.code === "empty_rules") msg = t("warnEmptyRules");
       else if (w.code === "legacy_config") msg = t("warnLegacy");
-      else if (w.code === "orphaned_auth_index") msg = t("warnOrphan", { detail: w.detail || "" });
-      else if (w.code === "non_claude_auth_index") msg = t("warnNonClaude", { detail: w.detail || "" });
+      else if (w.code === "orphaned_auth_index") msg = t("warnOrphan", { detail });
+      else if (w.code === "non_claude_auth_index") msg = t("warnNonClaude", { detail });
       div.textContent = msg;
       box.appendChild(div);
     }
@@ -2596,7 +2969,7 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.4");
+    $("badge-version").textContent = "v" + (st.version || "0.3.5");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
@@ -2636,7 +3009,7 @@
     kvRt.textContent = "";
     const cfg = st.config || {};
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.4")],
+      [t("kvVersion"), "v" + (st.version || "0.3.5")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],
@@ -2749,7 +3122,7 @@
   function renderRules() {
     if (!state.draft) return;
     const rules = state.draft.rules || [];
-    const creds = (state.status && state.status.credentials) || [];
+    const creds = state.mergedCreds.length ? state.mergedCreds : ((state.status && state.status.credentials) || []);
     $("tab-count-rules").textContent = String(rules.length);
 
     const list = $("rules-list");
@@ -2819,22 +3192,38 @@
     const body = document.createElement("div");
     body.className = "rule-body";
 
-    // Left column: Credentials selector with search + pagination
+    // Left column: Credentials selector with live refresh, status filter, search & pagination
     const left = document.createElement("div");
+    const lHead = document.createElement("div");
+    lHead.className = "cred-head-row";
     const lLabel = document.createElement("div");
     lLabel.className = "field-label";
     lLabel.textContent = t("selectCreds");
-    left.appendChild(lLabel);
+    const refreshCredsBtn = document.createElement("button");
+    refreshCredsBtn.type = "button";
+    refreshCredsBtn.className = "btn btn-secondary btn-sm";
+    refreshCredsBtn.textContent = "↻ " + t("refreshCreds");
+    refreshCredsBtn.disabled = state.refreshingCreds;
+    refreshCredsBtn.addEventListener("click", () => {
+      refreshCredsBtn.disabled = true;
+      refreshCredentialsOnly().finally(() => { refreshCredsBtn.disabled = false; });
+    });
+    lHead.appendChild(lLabel);
+    lHead.appendChild(refreshCredsBtn);
+    left.appendChild(lHead);
 
     let rcState = ruleCredState.get(rule);
     if (!rcState) {
-      rcState = { q: "", page: 1 };
+      rcState = { q: "", filter: "all", page: 1 };
       ruleCredState.set(rule, rcState);
     }
+    if (!rcState.filter) rcState.filter = "all";
     const credKnown = new Set(creds.map((c) => c.auth_index));
 
-    // Search box when credentials > 4
-    if (creds.length > 4) {
+    const enabledCount = creds.filter((c) => !c.disabled).length;
+    const disabledCount = creds.length - enabledCount;
+
+    if (creds.length > 0) {
       const sRow = document.createElement("div");
       sRow.className = "cred-search-row";
       const sInput = document.createElement("input");
@@ -2848,6 +3237,29 @@
         renderCredList();
       });
       sRow.appendChild(sInput);
+
+      const seg = document.createElement("div");
+      seg.className = "cred-seg";
+      const segButtons = [];
+      [
+        ["all", t("credFilterAll", { n: creds.length })],
+        ["enabled", t("credFilterEnabled", { n: enabledCount })],
+        ["disabled", t("credFilterDisabled", { n: disabledCount })]
+      ].forEach(([mode, label]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.className = rcState.filter === mode ? "active" : "";
+        b.addEventListener("click", () => {
+          rcState.filter = mode;
+          rcState.page = 1;
+          for (const sb of segButtons) sb.btn.classList.toggle("active", sb.mode === mode);
+          renderCredList();
+        });
+        segButtons.push({ mode, btn: b });
+        seg.appendChild(b);
+      });
+      sRow.appendChild(seg);
       left.appendChild(sRow);
     }
 
@@ -2858,11 +3270,24 @@
       credContainer.textContent = "";
       const q = (rcState.q || "").trim().toLowerCase();
       const filtered = creds.filter((c) => {
+        if (rcState.filter === "enabled" && c.disabled) return false;
+        if (rcState.filter === "disabled" && !c.disabled) return false;
         if (!q) return true;
-        return (c.label || "").toLowerCase().includes(q) ||
-          (c.auth_index || "").toLowerCase().includes(q) ||
-          (c.base_url || "").toLowerCase().includes(q) ||
-          (c.models || []).some((m) => m.toLowerCase().includes(q));
+        const hay = [
+          c.display_name,
+          c.label,
+          c.prefix,
+          c.key_mask,
+          c.name,
+          c.email,
+          c.note,
+          c.base_url,
+          c.auth_index,
+          c.disabled ? t("disabledTag") : t("enabledTag"),
+          formatDisabledReason(c),
+          ...(c.models || [])
+        ].filter(Boolean).join(" ").toLowerCase();
+        return hay.includes(q);
       });
 
       const listEl = document.createElement("div");
@@ -2888,10 +3313,84 @@
         for (const c of slice) {
           const checked = rule.auth_indexes.includes(c.auth_index);
           const lbl = document.createElement("label");
-          lbl.className = "cred-opt" + (checked ? " selected" : "");
+          lbl.className = "cred-opt" + (checked ? " selected" : "") + (c.disabled ? " is-disabled" : "");
           const cb = document.createElement("input");
           cb.type = "checkbox";
           cb.checked = checked;
+
+          const meta = document.createElement("div");
+          meta.className = "cred-meta";
+
+          // Row 1: Primary display name + masked key + kind tag + enabled/disabled/cooldown status badge
+          const nameRow = document.createElement("div");
+          nameRow.className = "cred-name";
+          const primaryName = c.display_name || c.label || c.auth_index;
+          const nameTxt = document.createElement("span");
+          nameTxt.textContent = primaryName;
+          nameRow.appendChild(nameTxt);
+
+          if (c.key_mask && c.key_mask !== primaryName) {
+            const km = document.createElement("span");
+            km.className = "cred-key-mask";
+            km.textContent = c.key_mask;
+            nameRow.appendChild(km);
+          }
+
+          const kindTag = document.createElement("span");
+          kindTag.className = "badge";
+          kindTag.textContent = c.kind === "oauth" ? t("oauthTag") : t("apiKeyTag");
+          nameRow.appendChild(kindTag);
+
+          const stTag = document.createElement("span");
+          const stDot = document.createElement("span");
+          if (c.disabled) {
+            stTag.className = "badge badge-disabled";
+            stDot.className = "cred-dot cred-dot-off";
+            stTag.appendChild(stDot);
+            const reason = formatDisabledReason(c);
+            stTag.appendChild(document.createTextNode(reason ? `${t("disabledTag")} · ${reason}` : t("disabledTag")));
+          } else if (c.unavailable) {
+            stTag.className = "badge badge-warn";
+            stDot.className = "cred-dot cred-dot-warn";
+            stTag.appendChild(stDot);
+            stTag.appendChild(document.createTextNode(t("unavailableTag")));
+          } else {
+            stTag.className = "badge badge-ok";
+            stDot.className = "cred-dot cred-dot-ok";
+            stTag.appendChild(stDot);
+            stTag.appendChild(document.createTextNode(t("enabledTag")));
+          }
+          nameRow.appendChild(stTag);
+
+          // Row 2: API Base URL + Note + Priority
+          const urlRow = document.createElement("div");
+          urlRow.className = "cred-url-row";
+          const row2Parts = [c.base_url || t("defaultApiUrl")];
+          if (c.note) row2Parts.push(`${t("notePrefix")}: ${c.note}`);
+          if (c.priority) row2Parts.push(`P${c.priority}`);
+          urlRow.textContent = row2Parts.join(" · ");
+
+          // Row 3: auth_index + models
+          const sub = document.createElement("div");
+          sub.className = "cred-sub";
+          const parts = [c.auth_index];
+          if (c.models && c.models.length) {
+            parts.push(c.models.slice(0, 4).join(", ") + (c.models.length > 4 ? ` +${c.models.length - 4}` : ""));
+          }
+          sub.textContent = parts.join(" · ");
+
+          meta.appendChild(nameRow);
+          meta.appendChild(urlRow);
+          meta.appendChild(sub);
+
+          let disabledHint = null;
+          if (c.disabled) {
+            disabledHint = document.createElement("div");
+            disabledHint.className = "cred-disabled-hint" + (checked ? "" : " hidden");
+            disabledHint.textContent = t("disabledPreconfigHint");
+            meta.appendChild(disabledHint);
+          }
+
           cb.addEventListener("change", () => {
             if (cb.checked) {
               if (!rule.auth_indexes.includes(c.auth_index)) rule.auth_indexes.push(c.auth_index);
@@ -2901,34 +3400,11 @@
             markDirty();
             countBadge.textContent = t("selectedCount", { n: rule.auth_indexes.length });
             lbl.classList.toggle("selected", cb.checked);
+            if (disabledHint) disabledHint.classList.toggle("hidden", !cb.checked);
             renderModelSuggestions();
             renderSimulator();
           });
-          const meta = document.createElement("div");
-          meta.className = "cred-meta";
-          const nameRow = document.createElement("div");
-          nameRow.className = "cred-name";
-          const nameTxt = document.createElement("span");
-          nameTxt.textContent = c.label || c.auth_index;
-          const kindTag = document.createElement("span");
-          kindTag.className = "badge";
-          kindTag.textContent = c.kind === "oauth" ? t("oauthTag") : t("apiKeyTag");
-          nameRow.appendChild(nameTxt);
-          nameRow.appendChild(kindTag);
-          if (c.disabled) {
-            const dTag = document.createElement("span");
-            dTag.className = "badge badge-warn";
-            dTag.textContent = t("disabledTag");
-            nameRow.appendChild(dTag);
-          }
-          const sub = document.createElement("div");
-          sub.className = "cred-sub";
-          const parts = [c.auth_index];
-          if (c.base_url) parts.push(c.base_url);
-          if (c.models && c.models.length) parts.push(c.models.slice(0, 3).join(", ") + (c.models.length > 3 ? ` +${c.models.length - 3}` : ""));
-          sub.textContent = parts.join(" · ");
-          meta.appendChild(nameRow);
-          meta.appendChild(sub);
+
           lbl.appendChild(cb);
           lbl.appendChild(meta);
           listEl.appendChild(lbl);
@@ -2970,14 +3446,21 @@
     };
     renderCredList();
 
-    // Unknown/manual auth-indexes chips + manual input
-    const manualChips = document.createElement("div");
-    manualChips.className = "chips";
-    manualChips.style.marginTop = "8px";
-    const renderManualChips = () => {
-      manualChips.textContent = "";
+    // Removable chips for any stale/orphaned saved auth-indexes no longer present in CPA
+    const unknownWrap = document.createElement("div");
+    unknownWrap.style.marginTop = "8px";
+    const renderUnknownChips = () => {
+      unknownWrap.textContent = "";
       const unknowns = rule.auth_indexes.filter((x) => !credKnown.has(x));
-      manualChips.classList.toggle("hidden", !unknowns.length);
+      unknownWrap.classList.toggle("hidden", !unknowns.length);
+      if (!unknowns.length) return;
+      const hint = document.createElement("div");
+      hint.className = "form-help";
+      hint.style.marginBottom = "4px";
+      hint.textContent = t("unknownSavedIdxHint");
+      unknownWrap.appendChild(hint);
+      const chips = document.createElement("div");
+      chips.className = "chips";
       for (const u of unknowns) {
         const ch = document.createElement("span");
         ch.className = "chip";
@@ -2990,35 +3473,12 @@
           renderRules();
         });
         ch.appendChild(sp); ch.appendChild(xb);
-        manualChips.appendChild(ch);
+        chips.appendChild(ch);
       }
+      unknownWrap.appendChild(chips);
     };
-    renderManualChips();
-    left.appendChild(manualChips);
-
-    const addIdxRow = document.createElement("div");
-    addIdxRow.className = "chip-add-row";
-    addIdxRow.style.marginTop = "8px";
-    const idxInput = document.createElement("input");
-    idxInput.type = "text";
-    idxInput.className = "input input-sm mono";
-    idxInput.placeholder = t("manualIdxPlaceholder");
-    const addIdx = () => {
-      const v = idxInput.value.trim();
-      if (!v) return;
-      if (!rule.auth_indexes.includes(v)) {
-        rule.auth_indexes.push(v);
-        markDirty();
-        renderRules();
-      }
-      idxInput.value = "";
-    };
-    idxInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addIdx(); } });
-    const idxBtn = document.createElement("button");
-    idxBtn.type = "button"; idxBtn.className = "btn btn-secondary btn-sm"; idxBtn.textContent = t("addBtn");
-    idxBtn.addEventListener("click", addIdx);
-    addIdxRow.appendChild(idxInput); addIdxRow.appendChild(idxBtn);
-    left.appendChild(addIdxRow);
+    renderUnknownChips();
+    left.appendChild(unknownWrap);
 
     // Right column: Model patterns
     const right = document.createElement("div");
@@ -3113,13 +3573,16 @@
     const sel = $("sim-cred");
     const prev = sel.value;
     sel.textContent = "";
-    const creds = (state.status && state.status.credentials) || [];
+    const creds = state.mergedCreds.length ? state.mergedCreds : ((state.status && state.status.credentials) || []);
     const seen = new Set();
     for (const c of creds) {
       seen.add(c.auth_index);
       const opt = document.createElement("option");
       opt.value = c.auth_index;
-      opt.textContent = `${c.label || c.auth_index} (${c.auth_index})`;
+      const parts = [c.display_name || c.label || c.auth_index];
+      if (c.key_mask && c.key_mask !== parts[0]) parts.push(c.key_mask);
+      if (c.disabled) parts.push("[" + t("disabledTag") + "]");
+      opt.textContent = `${parts.join(" ")} (${c.auth_index})`;
       sel.appendChild(opt);
     }
     if (state.draft) {
