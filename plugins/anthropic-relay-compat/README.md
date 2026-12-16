@@ -1,4 +1,4 @@
-# anthropic-relay-compat · 0.3.0 实验版
+# anthropic-relay-compat · 0.3.1 实验版
 
 实验版，建议先在隔离环境验证。使用 CPA v8.1.27 的插件 SDK（Schema v13），不适用于 CPA v7。针对客户端会移除原始签名的 Claude Messages 串行与并行工具调用。按 CPA 调度后的 `selected_auth_index` 和实际上游模型匹配，不依赖别名。API Key 和认证文件共用索引机制；不是提供商名称或密钥。只要上游目标协议是 Anthropic Messages（`claude`），无论下游客户端是 Claude、OpenAI Chat Completions、OpenAI Responses 还是 Gemini（流式和非流式）均生效；非 Anthropic 上游不处理。需给各调用方分配独立 CPA 客户端密钥；共享密钥不能隔离终端用户。
 
@@ -39,14 +39,14 @@ plugins:
 
 ```bash
 go test -race ./...
-go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.0.so .
+go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.1.so .
 ```
 
 只在 Linux amd64、CPA v8.1.27 验证。ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 LICENSE.upstream。
 
 ## 工作机制与边界
 
-- 临时缓存原始签名思考块，不写日志或磁盘。按 caller scope、源协议、凭证索引、模型、system、tools、可见历史和工具 ID/参数匹配，要求紧随对应 `tool_result`。
+- 临时缓存原始签名思考块，不写日志或磁盘。优先按 caller scope、源协议、凭证索引、模型、system、tools、可见历史与完整前缀精确匹配（`cache_hit`）；当长会话发生动态 `system`/`tools` 更新、上下文裁剪/压缩或 CPA 派生 `metadata.user_id` 漂移导致前缀未命中时，自动回退到同调用方、同凭证、同模型、同协议、同调用方自带 `metadata` 隔离的按轮次兜底索引（`cache_hit_turn`），仍严格校验该轮完整的 `tool_use` ID/名称/参数、紧随其后的 `tool_result` 完整性及歧义冲突剔除（`ambiguous`）。
 - 非 Claude 下游通过 CPA 原生协议转换钩子在 Anthropic 侧恢复与采集签名（要求请求包含可用的非延迟加载函数工具定义，仅有 custom 或 `defer_loading` 工具时跳过，且在同一插件实例内自动剥离关联标记；替换动态库或停用插件前须排空在途请求）。
 - 仅处理前置带签名 `thinking`、文本和一个或多个 `tool_use`，下一条用户消息必须包含全部对应结果（顺序不限）。缓存还区分 `metadata`；匹配时忽略 `system`、工具定义与消息内容块顶层的 `cache_control` 位置变化，以及工具块默认的 `caller: {type: direct}` 有无差异；仍校验工具输入、ID 和其他调用方信息。Gemini 等客户端必须保留工具调用 ID，缺失或重写时不回放。不支持普通纯文本轮次、`redacted_thinking` 或被重写的历史。
 - **性能优化（v0.3.0）**：启用 Schema v13 的 `request_interceptor_omit_body_before` 与 `stream_chunk_omit_request_bodies_on_header_init` 省略非必要请求体；在 CGO 入口对空闲/未匹配热路径走原子快路径零拷贝返回；跨协议流式采集采用轻量字段扫描与 Base64 相位定位避免逐行解码整包请求；流式采集使用增量状态机，普通纯文本响应在首块即早退释放；JSON 编解码与历史哈希移出全局锁，缓存满 128 条或 32 MiB 时按 LRU 自动淘汰，最多支持 64 个并发在途请求。
@@ -56,7 +56,7 @@ go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.0.so .
 
 可在内置管理页直接查看最近 120 条脱敏事件；如需同时输出到 CPA 进程标准错误，启用 `diagnostics` 并搜索 `anthropic-relay-compat`。日志仅含 12 位请求 ID 摘要及状态，不含凭证、正文或签名：
 
-- 第一轮看 `rule_hit` → `captured`，第二轮看 `rule_hit` → `cache_hit` → `restored`。
+- 第一轮看 `rule_hit` → `captured`，第二轮看 `rule_hit` → `cache_hit`（或前缀漂移兜底 `cache_hit_turn`）→ `restored`。
 - `rule_miss` 检查实际凭证和上游模型；`ineligible_target_format` / `ineligible_request_id` / `ineligible_caller_scope` / `ineligible_body_size` / `ineligible_count_tokens` 分别对应上游非 Claude、缺请求 ID、缺调用方范围、请求体超限和 token 计数请求。
-- `no_function_tool` 表示非 Claude 请求未携带可关联的函数工具；`no_signed_tool` 表示没有可缓存的完整签名工具轮（普通纯文本会在首块早退）；`cache_miss` 表示历史中有未匹配的助手消息；`result_mismatch` 检查工具结果 ID 和数量。
+- `no_function_tool` 表示非 Claude 请求未携带可关联的函数工具；`no_signed_tool` 表示没有可缓存的完整签名工具轮（普通纯文本会在首块早退）；`cache_miss` 表示历史中有未匹配的助手消息；`cache_miss_empty` 表示当前内存缓存为空（重启、重载或清空后）；`result_mismatch` 检查工具结果 ID 和数量。
 - `capture_timeout` 表示响应到达时采集已超时；`capture_oversize` 表示采集内容超过单响应限制；`capture_expired` 表示清理已过期的在途记录；`capture_budget` 表示流式缓冲总量不足；`cache_expired` 表示清理了过期签名；`cache_evicted` 表示缓存满时按 LRU 自动淘汰了最旧条目；`cache_full` 表示单条签名超总容量；`inflight_limit` 表示并发在途数达到 64 上限。

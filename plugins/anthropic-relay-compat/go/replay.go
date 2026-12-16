@@ -23,23 +23,38 @@ const (
 	retainedBudget    = 32 << 20
 	maxActiveAttempts = 64
 	maxSavedEntries   = 128
+	maxByTurnEntries  = maxSavedEntries * 2
+	maxCallerByTurn   = maxSavedEntries
 	maxRequestBytes   = 4 << 20
 	recentEventsCap   = 120
 )
 
 type attempt struct {
-	link     *translation
-	stream   bool
-	prefix   digest
-	expires  time.Time
-	rawBytes int
-	sse      *sseParser
+	link      *translation
+	stream    bool
+	callerKey digest
+	scope     digest
+	prefix    digest
+	cacheGen  uint64
+	expires   time.Time
+	rawBytes  int
+	sse       *sseParser
 }
 
 type entry struct {
-	expires time.Time
-	signed  []byte
-	seq     uint64
+	expires   time.Time
+	signed    []byte
+	seq       uint64
+	callerKey digest
+	turnKey   digest
+}
+
+type turnSlot struct {
+	callerKey digest
+	prefixKey digest
+	ambiguous bool
+	evicted   bool
+	expires   time.Time
 }
 
 type diagEvent struct {
@@ -49,23 +64,27 @@ type diagEvent struct {
 }
 
 var (
-	mu           sync.Mutex
-	active       map[string]*attempt
-	byToken      map[string]string
-	saved        map[digest]entry
-	savedBytes   int
-	lruSeq       uint64
-	configGen    uint64
-	rules        ruleSet
-	currentCfg   config
-	diagnostics  bool
-	limit        limits
-	startedAt    = time.Now().UTC()
-	reconfigAt   = startedAt
-	eventCounts  map[string]uint64
-	recentEvents []diagEvent
-	recentCursor int
-	recentFull   bool
+	mu                         sync.Mutex
+	active                     map[string]*attempt
+	byToken                    map[string]string
+	saved                      map[digest]entry
+	byTurn                     map[digest]turnSlot
+	scopeBlockedUntil          map[digest]time.Time
+	globalFallbackBlockedUntil time.Time
+	savedBytes                 int
+	lruSeq                     uint64
+	configGen                  uint64
+	cacheGen                   uint64
+	rules                      ruleSet
+	currentCfg                 config
+	diagnostics                bool
+	limit                      limits
+	startedAt                  = time.Now().UTC()
+	reconfigAt                 = startedAt
+	eventCounts                map[string]uint64
+	recentEvents               []diagEvent
+	recentCursor               int
+	recentFull                 bool
 
 	// Lock-free fast-path counters kept strictly in sync with active under mu.
 	activeTotal           atomic.Int32
@@ -79,6 +98,8 @@ func init() {
 	active = map[string]*attempt{}
 	byToken = map[string]string{}
 	saved = map[digest]entry{}
+	byTurn = map[digest]turnSlot{}
+	scopeBlockedUntil = map[digest]time.Time{}
 	eventCounts = map[string]uint64{}
 	recentEvents = make([]diagEvent, recentEventsCap)
 	limit = defaultLimits()
@@ -175,6 +196,7 @@ func reset(next ruleSet, cfg config) {
 	mu.Lock()
 	defer mu.Unlock()
 	configGen++
+	cacheGen++
 	rules = next
 	currentCfg = cloneConfig(cfg)
 	diagnostics = cfg.Diagnostics
@@ -186,6 +208,9 @@ func reset(next ruleSet, cfg config) {
 	active = map[string]*attempt{}
 	byToken = map[string]string{}
 	saved = map[digest]entry{}
+	byTurn = map[digest]turnSlot{}
+	scopeBlockedUntil = map[digest]time.Time{}
+	globalFallbackBlockedUntil = time.Time{}
 	savedBytes = 0
 	activeTotal.Store(0)
 	activeTranslated.Store(0)
@@ -229,10 +254,143 @@ func deleteSavedLocked(k digest) {
 		return
 	}
 	delete(saved, k)
+	if slot, hasTurn := byTurn[v.turnKey]; hasTurn && !slot.ambiguous && slot.prefixKey == k {
+		delete(byTurn, v.turnKey)
+	}
 	savedBytes -= cap(v.signed)
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
+}
+
+// evictSavedLocked removes an unexpired LRU victim from saved (preserving exact-key
+// LRU semantics) while recording a bounded per-caller tombstone in byTurn until
+// v.expires so fallback lookup cannot misclassify a later same-turn recapture as unique.
+func evictSavedLocked(k digest, now time.Time) {
+	v, ok := saved[k]
+	if !ok {
+		return
+	}
+	delete(saved, k)
+	savedBytes -= cap(v.signed)
+	if savedBytes < 0 {
+		savedBytes = 0
+	}
+	if !now.Before(v.expires) {
+		if slot, hasTurn := byTurn[v.turnKey]; hasTurn && !slot.ambiguous && slot.prefixKey == k {
+			delete(byTurn, v.turnKey)
+		}
+		return
+	}
+	if slot, hasTurn := byTurn[v.turnKey]; hasTurn && slot.ambiguous {
+		if v.expires.After(slot.expires) {
+			slot.expires = v.expires
+			byTurn[v.turnKey] = slot
+		}
+		return
+	}
+	if until, blocked := scopeBlockedUntil[v.callerKey]; blocked && !v.expires.After(until) {
+		if slot, hasTurn := byTurn[v.turnKey]; hasTurn && !slot.ambiguous && slot.prefixKey == k {
+			delete(byTurn, v.turnKey)
+		}
+		return
+	}
+	setByTurnLocked(v.turnKey, turnSlot{callerKey: v.callerKey, prefixKey: k, evicted: true, expires: v.expires}, now)
+}
+
+func blockScopeFallbackLocked(callerKey digest, exp, now time.Time) {
+	if prev, ok := scopeBlockedUntil[callerKey]; ok && !exp.After(prev) {
+		return
+	}
+	if _, ok := scopeBlockedUntil[callerKey]; !ok && len(scopeBlockedUntil) >= maxByTurnEntries {
+		var victim digest
+		var oldest time.Time
+		first := true
+		for k, v := range scopeBlockedUntil {
+			if first || v.Before(oldest) {
+				first = false
+				oldest = v
+				victim = k
+			}
+		}
+		if !first {
+			if now.Before(oldest) && oldest.After(globalFallbackBlockedUntil) {
+				globalFallbackBlockedUntil = oldest
+			}
+			delete(scopeBlockedUntil, victim)
+		}
+	}
+	scopeBlockedUntil[callerKey] = exp
+}
+
+func isFallbackBlockedLocked(callerKey digest, now time.Time) bool {
+	if now.Before(globalFallbackBlockedUntil) {
+		return true
+	}
+	if until, blocked := scopeBlockedUntil[callerKey]; blocked {
+		if !now.Before(until) {
+			delete(scopeBlockedUntil, callerKey)
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
+func setByTurnLocked(turnKey digest, slot turnSlot, now time.Time) {
+	if _, exists := byTurn[turnKey]; !exists {
+		callerCount := 0
+		for _, v := range byTurn {
+			if v.callerKey == slot.callerKey {
+				callerCount++
+			}
+		}
+		if callerCount >= maxCallerByTurn || len(byTurn) >= maxByTurnEntries {
+			// Enforce per-caller fair-share cap (<=maxCallerByTurn) first so a single noisy
+			// caller cannot fill byTurn and starve unrelated callers' fallback recovery.
+			var victim digest
+			var oldest time.Time
+			found := false
+			pick := func(sameCallerOnly, protected bool) {
+				for k, v := range byTurn {
+					if sameCallerOnly && v.callerKey != slot.callerKey {
+						continue
+					}
+					if (v.ambiguous || v.evicted) != protected {
+						continue
+					}
+					if !found || v.expires.Before(oldest) {
+						found = true
+						oldest = v.expires
+						victim = k
+					}
+				}
+			}
+			pick(true, false)
+			if !found {
+				pick(true, true)
+			}
+			if !found && callerCount < maxCallerByTurn {
+				pick(false, false)
+			}
+			if !found {
+				// Do not evict another caller's protected tombstone; fail closed for the incoming caller instead.
+				blockScopeFallbackLocked(slot.callerKey, slot.expires, now)
+				return
+			}
+			v := byTurn[victim]
+			delete(byTurn, victim)
+			if (v.ambiguous || v.evicted) && now.Before(v.expires) {
+				blockScopeFallbackLocked(v.callerKey, v.expires, now)
+				// If evicting a tombstone just blocked slot.callerKey, do not install an ordinary
+				// live pointer that could outlive the block.
+				if v.callerKey == slot.callerKey && !slot.ambiguous && !slot.evicted {
+					return
+				}
+			}
+		}
+	}
+	byTurn[turnKey] = slot
 }
 
 func sweepExpiredLocked(id string, now time.Time) {
@@ -246,6 +404,16 @@ func sweepExpiredLocked(id string, now time.Time) {
 		if !now.Before(v.expires) {
 			deleteSavedLocked(k)
 			traceLocked(id, "cache_expired")
+		}
+	}
+	for k, v := range byTurn {
+		if !now.Before(v.expires) {
+			delete(byTurn, k)
+		}
+	}
+	for k, exp := range scopeBlockedUntil {
+		if !now.Before(exp) {
+			delete(scopeBlockedUntil, k)
 		}
 	}
 }
@@ -292,6 +460,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	now := time.Now()
 	sweepExpiredLocked(r.RequestID, now)
 	curGen := configGen
+	curCacheGen := cacheGen
 	curTimeout := limit.Timeout
 	if len(active) >= maxActiveAttempts {
 		traceLocked(r.RequestID, "inflight_limit")
@@ -307,28 +476,32 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	if !decode(r.Body, &body) || body == nil {
 		return nil
 	}
+	callerKey := hash(r.CallerScope)
 	scope := hash([]any{id, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
-	a := &attempt{stream: r.Stream, expires: now.Add(curTimeout)}
+	a := &attempt{stream: r.Stream, callerKey: callerKey, scope: scope, cacheGen: curCacheGen, expires: now.Add(curTimeout)}
 
 	if r.SourceFormat != "claude" {
 		return bridge(r, body, a, scope, curGen)
 	}
-	return replayDirect(r.RequestID, body, a, scope, curGen)
+	return replayDirect(r.RequestID, body, a, callerKey, scope, curGen)
 }
 
 type replayCandidate struct {
-	msgIdx int
-	prefix digest
+	msgIdx  int
+	prefix  digest
+	turnKey digest
 }
 
 type replayPlan struct {
+	callerKey  digest
+	scope      digest
 	prefix     digest
 	candidates []replayCandidate
 	msgs       []any
 	valid      bool
 }
 
-func prepareReplay(body obj, scope digest) replayPlan {
+func prepareReplay(body obj, callerKey, scope digest) replayPlan {
 	msgs, ok := body["messages"].([]any)
 	if !ok {
 		return replayPlan{}
@@ -344,10 +517,11 @@ func prepareReplay(body obj, scope digest) replayPlan {
 		keyMsg["content"] = stable(m["content"])
 		prefix = hash([]any{prefix, keyMsg})
 		if m["role"] == "assistant" && i+1 < len(msgs) {
-			cands = append(cands, replayCandidate{msgIdx: i, prefix: prefix})
+			turnKey := hash([]any{scope, obj{"role": "assistant", "content": keyMsg["content"]}})
+			cands = append(cands, replayCandidate{msgIdx: i, prefix: prefix, turnKey: turnKey})
 		}
 	}
-	return replayPlan{prefix: prefix, candidates: cands, msgs: msgs, valid: true}
+	return replayPlan{callerKey: callerKey, scope: scope, prefix: prefix, candidates: cands, msgs: msgs, valid: true}
 }
 
 type matchedRestore struct {
@@ -358,12 +532,46 @@ type matchedRestore struct {
 func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time) ([]matchedRestore, bool) {
 	var matched []matchedRestore
 	miss := false
+	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
+	// Count per-turnKey frequency within this request so a repeated visible assistant turn
+	// cannot ambiguously reuse (or amplify) a single byTurn fallback entry across positions.
+	var turnFreq map[digest]int
+	if !fallbackBlocked && len(plan.candidates) > 1 {
+		turnFreq = make(map[digest]int, len(plan.candidates))
+		for _, c := range plan.candidates {
+			turnFreq[c.turnKey]++
+		}
+	}
+	restoredBytes := 0
 	for _, cand := range plan.candidates {
+		hitKey := cand.prefix
+		hitEvent := "cache_hit"
 		v, ok := saved[cand.prefix]
 		if ok && !now.Before(v.expires) {
 			deleteSavedLocked(cand.prefix)
 			traceLocked(requestID, "cache_expired")
 			ok = false
+		}
+		if !ok && !fallbackBlocked && turnFreq[cand.turnKey] <= 1 {
+			if slot, hasTurn := byTurn[cand.turnKey]; hasTurn {
+				if !now.Before(slot.expires) {
+					delete(byTurn, cand.turnKey)
+				} else if !slot.ambiguous && !slot.evicted {
+					if fv, fok := saved[slot.prefixKey]; fok {
+						if !now.Before(fv.expires) {
+							deleteSavedLocked(slot.prefixKey)
+							traceLocked(requestID, "cache_expired")
+						} else {
+							v = fv
+							hitKey = slot.prefixKey
+							hitEvent = "cache_hit_turn"
+							ok = true
+						}
+					} else {
+						delete(byTurn, cand.turnKey)
+					}
+				}
+			}
 		}
 		if !ok {
 			miss = true
@@ -375,12 +583,17 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 		if next["role"] != "user" || len(blocks) == 0 {
 			continue
 		}
-		traceLocked(requestID, "cache_hit")
+		traceLocked(requestID, hitEvent)
 		results, _ := next["content"].([]any)
 		if complete(blocks, results) {
+			if restoredBytes+len(v.signed) > maxRequestBytes {
+				traceLocked(requestID, "ineligible_body_size")
+				continue
+			}
+			restoredBytes += len(v.signed)
 			lruSeq++
 			v.seq = lruSeq
-			saved[cand.prefix] = v
+			saved[hitKey] = v
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
 		} else {
 			traceLocked(requestID, "result_mismatch")
@@ -404,8 +617,8 @@ func applyRestores(msgs []any, matched []matchedRestore) bool {
 	return changed
 }
 
-func replayDirect(requestID string, body obj, a *attempt, scope digest, startGen uint64) []byte {
-	plan := prepareReplay(body, scope)
+func replayDirect(requestID string, body obj, a *attempt, callerKey, scope digest, startGen uint64) []byte {
+	plan := prepareReplay(body, callerKey, scope)
 	if !plan.valid {
 		return nil
 	}
@@ -417,7 +630,11 @@ func replayDirect(requestID string, body obj, a *attempt, scope digest, startGen
 	}
 	matched, miss := lookupReplayMatchesLocked(requestID, plan, now)
 	if miss {
-		traceLocked(requestID, "cache_miss")
+		if len(saved) == 0 {
+			traceLocked(requestID, "cache_miss_empty")
+		} else {
+			traceLocked(requestID, "cache_miss")
+		}
 	}
 	a.prefix = plan.prefix
 	if len(active) < maxActiveAttempts {
@@ -506,10 +723,10 @@ func capture(id string, b []byte, stream bool) {
 		mu.Unlock()
 		return
 	}
-	finished, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, stream)
+	finished, callerKey, scope, prefix, blocks, curGen, ttl := consumeLocked(id, a, b, stream)
 	mu.Unlock()
 	if finished {
-		finalizeCapture(id, prefix, blocks, b, stream, curGen, ttl)
+		finalizeCapture(id, callerKey, scope, prefix, blocks, b, stream, curGen, ttl)
 	}
 }
 
@@ -528,12 +745,12 @@ func rejectCaptureLocked(id string, a *attempt, n int) bool {
 
 // consumeLocked processes one chunk or non-stream response under mu.
 // When finished is true, active[id] has already been removed and caller must call finalizeCapture outside mu.
-func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool, prefix digest, blocks []any, curGen uint64, ttl time.Duration) {
+func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool, callerKey, scope, prefix digest, blocks []any, curGen uint64, ttl time.Duration) {
 	if a.stream != stream {
-		return false, digest{}, nil, 0, 0
+		return false, digest{}, digest{}, digest{}, nil, 0, 0
 	}
 	if rejectCaptureLocked(id, a, len(b)) {
-		return false, digest{}, nil, 0, 0
+		return false, digest{}, digest{}, digest{}, nil, 0, 0
 	}
 	a.rawBytes += len(b)
 	if stream {
@@ -545,26 +762,28 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) (finished bool,
 		if budgetExceeded {
 			deleteActiveLocked(id)
 			traceLocked(id, "capture_budget")
-			return false, digest{}, nil, 0, 0
+			return false, digest{}, digest{}, digest{}, nil, 0, 0
 		}
 		if aborted {
 			deleteActiveLocked(id)
 			traceLocked(id, "no_signed_tool")
-			return false, digest{}, nil, 0, 0
+			return false, digest{}, digest{}, digest{}, nil, 0, 0
 		}
 		if !done {
-			return false, digest{}, nil, 0, 0
+			return false, digest{}, digest{}, digest{}, nil, 0, 0
 		}
 		blocks = a.sse.blocks
 	}
+	callerKey = a.callerKey
+	scope = a.scope
 	prefix = a.prefix
-	curGen = configGen
+	curGen = a.cacheGen
 	ttl = limit.TTL
 	deleteActiveLocked(id)
-	return true, prefix, blocks, curGen, ttl
+	return true, callerKey, scope, prefix, blocks, curGen, ttl
 }
 
-func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte, stream bool, startGen uint64, ttl time.Duration) {
+func finalizeCapture(id string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen uint64, ttl time.Duration) {
 	if !stream {
 		var msg struct {
 			Type, Role string
@@ -580,7 +799,9 @@ func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte
 		trace(id, "no_signed_tool")
 		return
 	}
-	key := hash([]any{prefix, obj{"role": "assistant", "content": stable(visible)}})
+	visibleMsg := obj{"role": "assistant", "content": stable(visible)}
+	key := hash([]any{prefix, visibleMsg})
+	turnKey := hash([]any{scope, visibleMsg})
 	raw, err := json.Marshal(signed)
 	if err != nil {
 		trace(id, "cache_full")
@@ -589,7 +810,7 @@ func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte
 
 	mu.Lock()
 	defer mu.Unlock()
-	if configGen != startGen {
+	if cacheGen != startCacheGen {
 		return
 	}
 	now := time.Now()
@@ -599,14 +820,59 @@ func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte
 			traceLocked(id, "cache_expired")
 		}
 	}
+	for k, v := range byTurn {
+		if !now.Before(v.expires) {
+			delete(byTurn, k)
+		}
+	}
+	for k, bExp := range scopeBlockedUntil {
+		if !now.Before(bExp) {
+			delete(scopeBlockedUntil, k)
+		}
+	}
+	exp := now.Add(ttl)
+	existingSlot, hasTurnSlot := byTurn[turnKey]
+	// Exact-prefix cache keeps v0.3.0 live-key ambiguity & LRU semantics so normal churn
+	// never locks out exact replay; fallback (byTurn) strictly fails closed on any turn collision.
 	if _, exists := saved[key]; exists {
 		deleteSavedLocked(key)
+		later := exp
+		if hasTurnSlot && existingSlot.expires.After(later) {
+			later = existingSlot.expires
+		}
+		if hasTurnSlot {
+			byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: later}
+		} else if !isFallbackBlockedLocked(callerKey, now) {
+			setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: later}, now)
+		} else {
+			blockScopeFallbackLocked(callerKey, later, now)
+		}
 		traceLocked(id, "ambiguous")
 		return
 	}
 	if cap(raw) > retainedBudget {
 		traceLocked(id, "cache_full")
 		return
+	}
+	// Detect same-turnKey conflicts BEFORE LRU eviction so evicting a conflicting victim
+	// cannot erase its byTurn pointer and make the new entry appear unambiguous for fallback.
+	conflictExp := exp
+	hasConflict := false
+	for k, v := range saved {
+		if k != key && v.turnKey == turnKey {
+			hasConflict = true
+			if v.expires.After(conflictExp) {
+				conflictExp = v.expires
+			}
+		}
+	}
+	if hasTurnSlot {
+		if existingSlot.expires.After(conflictExp) {
+			conflictExp = existingSlot.expires
+		}
+		if existingSlot.ambiguous || existingSlot.evicted || existingSlot.prefixKey != key {
+			hasConflict = true
+		}
 	}
 	// Evict least-recently-used entries instead of failing with a cache_full cliff under long TTLs.
 	evicted := false
@@ -625,15 +891,30 @@ func finalizeCapture(id string, prefix digest, blocks []any, rawNonStream []byte
 			traceLocked(id, "cache_full")
 			return
 		}
-		deleteSavedLocked(victim)
+		evictSavedLocked(victim, now)
 		evicted = true
 	}
 	if evicted {
 		traceLocked(id, "cache_evicted")
 	}
 	lruSeq++
-	saved[key] = entry{expires: now.Add(ttl), signed: raw, seq: lruSeq}
+	saved[key] = entry{expires: exp, signed: raw, seq: lruSeq, callerKey: callerKey, turnKey: turnKey}
 	savedBytes += cap(raw)
+	// Skip writing new ordinary byTurn pointers while this caller's fallback is failed-closed,
+	// but ALWAYS invalidate any existing conflicting live pointer in place (or extend the block).
+	fallbackBlocked := isFallbackBlockedLocked(callerKey, now)
+	if hasConflict {
+		if _, exists := byTurn[turnKey]; exists {
+			byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}
+		} else if !fallbackBlocked {
+			setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}, now)
+		} else {
+			blockScopeFallbackLocked(callerKey, conflictExp, now)
+		}
+		traceLocked(id, "ambiguous")
+	} else if !fallbackBlocked {
+		setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, prefixKey: key, expires: exp}, now)
+	}
 	traceLocked(id, "captured")
 }
 

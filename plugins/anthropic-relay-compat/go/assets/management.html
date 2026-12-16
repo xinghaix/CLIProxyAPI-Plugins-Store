@@ -590,7 +590,7 @@
         </svg>
         <div>
           <h1>Anthropic Relay Compat</h1>
-          <p class="brand-meta" id="version-meta">v0.3.0</p>
+          <p class="brand-meta" id="version-meta">v0.3.1</p>
         </div>
       </div>
       <div class="topbar-controls">
@@ -861,8 +861,10 @@
             translated: "协议转换完成并已剥离内部标记",
             captured: "成功采集并缓存带签名思考块",
             cache_hit: "历史消息命中缓存的签名块",
+            cache_hit_turn: "前缀发生漂移（system/tools 变动或历史裁剪），已通过按轮次兜底命中（待校验 tool_result）",
             restored: "已向发往上游的请求补回原始签名",
             cache_miss: "未命中签名缓存（可能为普通对话或缓存已过期）",
+            cache_miss_empty: "当前签名缓存为空（如刚重启、热重载或已清空），未能命中",
             result_mismatch: "命中缓存但 tool_result ID/数量不完整，放弃回放",
             no_signed_tool: "该轮响应非带签名工具调用（普通纯文本在首块即早退）",
             no_function_tool: "非 Claude 请求缺少非延迟加载函数工具，跳过关联",
@@ -942,8 +944,10 @@
             translated: "Translated to Claude and internal ticket stripped",
             captured: "Captured and cached signed thinking blocks",
             cache_hit: "Matched cached signed blocks for history turn",
+            cache_hit_turn: "Prefix drifted (system/tools change or history pruning); matched via per-turn fallback (pending tool_result validation)",
             restored: "Restored original signed blocks into upstream request",
             cache_miss: "No cached signature for assistant turn",
+            cache_miss_empty: "Signature cache is empty (after restart, reload, or clear)",
             result_mismatch: "Cache hit but tool_result IDs/count incomplete",
             no_signed_tool: "Response had no signed tool turn (plain text bails on first block)",
             no_function_tool: "Non-Claude request had no eligible non-deferred function tool",
@@ -1209,11 +1213,11 @@
         const c = st.counters || {};
         const rt = st.runtime;
         const restored = c.restored || 0;
-        const hits = c.cache_hit || 0;
-        const misses = c.cache_miss || 0;
+        const hits = (c.cache_hit || 0) + (c.cache_hit_turn || 0);
+        const misses = (c.cache_miss || 0) + (c.cache_miss_empty || 0);
         const rate = hits + misses > 0 ? `${Math.round(rt.hit_rate * 100)}%` : "-";
         document.getElementById("val-restored").textContent = `${restored} (${rate})`;
-        document.getElementById("sub-restored").textContent = `captured ${c.captured || 0} · hit ${hits} · miss ${misses}`;
+        document.getElementById("sub-restored").textContent = `captured ${c.captured || 0} · hit ${hits}${c.cache_hit_turn ? ` (turn ${c.cache_hit_turn})` : ""} · miss ${misses}`;
 
         document.getElementById("val-active").textContent = `${rt.active_count} / ${rt.active_cap}`;
         document.getElementById("sub-active").textContent =
@@ -1250,7 +1254,7 @@
 
         const cLine = document.getElementById("counters-line");
         cLine.replaceChildren();
-        for (const k of ["rule_hit", "translated", "captured", "restored", "no_signed_tool", "capture_timeout", "capture_oversize", "cache_evicted"]) {
+        for (const k of ["rule_hit", "translated", "captured", "restored", "cache_hit_turn", "no_signed_tool", "capture_timeout", "capture_oversize", "cache_evicted"]) {
           if (!c[k]) continue;
           const span = document.createElement("span");
           span.textContent = `${k}: `;
@@ -1262,16 +1266,16 @@
       }
 
       function eventCategory(ev) {
-        if (ev === "cache_hit" || ev === "restored" || ev === "cache_miss" || ev === "result_mismatch") return "replay";
+        if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
         if (ev === "captured" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired") return "capture";
         if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
         return "skip";
       }
 
       function eventTone(ev) {
-        if (ev === "restored" || ev === "captured" || ev === "cache_hit") return "ev-ok";
+        if (ev === "restored" || ev === "captured" || ev === "cache_hit" || ev === "cache_hit_turn") return "ev-ok";
         if (ev === "capture_timeout" || ev === "capture_oversize" || ev === "capture_budget" || ev === "cache_full" || ev === "inflight_limit") return "ev-danger";
-        if (ev === "result_mismatch" || ev === "no_function_tool" || ev === "ambiguous" || ev === "capture_expired") return "ev-warn";
+        if (ev === "result_mismatch" || ev === "no_function_tool" || ev === "ambiguous" || ev === "capture_expired" || ev === "cache_miss_empty") return "ev-warn";
         return "";
       }
 

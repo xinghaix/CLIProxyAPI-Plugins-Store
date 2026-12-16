@@ -154,7 +154,11 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementCacheClearRel || reqPath == managementCacheClearAbs) {
 		mu.Lock()
 		cleared := len(saved)
+		cacheGen++
 		saved = map[digest]entry{}
+		byTurn = map[digest]turnSlot{}
+		scopeBlockedUntil = map[digest]time.Time{}
+		globalFallbackBlockedUntil = time.Time{}
 		savedBytes = 0
 		mu.Unlock()
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{"status": "ok", "cleared": cleared}))
@@ -246,8 +250,8 @@ func buildStatus() statusResponse {
 	if rulesOut == nil {
 		rulesOut = []rule{}
 	}
-	hits := counts["cache_hit"]
-	misses := counts["cache_miss"]
+	hits := counts["cache_hit"] + counts["cache_hit_turn"]
+	misses := counts["cache_miss"] + counts["cache_miss_empty"]
 	hitRate := 0.0
 	if hits+misses > 0 {
 		hitRate = float64(hits) / float64(hits+misses)
