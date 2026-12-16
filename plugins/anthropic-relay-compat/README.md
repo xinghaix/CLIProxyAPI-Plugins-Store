@@ -60,6 +60,6 @@ go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.3.so .
 可在内置管理页直接查看最近 120 条脱敏事件；如需同时输出到 CPA 进程标准错误，启用 `diagnostics` 并搜索 `anthropic-relay-compat`。日志仅含 12 位请求 ID 摘要及状态，不含凭证、正文或签名：
 
 - 第一轮看 `rule_hit` → `captured`，第二轮看 `rule_hit` → `cache_hit`（或前缀漂移兜底 `cache_hit_turn`）→ `restored`。
-- `rule_miss` 检查实际凭证和上游模型；`ineligible_target_format` / `ineligible_request_id` / `ineligible_caller_scope` / `ineligible_body_size` / `ineligible_count_tokens` 分别对应上游非 Claude、缺请求 ID、缺调用方范围、请求体超限和 token 计数请求。
+- `rule_miss` 仅针对上游目标协议为 `claude` 但未命中任何规则的请求；未命中规则的非 Claude 渠道（如 Codex / OpenAI / Gemini）及 `count_tokens` 请求会静默跳过，不再刷屏诊断日志。命中规则后，`ineligible_target_format` / `ineligible_request_id` / `ineligible_caller_scope` / `ineligible_body_size` / `ineligible_count_tokens` 分别对应规则误配非 Claude 凭证、缺请求 ID、缺调用方范围、请求体超限和 token 计数请求。
 - `no_function_tool` 表示非 Claude 请求未携带可关联的函数工具；`no_signed_tool` 表示没有可缓存的完整签名工具轮（普通纯文本会在首块早退）；`cache_miss` 表示历史中有未匹配的助手消息；`cache_miss_empty` 表示当前内存缓存为空（重启、重载或清空后）；`result_mismatch` 检查工具结果 ID 和数量。
 - `capture_timeout` 表示响应到达时采集已超时；`capture_oversize` 表示采集内容超过单响应限制；`capture_expired` 表示清理已过期的在途记录；`capture_budget` 表示流式缓冲总量不足；`cache_expired` 表示清理了过期签名；`cache_evicted` 表示缓存满时按 LRU 自动淘汰了最旧条目；`cache_full` 表示单条签名超总容量；`inflight_limit` 表示并发在途数达到 64 上限。

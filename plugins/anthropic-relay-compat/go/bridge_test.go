@@ -266,16 +266,17 @@ func TestAllowedToolsCountTokensAndSplitDiagnostics(t *testing.T) {
 		t.Fatalf("count_tokens modified: %s", res)
 	}
 
-	// Split ineligible reasons.
+	// Split ineligible reasons (only emitted when a configured rule matches).
+	matchedMeta := map[string]any{"selected_auth_index": "abc"}
 	cases := []struct {
 		want string
 		req  pluginapi.RequestInterceptRequest
 	}{
 		{"ineligible_count_tokens", ctReq},
-		{"ineligible_target_format", pluginapi.RequestInterceptRequest{RequestID: "1", CallerScope: "c", ToFormat: "openai", Body: []byte(`{}`)}},
-		{"ineligible_request_id", pluginapi.RequestInterceptRequest{CallerScope: "c", ToFormat: "claude", Body: []byte(`{}`)}},
-		{"ineligible_caller_scope", pluginapi.RequestInterceptRequest{RequestID: "2", ToFormat: "claude", Body: []byte(`{}`)}},
-		{"ineligible_body_size", pluginapi.RequestInterceptRequest{RequestID: "3", CallerScope: "c", ToFormat: "claude", Body: bytes.Repeat([]byte("a"), 4<<20+1)}},
+		{"ineligible_target_format", pluginapi.RequestInterceptRequest{RequestID: "1", CallerScope: "c", Model: "m", ToFormat: "openai", Metadata: matchedMeta, Body: []byte(`{}`)}},
+		{"ineligible_request_id", pluginapi.RequestInterceptRequest{CallerScope: "c", Model: "m", ToFormat: "claude", Metadata: matchedMeta, Body: []byte(`{}`)}},
+		{"ineligible_caller_scope", pluginapi.RequestInterceptRequest{RequestID: "2", Model: "m", ToFormat: "claude", Metadata: matchedMeta, Body: []byte(`{}`)}},
+		{"ineligible_body_size", pluginapi.RequestInterceptRequest{RequestID: "3", CallerScope: "c", Model: "m", ToFormat: "claude", Metadata: matchedMeta, Body: bytes.Repeat([]byte("a"), 4<<20+1)}},
 	}
 	for _, tc := range cases {
 		out.Reset()
@@ -283,5 +284,51 @@ func TestAllowedToolsCountTokensAndSplitDiagnostics(t *testing.T) {
 		if !bytes.Contains(out.Bytes(), []byte("event="+tc.want)) {
 			t.Fatalf("want event=%s, got %q", tc.want, out.String())
 		}
+	}
+
+	// Unmatched non-Claude channels (e.g. Codex/Gemini/OpenAI) and unmatched
+	// count_tokens probes must skip quietly without emitting events or counters,
+	// while still cleaning any stale in-flight attempt for the same RequestID.
+	_ = callManagement(t, "POST", "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+	after(pluginapi.RequestInterceptRequest{
+		RequestID: "stale-id", CallerScope: "c", Model: "m",
+		SourceFormat: "claude", ToFormat: "claude", Stream: true,
+		Metadata: matchedMeta, Body: []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+	})
+	_ = callManagement(t, "POST", "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+	out.Reset()
+	for _, quietReq := range []pluginapi.RequestInterceptRequest{
+		{RequestID: "stale-id", CallerScope: "c", Model: "gpt-6-luna", ToFormat: "codex", Metadata: map[string]any{"selected_auth_index": "codex-1"}, Body: []byte(`{}`)},
+		{RequestID: "q2", CallerScope: "c", Model: "gpt-5", ToFormat: "openai", Metadata: map[string]any{"selected_auth_index": "openai-1"}, Body: []byte(`{}`)},
+		{RequestID: "q3", CallerScope: "c", Model: "claude-sonnet-4-5", ToFormat: "claude", Metadata: map[string]any{"selected_auth_index": "other-claude", "_count_tokens_operation": true}, Body: []byte(`{}`)},
+	} {
+		if res := after(quietReq); len(res) != 0 {
+			t.Fatalf("quiet skip returned body: %s", res)
+		}
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected silent skip for unmatched non-Claude/count_tokens requests, got %q", out.String())
+	}
+	mu.Lock()
+	quietCounts := len(eventCounts)
+	quietEvents := len(snapshotRecentEventsLocked())
+	staleActive := active["stale-id"] != nil
+	mu.Unlock()
+	if quietCounts != 0 || quietEvents != 0 {
+		t.Fatalf("unmatched non-Claude traffic polluted diagnostics: counts=%d events=%d", quietCounts, quietEvents)
+	}
+	if staleActive {
+		t.Fatal("quiet skip must still clear stale in-flight attempt for retried RequestID")
+	}
+
+	// Unmatched Claude traffic still reports rule_miss for troubleshooting.
+	out.Reset()
+	after(pluginapi.RequestInterceptRequest{
+		RequestID: "miss-claude", CallerScope: "c", Model: "claude-sonnet-4-5",
+		SourceFormat: "claude", ToFormat: "claude",
+		Metadata: map[string]any{"selected_auth_index": "other-claude"}, Body: []byte(`{}`),
+	})
+	if !bytes.Contains(out.Bytes(), []byte("event=rule_miss")) {
+		t.Fatalf("expected rule_miss for unmatched claude request, got %q", out.String())
 	}
 }
