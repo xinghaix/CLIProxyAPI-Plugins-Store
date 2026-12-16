@@ -122,9 +122,9 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 }
 
 //export cliproxyPluginShutdown
-func cliproxyPluginShutdown() { reset(nil, false) }
+func cliproxyPluginShutdown() { reset(nil, config{}) }
 
-var pluginVersion = "0.2.2"
+var pluginVersion = "0.2.3"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	switch method {
@@ -138,9 +138,13 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		reset(rules, cfg.Diagnostics)
+		reset(rules, cfg)
 		return okEnvelope(registration{SchemaVersion: pluginabi.SchemaVersion, Metadata: pluginapi.Metadata{Name: "anthropic-relay-compat", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
-			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}, {Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Log replay status only (no prompt, credential or signature)."}}}, Capabilities: registrationCapability{Normalize: true, Before: true, RequestInterceptor: true, Stream: true, Response: true, Omit: true, RequestLifecyclePlugin: true}})
+			ConfigFields: []pluginapi.ConfigField{{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Description: `Each rule requires auth-indexes and models arrays. Only models support *.`}, {Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Log replay status only (no prompt, credential or signature)."},
+				{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Description: "Capture deadline: 1s to 1h (default 15m)."},
+				{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Description: "Signature replay window: 1s to 24h (default 30m)."},
+				{Name: "max-response-kib", Type: pluginapi.ConfigFieldTypeInteger, Description: "Per-response limit in KiB: 1 to 4096 (default 2048)."},
+			}}, Capabilities: registrationCapability{Normalize: true, Before: true, RequestInterceptor: true, Stream: true, Response: true, Omit: true, RequestLifecyclePlugin: true}})
 	case pluginabi.MethodRequestNormalize:
 		var r pluginapi.RequestTransformRequest
 		if json.Unmarshal(raw, &r) != nil {

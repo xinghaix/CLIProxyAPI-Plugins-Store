@@ -181,7 +181,12 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		if err != nil {
 			return nil
 		}
-		if len(clean) > 4<<20 || time.Now().After(a.expires) {
+		if !time.Now().Before(a.expires) {
+			trace(id, "capture_expired")
+			delete(active, id)
+			return clean
+		}
+		if len(clean) > 4<<20 {
 			delete(active, id)
 			return clean
 		}
@@ -219,9 +224,7 @@ func observe(r pluginapi.ResponseTransformRequest) {
 			continue
 		}
 		b := r.Body
-		if len(b) > 256<<10 {
-			delete(active, id)
-			trace(id, "capture_limit")
+		if rejectCapture(id, a, len(b)) {
 			return
 		}
 		// ClaudeExecutor streams upstream even for non-streaming translated clients

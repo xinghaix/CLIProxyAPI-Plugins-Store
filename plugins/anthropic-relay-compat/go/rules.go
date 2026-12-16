@@ -5,6 +5,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type rule struct {
@@ -14,7 +15,24 @@ type rule struct {
 
 type ruleSet map[string][]*regexp.Regexp
 
+// yaml.v3 otherwise silently truncates fractional numbers into integers.
+type kib int
+
+func (k *kib) UnmarshalYAML(n *yaml.Node) error {
+	if n.ShortTag() != "!!int" {
+		return fmt.Errorf("expected integer KiB")
+	}
+	return n.Decode((*int)(k))
+}
+
+type limits struct {
+	Timeout time.Duration `yaml:"capture-timeout"`
+	TTL     time.Duration `yaml:"cache-ttl"`
+	KiB     kib           `yaml:"max-response-kib"`
+}
+
 type config struct {
+	Limits      limits `yaml:",inline"`
 	Diagnostics bool   `yaml:"diagnostics"`
 	Index       string `yaml:"auth-index"`
 	Model       string `yaml:"model"`
@@ -22,8 +40,13 @@ type config struct {
 }
 
 func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
+	cfg.Limits = limits{Timeout: 15 * time.Minute, TTL: 30 * time.Minute, KiB: 2048}
 	if yaml.Unmarshal(raw, cfg) != nil {
 		return nil, fmt.Errorf("invalid relay config")
+	}
+	l := cfg.Limits
+	if l.Timeout < time.Second || l.Timeout > time.Hour || l.TTL < time.Second || l.TTL > 24*time.Hour || l.KiB < 1 || l.KiB > 4096 {
+		return nil, fmt.Errorf("capture-timeout must be 1s..1h, cache-ttl 1s..24h, max-response-kib 1..4096")
 	}
 	legacy := cfg.Index != "" || cfg.Model != ""
 	if legacy {

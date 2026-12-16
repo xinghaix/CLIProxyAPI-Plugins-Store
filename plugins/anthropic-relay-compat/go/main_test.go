@@ -7,6 +7,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"log"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestScopedReplay(t *testing.T) {
@@ -75,7 +77,7 @@ func TestRules(t *testing.T) {
 	check("api", "exact", false)
 }
 func TestRejectUnsafeRules(t *testing.T) {
-	for _, cfg := range []string{`rules: [{auth-indexes: ['*'], models: [x]}]`, `rules: [{auth-indexes: [a], models: ['']}]`, `rules: [{auth-indexes: [a]}]`, `rules: [{models: ['*']}]`, `{auth-index: a, model: m, rules: [{auth-indexes: [a], models: ['*']}]}`, `rules: [{auth-indexes: a, models: x}]`} {
+	for _, cfg := range []string{`capture-timeout: -1s`, `cache-ttl: 0s`, `max-response-kib: 8193`, `max-response-kib: 1.5`, `rules: [{auth-indexes: ['*'], models: [x]}]`, `rules: [{auth-indexes: [a], models: ['']}]`, `rules: [{auth-indexes: [a]}]`, `rules: [{models: ['*']}]`, `{auth-index: a, model: m, rules: [{auth-indexes: [a], models: ['*']}]}`, `rules: [{auth-indexes: a, models: x}]`} {
 		raw, _ := json.Marshal(lifecycleRequest{SchemaVersion: pluginabi.SchemaVersion, ConfigYAML: []byte(cfg)})
 		if _, err := handleMethod(pluginabi.MethodPluginReconfigure, raw); err == nil {
 			t.Errorf("accepted %s", cfg)
@@ -161,6 +163,89 @@ func TestToolReplay(t *testing.T) {
 			}
 		})
 	}
+}
+func TestCaptureLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var out bytes.Buffer
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&out)
+		const base = "diagnostics: true\nauth-index: abc\nmodel: m\n"
+		r := pluginapi.RequestInterceptRequest{RequestID: "a", CallerScope: "u", Model: "m", Metadata: map[string]any{"selected_auth_index": "abc"}, SourceFormat: "claude", ToFormat: "claude", Body: []byte(`{"messages":[]}`)}
+		msg := []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"private","signature":"secret"},{"type":"tool_use","name":"f","id":"t","input":{}}]}`)
+		want := func(event string) {
+			t.Helper()
+			if !bytes.Contains(out.Bytes(), []byte("event="+event+"\n")) || bytes.Contains(out.Bytes(), []byte("secret")) {
+				t.Errorf("want %s: %s", event, out.String())
+			}
+			out.Reset()
+		}
+		configureTest(t, base)
+		after(r)
+		capture("a", append(msg, bytes.Repeat([]byte(" "), (2<<20)-len(msg))...), false)
+		want("captured")
+		time.Sleep(29 * time.Minute)
+		after(r)
+		if len(saved) != 1 {
+			t.Error("early eviction")
+		}
+		time.Sleep(time.Minute)
+		after(r)
+		want("cache_expired")
+		configureTest(t, base+"capture-timeout: 3s\ncache-ttl: 5s\nmax-response-kib: 1\n")
+		after(r)
+		time.Sleep(3 * time.Second)
+		capture("a", msg, false)
+		want("capture_timeout")
+		after(r)
+		time.Sleep(4 * time.Second)
+		r.RequestID = "b"
+		after(r)
+		want("capture_expired")
+		capture("b", msg, false)
+		want("captured")
+		time.Sleep(6 * time.Second)
+		after(r)
+		want("cache_expired")
+		r.Stream = true
+		after(r)
+		chunk("b", make([]byte, 1024))
+		if active["b"] == nil {
+			t.Fatal("exact limit rejected")
+		}
+		chunk("b", []byte("x"))
+		want("capture_oversize")
+	})
+}
+
+func TestRetainedBudgets(t *testing.T) {
+	var out bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&out)
+	configureTest(t, "diagnostics: true\nauth-index: abc\nmodel: m\nmax-response-kib: 4096")
+	r := pluginapi.RequestInterceptRequest{CallerScope: "u", Model: "m", Metadata: map[string]any{"selected_auth_index": "abc"}, SourceFormat: "claude", ToFormat: "claude", Body: []byte(`{"messages":[]}`)}
+	pad := bytes.Repeat([]byte("p"), 2<<20)
+	msg := append([]byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"`), pad...)
+	msg = append(msg, `","signature":"x"},{"type":"tool_use","name":"f","id":"t","input":{}}]}`...)
+	for i := range 16 {
+		r.RequestID = string(rune('a' + i))
+		r.CallerScope = r.RequestID
+		after(r)
+		capture(r.RequestID, msg, false)
+	}
+	if len(saved) != 15 || !bytes.Contains(out.Bytes(), []byte("event=cache_full")) {
+		t.Error("missing 32 MiB cache bound")
+	}
+	r.Stream = true
+	for i := range 9 {
+		r.RequestID = string(rune('a' + i))
+		after(r)
+		chunk(r.RequestID, pad)
+		chunk(r.RequestID, pad)
+	}
+	if len(active) != 8 || !bytes.Contains(out.Bytes(), []byte("event=capture_budget")) {
+		t.Error("missing 32 MiB stream bound")
+	}
+	configureTest(t, "{}")
 }
 func TestDiagnostics(t *testing.T) {
 	var out bytes.Buffer

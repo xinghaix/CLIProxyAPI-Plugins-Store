@@ -21,9 +21,13 @@ type attempt struct {
 	events  []byte
 	scanned int
 }
+
+// Separate budgets for retained SSE buffers and encoded signed blocks.
+const retainedBudget = 32 << 20
+
 type entry struct {
 	expires time.Time
-	signed  []any
+	signed  []byte
 }
 
 var mu sync.Mutex
@@ -40,11 +44,17 @@ func trace(id, event string) {
 		log.Printf("anthropic-relay-compat request=%x event=%s", d[:6], event)
 	}
 }
-func reset(next ruleSet, debug bool) {
+
+var limit limits
+
+func (l limits) responseBytes() int { return int(l.KiB) << 10 }
+
+func reset(next ruleSet, cfg config) {
 	mu.Lock()
 	defer mu.Unlock()
 	rules = next
-	diagnostics = debug
+	diagnostics = cfg.Diagnostics
+	limit = cfg.Limits
 	active = map[string]*attempt{}
 	saved = map[digest]entry{}
 }
@@ -83,21 +93,18 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	trace(r.RequestID, "rule_hit")
 	now := time.Now()
 	for k, v := range active {
-		if now.After(v.expires) {
+		if !now.Before(v.expires) {
+			trace(k, "capture_expired")
 			delete(active, k)
 		}
 	}
-	for k, v := range saved {
-		if now.After(v.expires) {
-			delete(saved, k)
-		}
-	}
+	cacheRemaining(r.RequestID, now)
 	var body obj
 	if !decode(r.Body, &body) || body == nil {
 		return nil
 	}
 	scope := hash([]any{id, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
-	a := &attempt{stream: r.Stream, expires: now.Add(2 * time.Minute)}
+	a := &attempt{stream: r.Stream, expires: now.Add(limit.Timeout)}
 	if len(active) < 16 {
 		active[r.RequestID] = a
 	} else {
@@ -132,6 +139,11 @@ func replay(requestID string, body obj, a *attempt, scope digest) []byte {
 			continue
 		}
 		v, ok := saved[prefix]
+		if ok && !time.Now().Before(v.expires) {
+			delete(saved, prefix)
+			trace(requestID, "cache_expired")
+			ok = false
+		}
 		if !ok {
 			miss = true
 			continue
@@ -144,7 +156,11 @@ func replay(requestID string, body obj, a *attempt, scope digest) []byte {
 		}
 		trace(requestID, "cache_hit")
 		if complete(blocks, results) {
-			m["content"] = append(append([]any{}, v.signed...), blocks...)
+			var signed []any
+			if !decode(v.signed, &signed) {
+				continue
+			}
+			m["content"] = append(signed, blocks...)
 			changed = true
 		} else {
 			trace(requestID, "result_mismatch")
@@ -239,26 +255,64 @@ func capture(id string, b []byte, stream bool) {
 		captureLocked(id, a, b, stream)
 	}
 }
+func cacheRemaining(id string, now time.Time) int {
+	remaining := retainedBudget
+	for k, v := range saved {
+		if !now.Before(v.expires) {
+			delete(saved, k)
+			trace(id, "cache_expired")
+			continue
+		}
+		remaining -= cap(v.signed)
+	}
+	return remaining
+}
+
+func rejectCapture(id string, a *attempt, n int) bool {
+	switch {
+	case !time.Now().Before(a.expires):
+		trace(id, "capture_timeout")
+	case n > limit.responseBytes()-len(a.events):
+		trace(id, "capture_oversize")
+	default:
+		return false
+	}
+	delete(active, id)
+	return true
+}
 func captureLocked(id string, a *attempt, b []byte, stream bool) {
 	if a.stream != stream {
 		return
 	}
-	if len(a.events)+len(b) > 256<<10 || time.Now().After(a.expires) {
-		delete(active, id)
-		trace(id, "capture_limit")
+	if rejectCapture(id, a, len(b)) {
 		return
 	}
 	if stream {
+		if need := len(a.events) + len(b); need > cap(a.events) {
+			// Charge capacity, not just current length. Avoid append overallocating past the budget.
+			available := retainedBudget
+			for _, other := range active {
+				if other != a {
+					available -= cap(other.events)
+				}
+			}
+			if need > available {
+				delete(active, id)
+				trace(id, "capture_budget")
+				return
+			}
+			capacity := min(available, limit.responseBytes(), max(need, 2*cap(a.events)))
+			buf := make([]byte, len(a.events), capacity)
+			copy(buf, a.events)
+			a.events = buf
+		}
 		a.events = append(a.events, b...)
 		if !a.stopped() {
 			return
 		}
 	}
 	delete(active, id)
-	if len(saved) >= 128 {
-		trace(id, "cache_full")
-		return
-	}
+
 	var blocks []any
 	if stream {
 		blocks = parse(a.events)
@@ -278,13 +332,20 @@ func captureLocked(id string, a *attempt, b []byte, stream bool) {
 		return
 	}
 	key := hash([]any{a.prefix, obj{"role": "assistant", "content": stable(visible)}})
+	now := time.Now()
+	remaining := cacheRemaining(id, now)
 	if _, exists := saved[key]; exists {
 		delete(saved, key)
 		trace(id, "ambiguous")
 		return
 	}
+	raw, err := json.Marshal(signed)
+	if err != nil || len(saved) >= 128 || cap(raw) > remaining {
+		trace(id, "cache_full")
+		return
+	}
 	trace(id, "captured")
-	saved[key] = entry{time.Now().Add(5 * time.Minute), signed}
+	saved[key] = entry{now.Add(limit.TTL), raw}
 }
 
 func split(blocks []any) ([]any, []any) {
