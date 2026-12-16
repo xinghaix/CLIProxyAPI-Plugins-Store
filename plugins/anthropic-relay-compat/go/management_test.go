@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -80,6 +82,123 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 	}
 	if bytes.Contains(page.Body, []byte("/v0/management/claude-api-key")) {
 		t.Fatal("management page must not fetch raw /v0/management/claude-api-key secrets")
+	}
+	if bytes.Contains(page.Body, []byte(`id="lang-select"`)) || bytes.Contains(page.Body, []byte(`id="theme-select"`)) {
+		t.Fatal("management page must inherit CPAMC native theme & language without redundant plugin switchers")
+	}
+	for _, token := range []string{`cli-proxy-theme`, `cli-proxy-language`, `data-theme="white"`, `data-theme="dark"`, `MutationObserver`, `events_page_size`} {
+		if !bytes.Contains(page.Body, []byte(token)) {
+			t.Fatalf("management page missing native CPAMC bridge / pagination token %q", token)
+		}
+	}
+}
+
+func TestManagementStatusEventPagination(t *testing.T) {
+	configureTest(t, "diagnostics: false\n")
+	_ = callManagement(t, http.MethodPost, "/v0/management/plugins/anthropic-relay-compat/diagnostics/reset")
+
+	origModels, origFiles := fetchHostAuthModels, fetchHostAuthFiles
+	fetchHostAuthModels = func() ([]pluginapi.HostAuthModels, error) { return nil, nil }
+	fetchHostAuthFiles = func() ([]pluginapi.HostAuthFileEntry, error) { return nil, nil }
+	t.Cleanup(func() {
+		fetchHostAuthModels = origModels
+		fetchHostAuthFiles = origFiles
+	})
+
+	for i := 0; i < 45; i++ {
+		ev := "cache_hit"
+		if i%3 == 1 {
+			ev = "captured"
+		} else if i%3 == 2 {
+			ev = "ineligible_target_format"
+		}
+		trace(fmt.Sprintf("req-%02d", i), ev)
+	}
+
+	callStatus := func(reqPath string, query url.Values) statusResponse {
+		t.Helper()
+		rawReq, _ := json.Marshal(managementRequest{
+			Method: http.MethodGet,
+			Path:   reqPath,
+			Query:  query,
+		})
+		res, err := handleMethod(pluginabi.MethodManagementHandle, rawReq)
+		if err != nil {
+			t.Fatalf("management.handle err=%v", err)
+		}
+		var env envelope
+		if err := json.Unmarshal(res, &env); err != nil || !env.OK {
+			t.Fatalf("bad envelope: err=%v res=%s", err, res)
+		}
+		var out managementResponse
+		if err := json.Unmarshal(env.Result, &out); err != nil || out.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected response: err=%v status=%d", err, out.StatusCode)
+		}
+		var st statusResponse
+		if err := json.Unmarshal(out.Body, &st); err != nil {
+			t.Fatalf("decode statusResponse: %v", err)
+		}
+		return st
+	}
+
+	// 1. Omitted page_size preserves full backward compatibility
+	full := callStatus(managementStatusAbs, nil)
+	if len(full.Events) != 45 || full.EventsTotal != 45 || full.EventsTotalPages != 1 {
+		t.Fatalf("expected all 45 events without page_size, got len=%d total=%d pages=%d", len(full.Events), full.EventsTotal, full.EventsTotalPages)
+	}
+
+	// 2. First page with page_size=20 returns only 20 items (newest first)
+	p1 := callStatus(managementStatusAbs, url.Values{"events_page": {"1"}, "events_page_size": {"20"}})
+	if len(p1.Events) != 20 || p1.EventsTotal != 45 || p1.EventsPage != 1 || p1.EventsTotalPages != 3 {
+		t.Fatalf("page 1 mismatch: len=%d total=%d page=%d pages=%d", len(p1.Events), p1.EventsTotal, p1.EventsPage, p1.EventsTotalPages)
+	}
+	if p1.Events[0].RequestHash != requestDigestHex("req-44") {
+		t.Fatalf("expected newest event first, got %q", p1.Events[0].RequestHash)
+	}
+
+	// 3. Out-of-range page clamps to last page
+	pLast := callStatus(managementStatusAbs, url.Values{"events_page": {"99"}, "events_page_size": {"20"}})
+	if len(pLast.Events) != 5 || pLast.EventsPage != 3 || pLast.EventsTotalPages != 3 {
+		t.Fatalf("clamped last page mismatch: len=%d page=%d pages=%d", len(pLast.Events), pLast.EventsPage, pLast.EventsTotalPages)
+	}
+
+	// 4. Category filter ("skip") paginates after filtering
+	pSkip := callStatus(managementStatusAbs, url.Values{"events_page": {"2"}, "events_page_size": {"10"}, "events_category": {"skip"}})
+	if pSkip.EventsTotal != 15 || len(pSkip.Events) != 5 || pSkip.EventsPage != 2 || pSkip.EventsTotalPages != 2 {
+		t.Fatalf("skip filter mismatch: len=%d total=%d page=%d pages=%d", len(pSkip.Events), pSkip.EventsTotal, pSkip.EventsPage, pSkip.EventsTotalPages)
+	}
+	for _, ev := range pSkip.Events {
+		if ev.Event != "ineligible_target_format" {
+			t.Fatalf("unexpected non-skip event %q", ev.Event)
+		}
+	}
+
+	// 5. Embedded query string in Path + events_q filter
+	pQ := callStatus(managementStatusRel+"?events_page=1&events_page_size=10&events_q=captured", nil)
+	if pQ.EventsTotal != 15 || len(pQ.Events) != 10 {
+		t.Fatalf("query filter mismatch: total=%d len=%d", pQ.EventsTotal, len(pQ.Events))
+	}
+
+	// 6. Invalid / non-positive / oversized page & page_size clamping
+	pBad := callStatus(managementStatusAbs, url.Values{"events_page": {"-3"}, "events_page_size": {"0"}})
+	if pBad.EventsPage != 1 || pBad.EventsPageSize != 20 || len(pBad.Events) != 20 {
+		t.Fatalf("invalid page/size fallback mismatch: page=%d size=%d len=%d", pBad.EventsPage, pBad.EventsPageSize, len(pBad.Events))
+	}
+	pHuge := callStatus(managementStatusAbs, url.Values{"events_page": {"abc"}, "events_page_size": {"9999"}})
+	if pHuge.EventsPage != 1 || pHuge.EventsPageSize != recentEventsCap || len(pHuge.Events) != 45 {
+		t.Fatalf("oversized page_size clamp mismatch: page=%d size=%d len=%d", pHuge.EventsPage, pHuge.EventsPageSize, len(pHuge.Events))
+	}
+
+	// 7. Empty filtered result set
+	pEmpty := callStatus(managementStatusAbs, url.Values{"events_page": {"1"}, "events_page_size": {"20"}, "events_q": {"nonexistent-event-xyz"}})
+	if pEmpty.EventsTotal != 0 || len(pEmpty.Events) != 0 || pEmpty.EventsPage != 1 || pEmpty.EventsTotalPages != 1 {
+		t.Fatalf("empty filter mismatch: total=%d len=%d page=%d pages=%d", pEmpty.EventsTotal, len(pEmpty.Events), pEmpty.EventsPage, pEmpty.EventsTotalPages)
+	}
+
+	// 8. req.Query takes precedence over embedded Path query
+	pPrec := callStatus(managementStatusRel+"?events_page=2&events_page_size=5", url.Values{"events_page": {"1"}, "events_page_size": {"7"}})
+	if pPrec.EventsPage != 1 || pPrec.EventsPageSize != 7 || len(pPrec.Events) != 7 {
+		t.Fatalf("req.Query precedence mismatch: page=%d size=%d len=%d", pPrec.EventsPage, pPrec.EventsPageSize, len(pPrec.Events))
 	}
 }
 

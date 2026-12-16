@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,7 @@ const (
 	// Separate budgets for retained SSE parser buffers and encoded signed blocks.
 	retainedBudget    = 32 << 20
 	maxActiveAttempts = 64
-	maxSavedEntries   = 128
+	maxSavedEntries   = 512
 	maxByTurnEntries  = maxSavedEntries * 2
 	maxCallerByTurn   = maxSavedEntries
 	maxRequestBytes   = 4 << 20
@@ -508,10 +509,16 @@ func sweepExpiredLocked(id string, now time.Time) {
 			deleteActiveLocked(k)
 		}
 	}
+	expired := false
 	for k, v := range saved {
 		if !now.Before(v.expires) {
 			deleteSavedLocked(k)
-			traceLocked(id, "cache_expired")
+			if !expired {
+				traceLocked(id, "cache_expired")
+				expired = true
+			} else {
+				eventCounts["cache_expired"]++
+			}
 		}
 	}
 	for k, v := range byTurn {
@@ -652,6 +659,8 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 		}
 	}
 	restoredBytes := 0
+	tracedHit := false
+	tracedTurnHit := false
 	for _, cand := range plan.candidates {
 		hitKey := cand.prefix
 		hitEvent := "cache_hit"
@@ -692,7 +701,21 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 		if next["role"] != "user" || len(blocks) == 0 {
 			continue
 		}
-		traceLocked(requestID, hitEvent)
+		if hitEvent == "cache_hit_turn" {
+			if !tracedTurnHit {
+				traceLocked(requestID, hitEvent)
+				tracedTurnHit = true
+			} else {
+				eventCounts[hitEvent]++
+			}
+		} else {
+			if !tracedHit {
+				traceLocked(requestID, hitEvent)
+				tracedHit = true
+			} else {
+				eventCounts[hitEvent]++
+			}
+		}
 		results, _ := next["content"].([]any)
 		if complete(blocks, results) {
 			if restoredBytes+len(v.signed) > maxRequestBytes {
@@ -702,6 +725,20 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 			restoredBytes += len(v.signed)
 			lruSeq++
 			v.seq = lruSeq
+			if limit.TTL > 0 {
+				newExp := now.Add(limit.TTL)
+				if newExp.After(v.expires) {
+					v.expires = newExp
+				}
+				if slot, hasTurn := byTurn[v.turnKey]; hasTurn {
+					if (!slot.ambiguous && !slot.evicted && slot.prefixKey == hitKey) || slot.ambiguous {
+						if newExp.After(slot.expires) {
+							slot.expires = newExp
+							byTurn[v.turnKey] = slot
+						}
+					}
+				}
+			}
 			saved[hitKey] = v
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
 		} else {
@@ -768,22 +805,51 @@ func stable(v any) any {
 	if !ok {
 		return v
 	}
-	out := make([]any, len(blocks))
-	copy(out, blocks)
-	for i, b := range blocks {
-		if m, ok := b.(obj); ok {
-			// SDKs may omit the default direct caller when rebuilding tool history.
-			caller, _ := m["caller"].(obj)
-			direct := m["type"] == "tool_use" && len(caller) == 1 && caller["type"] == "direct"
-			if _, has := m["cache_control"]; has || direct {
-				c := maps.Clone(m)
-				delete(c, "cache_control")
-				if direct {
-					delete(c, "caller")
+	merged := make([]any, 0, len(blocks))
+	for _, b := range blocks {
+		m, ok := b.(obj)
+		if !ok {
+			merged = append(merged, b)
+			continue
+		}
+		// SDKs may omit the default direct caller when rebuilding tool history.
+		caller, _ := m["caller"].(obj)
+		direct := m["type"] == "tool_use" && len(caller) == 1 && caller["type"] == "direct"
+		cur := m
+		if _, has := m["cache_control"]; has || direct {
+			c := maps.Clone(m)
+			delete(c, "cache_control")
+			if direct {
+				delete(c, "caller")
+			}
+			cur = c
+		}
+		// CPA OpenAI Chat / Responses translators merge consecutive plain text
+		// blocks and drop whitespace-only text blocks on round-trip.
+		if cur["type"] == "text" && len(cur) == 2 {
+			if txt, ok := cur["text"].(string); ok {
+				if n := len(merged); n > 0 {
+					if prev, ok := merged[n-1].(obj); ok && prev["type"] == "text" && len(prev) == 2 {
+						if prevTxt, ok := prev["text"].(string); ok {
+							c := maps.Clone(prev)
+							c["text"] = prevTxt + txt
+							merged[n-1] = c
+							continue
+						}
+					}
 				}
-				out[i] = c
 			}
 		}
+		merged = append(merged, cur)
+	}
+	out := make([]any, 0, len(merged))
+	for _, b := range merged {
+		if m, ok := b.(obj); ok && m["type"] == "text" && len(m) == 2 {
+			if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) == "" {
+				continue
+			}
+		}
+		out = append(out, b)
 	}
 	return out
 }
@@ -929,10 +995,16 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 	if limit.TTL > 0 && limit.TTL < ttl {
 		ttl = limit.TTL
 	}
+	expired := false
 	for k, v := range saved {
 		if !now.Before(v.expires) {
 			deleteSavedLocked(k)
-			traceLocked(id, "cache_expired")
+			if !expired {
+				traceLocked(id, "cache_expired")
+				expired = true
+			} else {
+				eventCounts["cache_expired"]++
+			}
 		}
 	}
 	for k, v := range byTurn {
@@ -1035,15 +1107,28 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 
 func split(blocks []any) ([]any, []any) {
 	tools := map[string]bool{}
+	var signed []any
 	n := 0
 	for i, raw := range blocks {
 		b, _ := raw.(obj)
 		switch b["type"] {
 		case "thinking":
 			sig, _ := b["signature"].(string)
-			_, ok := b["thinking"].(string)
-			if !ok || sig == "" || i != n {
+			rawThinking, hasThinking := b["thinking"]
+			if hasThinking {
+				if _, ok := rawThinking.(string); !ok {
+					return nil, nil
+				}
+			}
+			if sig == "" || i != n {
 				return nil, nil
+			}
+			if !hasThinking {
+				c := maps.Clone(b)
+				c["thinking"] = ""
+				signed = append(signed, c)
+			} else {
+				signed = append(signed, b)
 			}
 			n++
 		case "text":
@@ -1065,7 +1150,7 @@ func split(blocks []any) ([]any, []any) {
 	if len(tools) == 0 {
 		return nil, nil
 	}
-	return blocks[:n:n], blocks[n:]
+	return signed[:n:n], blocks[n:]
 }
 
 // Incremental Anthropic SSE parser with immediate early bailout on non-thinking responses
@@ -1184,16 +1269,20 @@ func (p *sseParser) processLine(line []byte, available int) (done, aborted, budg
 			if len(p.blocks) != p.thinkingCount {
 				return false, true, false
 			}
-			if _, ok := e.Block["thinking"].(string); !ok {
-				return false, true, false
+			if rawThinking, exists := e.Block["thinking"]; exists {
+				if _, ok := rawThinking.(string); !ok {
+					return false, true, false
+				}
 			}
 		case "text":
 			// First block must be thinking; bail out immediately on ordinary text responses.
 			if p.thinkingCount == 0 {
 				return false, true, false
 			}
-			if _, ok := e.Block["text"].(string); !ok {
-				return false, true, false
+			if rawText, exists := e.Block["text"]; exists {
+				if _, ok := rawText.(string); !ok {
+					return false, true, false
+				}
 			}
 		case "tool_use":
 			if p.thinkingCount == 0 {
@@ -1309,7 +1398,9 @@ func (p *sseParser) processLine(line []byte, available int) (done, aborted, budg
 				}
 				p.block["input"] = args
 				p.parsedBytes += p.input.Len()
-			} else if _, ok := p.block["input"].(obj); !ok {
+			} else if rawInput, exists := p.block["input"]; !exists || rawInput == nil {
+				p.block["input"] = obj{}
+			} else if _, ok := rawInput.(obj); !ok {
 				return false, true, false
 			}
 			id, _ := p.block["id"].(string)
