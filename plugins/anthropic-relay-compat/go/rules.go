@@ -9,8 +9,8 @@ import (
 )
 
 type rule struct {
-	Indexes []string `yaml:"auth-indexes"`
-	Models  []string `yaml:"models"`
+	Indexes []string `yaml:"auth-indexes" json:"auth-indexes"`
+	Models  []string `yaml:"models" json:"models"`
 }
 
 type ruleSet map[string][]*regexp.Regexp
@@ -31,16 +31,21 @@ type limits struct {
 	KiB     kib           `yaml:"max-response-kib"`
 }
 
+func defaultLimits() limits {
+	return limits{Timeout: 15 * time.Minute, TTL: 30 * time.Minute, KiB: 2048}
+}
+
 type config struct {
 	Limits      limits `yaml:",inline"`
 	Diagnostics bool   `yaml:"diagnostics"`
 	Index       string `yaml:"auth-index"`
 	Model       string `yaml:"model"`
 	Rules       []rule `yaml:"rules"`
+	legacy      bool
 }
 
 func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
-	cfg.Limits = limits{Timeout: 15 * time.Minute, TTL: 30 * time.Minute, KiB: 2048}
+	cfg.Limits = defaultLimits()
 	if yaml.Unmarshal(raw, cfg) != nil {
 		return nil, fmt.Errorf("invalid relay config")
 	}
@@ -49,6 +54,7 @@ func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
 		return nil, fmt.Errorf("capture-timeout must be 1s..1h, cache-ttl 1s..24h, max-response-kib 1..4096")
 	}
 	legacy := cfg.Index != "" || cfg.Model != ""
+	cfg.legacy = legacy
 	if legacy {
 		if len(cfg.Rules) > 0 {
 			return nil, fmt.Errorf("use rules or legacy auth-index/model, not both")

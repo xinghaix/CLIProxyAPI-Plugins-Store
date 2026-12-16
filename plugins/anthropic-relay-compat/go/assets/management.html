@@ -1,0 +1,1866 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Anthropic Relay Compat 运行监控、规则配置与实时诊断控制台。">
+  <title>Anthropic Relay Compat</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f5f7;
+      --surface: #ffffff;
+      --surface-alt: #f8f9fb;
+      --text: #141923;
+      --muted: #4b5563;
+      --border: #dde2ea;
+      --border-strong: #c5cedb;
+      --accent: #c25e28;
+      --accent-hover: #a84d1d;
+      --accent-soft: #fdf2eb;
+      --accent-contrast: #ffffff;
+      --ok: #157a4b;
+      --ok-soft: #ecfdf3;
+      --warn: #9a6100;
+      --warn-soft: #fef9e7;
+      --danger: #b42318;
+      --danger-soft: #fef2f2;
+      --focus: #c25e28;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --size-sm: 13px;
+      --size-body: 14px;
+      --size-lg: 18px;
+      --radius: 8px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0e131b;
+        --surface: #151c26;
+        --surface-alt: #1b2431;
+        --text: #edf2f7;
+        --muted: #9aa7b8;
+        --border: #273244;
+        --border-strong: #37465e;
+        --accent: #ef8a4b;
+        --accent-hover: #f5a06b;
+        --accent-soft: #2b1d14;
+        --accent-contrast: #120c08;
+        --ok: #4ade80;
+        --ok-soft: #10261b;
+        --warn: #f5c451;
+        --warn-soft: #2a2110;
+        --danger: #f87171;
+        --danger-soft: #2c1517;
+        --focus: #ef8a4b;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: var(--size-body);
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+    .shell {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 20px 56px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      flex: 0 0 34px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+    .brand-meta {
+      margin: 2px 0 0;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .topbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .tabs {
+      display: inline-flex;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 3px;
+      margin-top: 16px;
+    }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: var(--size-body);
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 160ms ease-out, color 160ms ease-out;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    }
+    .auth-bar {
+      margin-top: 16px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px;
+      align-items: end;
+    }
+    .auth-bar[hidden] { display: none; }
+    .notice-bar {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .notice-bar[hidden] { display: none; }
+    .notice-bar.ok { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+    .notice-bar.warn { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+    .notice-bar.danger { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+
+    .dirty-bar {
+      position: sticky;
+      top: 8px;
+      z-index: 20;
+      margin-top: 14px;
+      padding: 10px 16px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .dirty-bar[hidden] { display: none; }
+    .dirty-text { font-weight: 600; color: var(--text); }
+    .dirty-actions { display: flex; gap: 8px; }
+
+    .panel {
+      margin-top: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .panel h2 {
+      margin: 0;
+      font-size: var(--size-lg);
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .panel h3 {
+      margin: 0;
+      font-size: var(--size-body);
+      font-weight: 700;
+    }
+    .sub {
+      margin: 4px 0 0;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin-top: 16px;
+    }
+    .metric-cell {
+      background: var(--surface);
+      padding: 14px 16px;
+    }
+    .metric-label {
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .metric-value {
+      margin-top: 4px;
+      font-size: var(--size-lg);
+      font-weight: 700;
+      color: var(--text);
+    }
+    .metric-sub {
+      margin-top: 4px;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .meter {
+      margin-top: 8px;
+      height: 7px;
+      border-radius: 4px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0;
+      background: var(--accent);
+      transition: width 180ms ease-out;
+    }
+    .meter-fill.ok { background: var(--ok); }
+    .meter-fill.warn { background: var(--warn); }
+    .meter-fill.danger { background: var(--danger); }
+
+    .warnings-list {
+      margin-top: 14px;
+      display: grid;
+      gap: 8px;
+    }
+    .warnings-list[hidden] { display: none; }
+    .warning-row {
+      padding: 10px 14px;
+      border-radius: var(--radius);
+      background: var(--warn-soft);
+      border: 1px solid var(--warn);
+      color: var(--warn);
+      font-size: var(--size-sm);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .toolbar-spacer { flex: 1 1 auto; }
+
+    label.field-label {
+      display: block;
+      font-size: var(--size-sm);
+      font-weight: 600;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      font: inherit;
+      font-size: var(--size-body);
+      color: var(--text);
+      background: var(--surface-alt);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 8px 10px;
+      min-height: 36px;
+      transition: border-color 140ms ease-out;
+    }
+    input:focus-visible, select:focus-visible, button:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+    .full { width: 100%; }
+    .mono { font-family: var(--font-mono); font-size: var(--size-sm); }
+
+    button {
+      font: inherit;
+      font-size: var(--size-body);
+      font-weight: 600;
+      min-height: 36px;
+      padding: 6px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-alt);
+      color: var(--text);
+      cursor: pointer;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, opacity 140ms ease-out;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-contrast);
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    button.danger {
+      color: var(--danger);
+      border-color: var(--border-strong);
+      background: var(--surface);
+    }
+    button.danger:hover:not(:disabled) {
+      background: var(--danger-soft);
+      border-color: var(--danger);
+    }
+    button.small {
+      min-height: 30px;
+      padding: 4px 10px;
+      font-size: var(--size-sm);
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--size-sm);
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: 0; }
+    .ev-cell {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: var(--size-sm);
+      font-weight: 600;
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    .ev-ok { background: var(--ok-soft); color: var(--ok); }
+    .ev-warn { background: var(--warn-soft); color: var(--warn); }
+    .ev-danger { background: var(--danger-soft); color: var(--danger); }
+
+    .rule-item {
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+    }
+    .rule-item:first-child { border-top: 0; padding-top: 4px; }
+    .rule-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .rule-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+      gap: 18px;
+    }
+    .cred-list {
+      display: grid;
+      gap: 6px;
+      max-height: 240px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .cred-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-alt);
+      cursor: pointer;
+    }
+    .cred-row.warn { border-color: var(--warn); background: var(--warn-soft); }
+    .cred-row input { margin-top: 3px; }
+    .cred-info { min-width: 0; flex: 1; }
+    .cred-title { font-weight: 600; word-break: break-word; }
+    .cred-meta { font-size: var(--size-sm); color: var(--muted); word-break: break-all; }
+    .inline-add {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      align-items: stretch;
+    }
+    .inline-add button {
+      white-space: nowrap;
+      flex: 0 0 auto;
+      min-height: 36px;
+    }
+    .token-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .token-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface-alt);
+      font-family: var(--font-mono);
+      font-size: var(--size-sm);
+    }
+    .token-item.orphan { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+    .token-x {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      min-height: auto;
+      padding: 0 2px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .model-suggestions {
+      margin-top: 8px;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .model-pick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .pick-opt {
+      min-height: 28px;
+      padding: 2px 8px;
+      font-family: var(--font-mono);
+      font-size: var(--size-sm);
+      background: var(--surface);
+    }
+
+    .sim-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: end;
+    }
+    .sim-out {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: var(--size-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .sim-out.ok { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+    .sim-out.warn { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+
+    .preset-group {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+    .preset-btn {
+      border: 0;
+      border-right: 1px solid var(--border);
+      border-radius: 0;
+      background: var(--surface-alt);
+      color: var(--muted);
+      min-height: 34px;
+      padding: 6px 12px;
+      font-size: var(--size-sm);
+    }
+    .preset-btn:last-child { border-right: 0; }
+    .preset-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .field-hint {
+      margin-top: 4px;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .field-err {
+      margin-top: 4px;
+      font-size: var(--size-sm);
+      color: var(--danger);
+    }
+    .switch-row {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .empty-state {
+      padding: 24px 12px;
+      text-align: center;
+      color: var(--muted);
+      font-size: var(--size-sm);
+    }
+    .counters-line {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-bottom: 12px;
+      font-size: var(--size-sm);
+      color: var(--muted);
+    }
+    .counters-line strong { color: var(--text); }
+
+    [hidden] { display: none !important; }
+    @media (max-width: 820px) {
+      .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .rule-grid, .form-grid, .sim-grid, .auth-bar { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 480px) {
+      .shell { padding: 14px 12px 44px; }
+      .metrics-grid { grid-template-columns: 1fr; }
+      .tabs { display: flex; width: 100%; }
+      .tab-btn { flex: 1; padding: 7px 6px; font-size: var(--size-sm); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 512 512" aria-hidden="true">
+          <rect width="512" height="512" rx="115" fill="#121722"/>
+          <rect x="18" y="18" width="476" height="476" rx="100" fill="#182030" stroke="#2D3A4F" stroke-width="6"/>
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M126 196 C126 138 192 114 256 114 C318 114 374 142 384 190" stroke="#E07A3F" stroke-width="26"/>
+            <path d="M352 162 L387 196 L412 152" stroke="#E07A3F" stroke-width="24"/>
+            <path d="M386 316 C386 374 320 398 256 398 C194 398 138 370 128 322" stroke="#34D399" stroke-width="26"/>
+            <path d="M160 350 L125 316 L100 360" stroke="#34D399" stroke-width="24"/>
+          </g>
+          <rect x="178" y="188" width="156" height="136" rx="28" fill="#0F141E" stroke="#E07A3F" stroke-width="14"/>
+          <path d="M218 258 L244 284 L298 226" fill="none" stroke="#34D399" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h1>Anthropic Relay Compat</h1>
+          <p class="brand-meta" id="version-meta">v0.3.0</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <select id="lang-select" aria-label="Language">
+          <option value="zh-CN">中文</option>
+          <option value="en">English</option>
+        </select>
+        <button id="btn-auth-toggle" type="button" class="small" data-i18n="keyBtn">管理密钥</button>
+        <button id="btn-refresh" type="button" class="primary" data-i18n="refresh">刷新状态</button>
+      </div>
+    </header>
+
+    <section id="auth-bar" class="auth-bar" hidden>
+      <div>
+        <label class="field-label" for="mgmt-key-input" data-i18n="mgmtKeyLabel">CLIProxyAPI 管理密钥</label>
+        <input id="mgmt-key-input" class="full" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="mgmtKeyPh">
+        <div class="field-hint" data-i18n="mgmtKeyHint">已自动尝试复用管理台会话；手动输入的密钥仅保留在页面内存，不写入浏览器存储。</div>
+      </div>
+      <button id="btn-unlock" type="button" class="primary" data-i18n="connect">连接</button>
+    </section>
+
+    <div id="global-notice" class="notice-bar" role="status" aria-live="polite" hidden></div>
+
+    <div id="dirty-bar" class="dirty-bar" hidden>
+      <span class="dirty-text" data-i18n="unsavedChanges">有未保存的配置修改，保存后将写入 CPA 配置并触发热重载。</span>
+      <div class="dirty-actions">
+        <button id="btn-discard" type="button" class="small" data-i18n="discard">放弃修改</button>
+        <button id="btn-save-top" type="button" class="primary small" data-i18n="saveReload">保存并热重载</button>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace views">
+      <button class="tab-btn" role="tab" id="tab-overview" aria-selected="true" aria-controls="view-overview" data-tab="overview" data-i18n="tabOverview">概览与诊断</button>
+      <button class="tab-btn" role="tab" id="tab-rules" aria-selected="false" aria-controls="view-rules" data-tab="rules" data-i18n="tabRules">规则与凭证</button>
+      <button class="tab-btn" role="tab" id="tab-limits" aria-selected="false" aria-controls="view-limits" data-tab="limits" data-i18n="tabLimits">采集与缓存参数</button>
+    </nav>
+
+    <section id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="metrics-grid">
+        <div class="metric-cell">
+          <div class="metric-label" data-i18n="mRestored">签名恢复 / 命中率</div>
+          <div class="metric-value" id="val-restored">-</div>
+          <div class="metric-sub" id="sub-restored">-</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label" data-i18n="mActive">在途采集 / 流缓冲</div>
+          <div class="metric-value" id="val-active">-</div>
+          <div class="metric-sub" id="sub-active">-</div>
+          <div class="meter"><div class="meter-fill" id="bar-active"></div></div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label" data-i18n="mSaved">签名缓存 (LRU)</div>
+          <div class="metric-value" id="val-saved">-</div>
+          <div class="metric-sub" id="sub-saved">-</div>
+          <div class="meter"><div class="meter-fill ok" id="bar-saved"></div></div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-label" data-i18n="mErrors">超时 / 超限 / 跳过</div>
+          <div class="metric-value" id="val-errors">-</div>
+          <div class="metric-sub" id="sub-errors">-</div>
+        </div>
+      </div>
+
+      <div id="warnings-list" class="warnings-list" hidden></div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 data-i18n="diagTitle">实时诊断事件</h2>
+            <p class="sub" data-i18n="diagSub">仅记录事件名与 12 位请求摘要，不包含任何提示词、密钥或原始签名。</p>
+          </div>
+          <div class="topbar-controls">
+            <button id="btn-clear-cache" type="button" class="small" data-i18n="clearCache">清空签名缓存</button>
+            <button id="btn-reset-diag" type="button" class="small" data-i18n="resetDiag">清空诊断记录</button>
+          </div>
+        </div>
+        <div class="counters-line" id="counters-line"></div>
+        <div class="toolbar">
+          <select id="filter-category" aria-label="Event category">
+            <option value="all" data-i18n="catAll">全部事件</option>
+            <option value="replay" data-i18n="catReplay">命中与恢复</option>
+            <option value="capture" data-i18n="catCapture">采集与缓存</option>
+            <option value="issue" data-i18n="catIssue">超时 / 超限 / 告警</option>
+            <option value="skip" data-i18n="catSkip">跳过与未命中</option>
+          </select>
+          <input id="filter-req" type="text" class="mono" data-i18n-placeholder="filterReqPh">
+          <div class="toolbar-spacer"></div>
+          <select id="auto-refresh" aria-label="Auto refresh">
+            <option value="0" data-i18n="autoOff">自动刷新：关</option>
+            <option value="3000" data-i18n="auto3s">每 3 秒刷新</option>
+            <option value="10000" data-i18n="auto10s">每 10 秒刷新</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colTime">时间</th>
+                <th data-i18n="colReq">请求摘要</th>
+                <th data-i18n="colEvent">事件</th>
+                <th data-i18n="colExplain">说明</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section id="view-rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 data-i18n="rulesTitle">凭证与模型规则</h2>
+            <p class="sub" data-i18n="rulesSub">规则间取并集；同一规则内需同时命中精确 auth-index 与上游模型模式（仅支持 * 通配）。保存时自动保留插件开关与优先级。</p>
+          </div>
+          <button id="btn-add-rule" type="button" class="primary small" data-i18n="addRule">新增规则</button>
+        </div>
+        <div id="rules-container"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 data-i18n="simTitle">规则命中模拟器</h2>
+            <p class="sub" data-i18n="simSub">使用与插件完全一致的匹配算法即时验证草稿规则，不会发出真实上游请求。</p>
+          </div>
+        </div>
+        <div class="sim-grid">
+          <div>
+            <label class="field-label" for="sim-auth" data-i18n="simAuth">凭证 auth-index</label>
+            <input id="sim-auth" class="full mono" type="text" list="cred-datalist" data-i18n-placeholder="simAuthPh">
+            <datalist id="cred-datalist"></datalist>
+          </div>
+          <div>
+            <label class="field-label" for="sim-model" data-i18n="simModel">实际上游模型名</label>
+            <input id="sim-model" class="full mono" type="text" list="model-datalist" data-i18n-placeholder="simModelPh">
+            <datalist id="model-datalist"></datalist>
+          </div>
+          <button id="btn-sim" type="button" data-i18n="simRun">测试匹配</button>
+        </div>
+        <div id="sim-out" class="sim-out" hidden></div>
+      </section>
+    </section>
+
+    <section id="view-limits" role="tabpanel" aria-labelledby="tab-limits" hidden>
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 data-i18n="limitsTitle">采集与回放参数</h2>
+            <p class="sub" data-i18n="limitsSub">调整长思考响应的采集时限、单响应上限与缓存窗口。流式缓冲与签名缓存各自硬限 32 MiB，缓存满后按 LRU 自动淘汰。</p>
+          </div>
+        </div>
+
+        <div class="preset-group" role="group" aria-label="Parameter presets">
+          <button type="button" class="preset-btn" data-preset="default" aria-pressed="false" data-i18n="presetDefault">默认 (15m / 2048 KiB / 30m)</button>
+          <button type="button" class="preset-btn" data-preset="long" aria-pressed="false" data-i18n="presetLong">长思考 Agent (30m / 4096 KiB / 1h)</button>
+          <button type="button" class="preset-btn" data-preset="compact" aria-pressed="false" data-i18n="presetCompact">紧凑 (5m / 512 KiB / 15m)</button>
+        </div>
+
+        <div class="form-grid">
+          <div>
+            <label class="field-label" for="inp-timeout" data-i18n="lblTimeout">在途采集超时 (capture-timeout)</label>
+            <input id="inp-timeout" class="full mono" type="text" placeholder="15m">
+            <div class="field-hint" data-i18n="hintTimeout">范围 1s 至 1h（例：15m、30m）。从请求命中规则起算。</div>
+            <div class="field-err" id="err-timeout" hidden></div>
+          </div>
+          <div>
+            <label class="field-label" for="inp-kib" data-i18n="lblKiB">单响应采集上限 (max-response-kib)</label>
+            <input id="inp-kib" class="full mono" type="number" min="1" max="4096" step="1">
+            <div class="field-hint" data-i18n="hintKiB">整数 1 至 4096 KiB（默认 2048 = 2 MiB）。</div>
+            <div class="field-err" id="err-kib" hidden></div>
+          </div>
+          <div>
+            <label class="field-label" for="inp-ttl" data-i18n="lblTTL">签名回放有效期 (cache-ttl)</label>
+            <input id="inp-ttl" class="full mono" type="text" placeholder="30m">
+            <div class="field-hint" data-i18n="hintTTL">范围 1s 至 24h（例：30m、1h）。从采集成功起算。</div>
+            <div class="field-err" id="err-ttl" hidden></div>
+          </div>
+        </div>
+
+        <div class="switch-row">
+          <input id="inp-diag" type="checkbox">
+          <label for="inp-diag" data-i18n="lblDiag">向 CPA 容器标准错误输出脱敏诊断日志 (diagnostics)</label>
+        </div>
+
+        <div class="toolbar" style="margin-top:18px;margin-bottom:0;">
+          <button id="btn-save-main" type="button" class="primary" data-i18n="saveReload">保存并热重载</button>
+          <span class="sub" id="save-note"></span>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+      const PLUGIN_ID = "anthropic-relay-compat";
+      const STATUS_URL = `/v0/management/plugins/${PLUGIN_ID}/status`;
+      const CLEAR_CACHE_URL = `/v0/management/plugins/${PLUGIN_ID}/cache/clear`;
+      const RESET_DIAG_URL = `/v0/management/plugins/${PLUGIN_ID}/diagnostics/reset`;
+      const CONFIG_URL = `/v0/management/plugins/${PLUGIN_ID}/config`;
+
+      const MC_STORAGE_KEY_AUTH = "cli-proxy-auth";
+      const ENC_PREFIX = "enc::v2::";
+      const LEGACY_ENC_PREFIX = "enc::v1::";
+      const SECRET_SALT = "cli-proxy-api-webui::secure-storage";
+      const LANG_KEY = "arc_plugin_lang";
+
+      const I18N = {
+        "zh-CN": {
+          keyBtn: "管理密钥", refresh: "刷新状态", mgmtKeyLabel: "CLIProxyAPI 管理密钥",
+          mgmtKeyPh: "输入管理密钥（仅保存在当前页面内存）",
+          mgmtKeyHint: "已自动尝试复用管理台会话；手动输入的密钥仅保留在页面内存，不写入浏览器存储。",
+          connect: "连接", unsavedChanges: "有未保存的配置修改，保存后将写入 CPA 配置并触发热重载。",
+          discard: "放弃修改", saveReload: "保存并热重载",
+          tabOverview: "概览与诊断", tabRules: "规则与凭证", tabLimits: "采集与缓存参数",
+          mRestored: "签名恢复 / 命中率", mActive: "在途采集 / 流缓冲", mSaved: "签名缓存 (LRU)", mErrors: "超时 / 超限 / 跳过",
+          diagTitle: "实时诊断事件", diagSub: "仅记录事件名与 12 位请求摘要，不包含任何提示词、密钥或原始签名。",
+          clearCache: "清空签名缓存", resetDiag: "清空诊断记录",
+          catAll: "全部事件", catReplay: "命中与恢复", catCapture: "采集与缓存", catIssue: "超时 / 超限 / 告警", catSkip: "跳过与未命中",
+          filterReqPh: "按请求摘要过滤...", autoOff: "自动刷新：关", auto3s: "每 3 秒刷新", auto10s: "每 10 秒刷新",
+          colTime: "时间", colReq: "请求摘要", colEvent: "事件", colExplain: "说明",
+          rulesTitle: "凭证与模型规则", rulesSub: "规则间取并集；同一规则内需同时命中精确 auth-index 与上游模型模式（仅支持 * 通配）。保存时自动保留插件开关与优先级。",
+          addRule: "新增规则", simTitle: "规则命中模拟器", simSub: "使用与插件完全一致的匹配算法即时验证草稿规则，不会发出真实上游请求。",
+          simAuth: "凭证 auth-index", simAuthPh: "选择或输入 auth-index", simModel: "实际上游模型名", simModelPh: "如 claude-sonnet-4-5 或 gemini-4-neon-cc-format",
+          simRun: "测试匹配",
+          limitsTitle: "采集与回放参数", limitsSub: "调整长思考响应的采集时限、单响应上限与缓存窗口。流式缓冲与签名缓存各自硬限 32 MiB，缓存满后按 LRU 自动淘汰。",
+          presetDefault: "默认 (15m / 2048 KiB / 30m)", presetLong: "长思考 Agent (30m / 4096 KiB / 1h)", presetCompact: "紧凑 (5m / 512 KiB / 15m)",
+          lblTimeout: "在途采集超时 (capture-timeout)", hintTimeout: "范围 1s 至 1h（例：15m、30m）。从请求命中规则起算。",
+          lblKiB: "单响应采集上限 (max-response-kib)", hintKiB: "整数 1 至 4096 KiB（默认 2048 = 2 MiB）。",
+          lblTTL: "签名回放有效期 (cache-ttl)", hintTTL: "范围 1s 至 24h（例：30m、1h）。从采集成功起算。",
+          lblDiag: "向 CPA 容器标准错误输出脱敏诊断日志 (diagnostics)",
+          needKey: "未检测到管理台登录态，请输入 CLIProxyAPI 管理密钥后连接。",
+          authFailed: "鉴权失败（HTTP {status}），请检查管理密钥。",
+          reqFailed: "请求失败（HTTP {status}）：{msg}",
+          loadedOk: "已连接并同步最新运行态。",
+          savedOk: "配置已保存并完成热重载验证。",
+          savePending: "配置已写入 CPA，等待热重载生效；请稍后点击刷新状态确认。",
+          saveConflict: "检测到 CPA 配置已被其他操作修改，已中止保存以防覆盖；请点击“放弃修改”载入最新配置后再重新编辑。",
+          clearedCache: "已清空 {n} 条签名缓存。",
+          resetDiagOk: "已清空内存诊断计数与事件记录。",
+          noEvents: "暂无匹配的诊断事件。",
+          noRules: "尚未配置任何规则。点击右上角“新增规则”开始启用签名回放。",
+          ruleLabel: "规则 #{n}", delRule: "删除规则",
+          pickCreds: "选择 Claude 凭证（支持 API Key 与 OAuth）",
+          addManualIdx: "手动输入 auth-index", addBtn: "添加",
+          modelPatterns: "上游模型匹配模式（支持 * 通配）",
+          addModelPh: "输入模型名或模式，如 claude-* 或 *",
+          discoveredModels: "从所选凭证发现的模型（点击添加）：",
+          noCreds: "未在 CPA 检测到 Claude 凭证，可直接在下方手动输入 auth-index。",
+          orphanTag: "未找到对应凭证", nonClaudeTag: "非 Claude 凭证",
+          simHit: "命中：规则 #{n}（模式 {pat}）", simMiss: "未命中任何草稿规则（将记录 rule_miss，不处理签名）。",
+          simNeedInput: "请输入 auth-index 和上游模型名。",
+          errRuleEmpty: "规则 #{n} 至少需要 1 个 auth-index 和 1 个模型模式。",
+          errIdxStar: "规则 #{n} 中的 auth-index 不能包含 * 或空白。",
+          errTimeout: "格式须为有效时长（如 15m），且在 1s 至 1h 之间。",
+          errTTL: "格式须为有效时长（如 30m），且在 1s 至 24h 之间。",
+          errKiB: "须为 1 至 4096 之间的整数。",
+          warn_empty_rules: "当前未配置任何规则，插件处于空跑状态（不会采集或恢复签名）。",
+          warn_legacy_config: "当前使用 v0.1.0 旧字段 auth-index/model，保存新规则时将自动迁移并清理旧字段。",
+          warn_orphaned_auth_index: "检测到已失效的 auth-index（当前 CPA 中不存在，会导致 rule_miss）：{detail}",
+          warn_non_claude_auth_index: "以下 auth-index 所属渠道不是 claude，上游非 Anthropic 协议不会被处理：{detail}",
+          ev: {
+            rule_hit: "命中规则，进入签名处理链路",
+            rule_miss: "凭证或模型未命中任何规则",
+            translation_pending: "非 Claude 请求已挂接关联标记，等待协议转换",
+            translated: "协议转换完成并已剥离内部标记",
+            captured: "成功采集并缓存带签名思考块",
+            cache_hit: "历史消息命中缓存的签名块",
+            restored: "已向发往上游的请求补回原始签名",
+            cache_miss: "未命中签名缓存（可能为普通对话或缓存已过期）",
+            result_mismatch: "命中缓存但 tool_result ID/数量不完整，放弃回放",
+            no_signed_tool: "该轮响应非带签名工具调用（普通纯文本在首块即早退）",
+            no_function_tool: "非 Claude 请求缺少非延迟加载函数工具，跳过关联",
+            capture_timeout: "响应到达时超过 capture-timeout，已放弃采集",
+            capture_oversize: "响应体积超过 max-response-kib，已放弃采集",
+            capture_expired: "清理超时未完成的在途采集记录",
+            capture_budget: "全局 32 MiB 流式缓冲预算不足，已放弃采集",
+            cache_expired: "清理超过 cache-ttl 的过期签名缓存",
+            cache_evicted: "签名缓存达到上限，按 LRU 自动淘汰最旧条目",
+            cache_full: "单条签名超过缓存总预算，未能写入",
+            inflight_limit: "并发在途请求达到上限 (64)",
+            ambiguous: "同一历史前缀出现冲突签名，为保安全已清除",
+            ineligible_target_format: "上游目标协议非 claude，跳过",
+            ineligible_count_tokens: "count_tokens 请求不参与回放",
+            ineligible_request_id: "请求缺少 RequestID，跳过",
+            ineligible_caller_scope: "请求缺少调用方隔离标识 (CallerScope)，跳过",
+            ineligible_body_size: "请求体超过 4 MiB 上限，跳过"
+          }
+        },
+        en: {
+          keyBtn: "Key", refresh: "Refresh", mgmtKeyLabel: "CLIProxyAPI management key",
+          mgmtKeyPh: "Enter management key (kept in page memory only)",
+          mgmtKeyHint: "Automatically reuses Management Center session when available; manual keys stay in memory only.",
+          connect: "Connect", unsavedChanges: "Unsaved configuration changes. Save writes to CPA and triggers hot reload.",
+          discard: "Discard", saveReload: "Save and reload",
+          tabOverview: "Overview & Diagnostics", tabRules: "Rules & Credentials", tabLimits: "Limits & Settings",
+          mRestored: "Restored / Hit rate", mActive: "In-flight / Stream buffer", mSaved: "Signature cache (LRU)", mErrors: "Timeouts / Limits / Skips",
+          diagTitle: "Live diagnostic events", diagSub: "Records event names and 12-char request digests only. No prompts, keys, or signatures.",
+          clearCache: "Clear cache", resetDiag: "Clear diagnostics",
+          catAll: "All events", catReplay: "Hits & restores", catCapture: "Capture & cache", catIssue: "Timeouts & limits", catSkip: "Skips & misses",
+          filterReqPh: "Filter by request digest...", autoOff: "Auto refresh: Off", auto3s: "Refresh every 3s", auto10s: "Refresh every 10s",
+          colTime: "Time", colReq: "Digest", colEvent: "Event", colExplain: "Description",
+          rulesTitle: "Credential & model rules", rulesSub: "Rules are OR-combined; within a rule both exact auth-index and upstream model pattern (* wildcard) must match. Preserves enabled and priority.",
+          addRule: "Add rule", simTitle: "Rule match simulator", simSub: "Tests draft rules locally using the exact plugin matcher without sending upstream requests.",
+          simAuth: "Credential auth-index", simAuthPh: "Pick or type auth-index", simModel: "Upstream model name", simModelPh: "e.g. claude-sonnet-4-5",
+          simRun: "Test match",
+          limitsTitle: "Capture & cache limits", limitsSub: "Tune deadlines and size limits for long thinking turns. Stream buffers and signature cache each have a 32 MiB cap with LRU eviction.",
+          presetDefault: "Default (15m / 2048 KiB / 30m)", presetLong: "Long Agent (30m / 4096 KiB / 1h)", presetCompact: "Compact (5m / 512 KiB / 15m)",
+          lblTimeout: "Capture timeout (capture-timeout)", hintTimeout: "1s to 1h (e.g. 15m, 30m). Measured from rule match.",
+          lblKiB: "Max response size (max-response-kib)", hintKiB: "Integer 1 to 4096 KiB (default 2048 = 2 MiB).",
+          lblTTL: "Replay window (cache-ttl)", hintTTL: "1s to 24h (e.g. 30m, 1h). Measured from capture completion.",
+          lblDiag: "Emit sanitized diagnostics to CPA stderr (diagnostics)",
+          needKey: "No Management Center session found. Enter the CLIProxyAPI management key to connect.",
+          authFailed: "Authentication failed (HTTP {status}). Verify your management key.",
+          reqFailed: "Request failed (HTTP {status}): {msg}",
+          loadedOk: "Connected and synced runtime state.",
+          savedOk: "Configuration saved and hot reload verified.",
+          savePending: "Configuration written to CPA; awaiting hot reload confirmation. Click Refresh to verify.",
+          saveConflict: "Configuration changed externally since this form was loaded. Save aborted to prevent overwrite; click Discard to load the latest config, then reapply.",
+          clearedCache: "Cleared {n} cached signature entries.",
+          resetDiagOk: "Cleared diagnostic counters and event log.",
+          noEvents: "No matching diagnostic events.",
+          noRules: "No rules configured yet. Click 'Add rule' to enable signature replay.",
+          ruleLabel: "Rule #{n}", delRule: "Remove",
+          pickCreds: "Select Claude credentials (API Key & OAuth)",
+          addManualIdx: "Manual auth-index", addBtn: "Add",
+          modelPatterns: "Upstream model patterns (* wildcard)",
+          addModelPh: "Type model name or glob, e.g. claude-* or *",
+          discoveredModels: "Models discovered on selected credentials (click to add):",
+          noCreds: "No Claude credentials detected from CPA; enter auth-index manually below.",
+          orphanTag: "Not found in CPA", nonClaudeTag: "Non-Claude provider",
+          simHit: "Matched: Rule #{n} (pattern {pat})", simMiss: "No draft rule matched (will log rule_miss).",
+          simNeedInput: "Enter both auth-index and upstream model name.",
+          errRuleEmpty: "Rule #{n} requires at least 1 auth-index and 1 model pattern.",
+          errIdxStar: "Rule #{n} auth-index cannot contain * or whitespace.",
+          errTimeout: "Must be a valid Go duration between 1s and 1h.",
+          errTTL: "Must be a valid Go duration between 1s and 24h.",
+          errKiB: "Must be an integer between 1 and 4096.",
+          warn_empty_rules: "No rules configured; plugin will not capture or restore signatures.",
+          warn_legacy_config: "Using legacy v0.1.0 auth-index/model fields; saving will migrate cleanly to rules.",
+          warn_orphaned_auth_index: "Orphaned auth-index not found in current CPA credentials (will cause rule_miss): {detail}",
+          warn_non_claude_auth_index: "Configured auth-index belongs to non-Claude provider and will be skipped: {detail}",
+          ev: {
+            rule_hit: "Matched rule; entered replay pipeline",
+            rule_miss: "Credential or model did not match any rule",
+            translation_pending: "Non-Claude request tagged for translation correlation",
+            translated: "Translated to Claude and internal ticket stripped",
+            captured: "Captured and cached signed thinking blocks",
+            cache_hit: "Matched cached signed blocks for history turn",
+            restored: "Restored original signed blocks into upstream request",
+            cache_miss: "No cached signature for assistant turn",
+            result_mismatch: "Cache hit but tool_result IDs/count incomplete",
+            no_signed_tool: "Response had no signed tool turn (plain text bails on first block)",
+            no_function_tool: "Non-Claude request had no eligible non-deferred function tool",
+            capture_timeout: "Response exceeded capture-timeout deadline",
+            capture_oversize: "Response exceeded max-response-kib limit",
+            capture_expired: "Swept expired in-flight capture attempt",
+            capture_budget: "Shared 32 MiB stream buffer budget exhausted",
+            cache_expired: "Swept cached entry past cache-ttl",
+            cache_evicted: "Evicted least-recently-used cached entry to stay within cap",
+            cache_full: "Entry exceeded cache budget",
+            inflight_limit: "Reached max concurrent in-flight limit (64)",
+            ambiguous: "Conflicting signatures for same prefix; evicted safely",
+            ineligible_target_format: "Upstream target format is not claude",
+            ineligible_count_tokens: "Skipped count_tokens request",
+            ineligible_request_id: "Missing RequestID",
+            ineligible_caller_scope: "Missing CallerScope",
+            ineligible_body_size: "Request body exceeded 4 MiB limit"
+          }
+        }
+      };
+
+      const state = {
+        lang: detectLang(),
+        key: "",
+        status: null,
+        baseConfigSig: "",
+        draft: null,
+        draftRev: 0,
+        loadSeq: 0,
+        saving: false,
+        dirty: false,
+        timer: null,
+        activeTab: "overview"
+      };
+
+      function detectLang() {
+        try {
+          const saved = localStorage.getItem(LANG_KEY);
+          if (saved === "zh-CN" || saved === "en") return saved;
+        } catch (_) {}
+        return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+      }
+
+      function t(key, vars = {}) {
+        let s = (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
+        for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+        return s;
+      }
+
+      function isObfuscated(val) {
+        return typeof val === "string" && (val.startsWith(ENC_PREFIX) || val.startsWith(LEGACY_ENC_PREFIX));
+      }
+
+      function deobfuscate(payload) {
+        if (!isObfuscated(payload)) return payload;
+        try {
+          const legacy = payload.startsWith(LEGACY_ENC_PREFIX);
+          const body = payload.slice(legacy ? LEGACY_ENC_PREFIX.length : ENC_PREFIX.length);
+          const bin = atob(body);
+          const enc = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) enc[i] = bin.charCodeAt(i);
+          const host = window.location.host;
+          const salt = legacy ? `${SECRET_SALT}|${host}|${navigator.userAgent}` : `${SECRET_SALT}|${host}`;
+          const kb = new TextEncoder().encode(salt);
+          const out = new Uint8Array(enc.length);
+          for (let i = 0; i < enc.length; i++) out[i] = enc[i] ^ kb[i % kb.length];
+          return new TextDecoder().decode(out);
+        } catch (_) {
+          return payload;
+        }
+      }
+
+      function extractKeyFromStorage(store) {
+        try {
+          const raw = store.getItem(MC_STORAGE_KEY_AUTH);
+          if (!raw) return "";
+          const dec = deobfuscate(raw);
+          const parsed = JSON.parse(dec);
+          const root = parsed && typeof parsed === "object" ? parsed : {};
+          const inner = root.state && typeof root.state === "object" ? root.state : root;
+          for (const cand of [inner.managementKey, root.managementKey, inner.management_key, root.management_key]) {
+            if (typeof cand !== "string") continue;
+            const resolved = isObfuscated(cand.trim()) ? deobfuscate(cand.trim()).trim() : cand.trim();
+            if (resolved && !isObfuscated(resolved)) return resolved;
+          }
+        } catch (_) {}
+        return "";
+      }
+
+      function autoDetectKey() {
+        try {
+          const k1 = extractKeyFromStorage(window.localStorage);
+          if (k1) return k1;
+        } catch (_) {}
+        try {
+          if (window.parent && window.parent !== window) {
+            const k2 = extractKeyFromStorage(window.parent.localStorage);
+            if (k2) return k2;
+            const ps = window.parent.__CPA_AUTH_STORE__ || window.parent.cpaAuthStore;
+            if (ps && typeof ps === "object") {
+              const st = typeof ps.getState === "function" ? ps.getState() : ps;
+              if (typeof st?.managementKey === "string" && st.managementKey.trim() && !isObfuscated(st.managementKey.trim())) {
+                return st.managementKey.trim();
+              }
+            }
+          }
+        } catch (_) {}
+        return "";
+      }
+
+      function setNotice(text, kind = "") {
+        const el = document.getElementById("global-notice");
+        if (!text) { el.hidden = true; return; }
+        el.hidden = false;
+        el.className = `notice-bar ${kind}`.trim();
+        el.textContent = text;
+      }
+
+      async function apiFetch(url, opts = {}) {
+        const headers = new Headers(opts.headers || {});
+        if (state.key) {
+          if (/[\r\n\x00-\x1f\x7f]/.test(state.key)) {
+            document.getElementById("auth-bar").hidden = false;
+            throw new Error(t("authFailed", { status: 400 }));
+          }
+          headers.set("Authorization", `Bearer ${state.key}`);
+          headers.set("X-Management-Key", state.key);
+        }
+        let res;
+        try {
+          res = await fetch(url, { ...opts, headers, cache: "no-store" });
+        } catch (_) {
+          throw new Error(t("reqFailed", { status: 0, msg: "network_error" }));
+        }
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) {}
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            document.getElementById("auth-bar").hidden = false;
+            throw new Error(t("authFailed", { status: res.status }));
+          }
+          const knownCodes = new Set(["invalid_body", "invalid_config", "invalid_plugin_id", "plugin_not_found", "route_not_found"]);
+          const code = typeof data?.error === "string" && knownCodes.has(data.error) ? data.error : `HTTP ${res.status}`;
+          throw new Error(t("reqFailed", { status: res.status, msg: code }));
+        }
+        return data;
+      }
+
+      function fmtBytes(n) {
+        if (!n) return "0 B";
+        if (n < 1024) return `${n} B`;
+        if (n < 1048576) return `${(n / 1024).toFixed(1)} KiB`;
+        return `${(n / 1048576).toFixed(2)} MiB`;
+      }
+
+      function fmtTime(ms) {
+        const d = new Date(ms);
+        return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      }
+
+      function parseGoDurationMs(s) {
+        const trimmed = String(s || "").trim();
+        if (!trimmed) return null;
+        const re = /(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g;
+        let consumed = 0, total = 0, m;
+        while ((m = re.exec(trimmed)) !== null) {
+          if (m.index !== consumed) return null;
+          consumed = re.lastIndex;
+          const v = Number(m[1]);
+          const mult = { ns: 1e-6, us: 1e-3, "µs": 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2]];
+          total += v * mult;
+        }
+        return consumed === trimmed.length && consumed > 0 ? total : null;
+      }
+
+      function globToRegex(pat) {
+        const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+        return new RegExp(`^${escaped}$`);
+      }
+
+      function cloneDraftFromConfig(cfg) {
+        return {
+          diagnostics: Boolean(cfg.diagnostics),
+          capture_timeout: cfg.capture_timeout || "15m",
+          cache_ttl: cfg.cache_ttl || "30m",
+          max_response_kib: Number(cfg.max_response_kib || 2048),
+          rules: (cfg.rules || []).map((r) => ({
+            "auth-indexes": [...(r["auth-indexes"] || [])],
+            models: [...(r.models || [])]
+          }))
+        };
+      }
+
+      function setDirty(v) {
+        if (v) state.draftRev++;
+        state.dirty = v;
+        document.getElementById("dirty-bar").hidden = !v;
+      }
+
+      function configSignature(cfg) {
+        if (!cfg) return "";
+        return JSON.stringify({
+          diagnostics: Boolean(cfg.diagnostics),
+          capture_timeout: parseGoDurationMs(cfg.capture_timeout),
+          cache_ttl: parseGoDurationMs(cfg.cache_ttl),
+          max_response_kib: Number(cfg.max_response_kib || 0),
+          legacy_mode: Boolean(cfg.legacy_mode),
+          rules: cfg.rules || []
+        });
+      }
+
+      async function loadAll(silent = false, throwOnError = false) {
+        if (state.saving) return false;
+        if (!state.key) {
+          document.getElementById("auth-bar").hidden = false;
+          setNotice(t("needKey"), "warn");
+          return false;
+        }
+        const seq = ++state.loadSeq;
+        try {
+          const status = await apiFetch(STATUS_URL);
+          if (seq !== state.loadSeq || state.saving) return false;
+          state.status = status;
+          if (!state.dirty || !state.draft) {
+            state.draft = cloneDraftFromConfig(status.config);
+            state.baseConfigSig = configSignature(status.config);
+            setDirty(false);
+          }
+          document.getElementById("auth-bar").hidden = true;
+          renderAll();
+          if (!silent) setNotice(t("loadedOk"), "ok");
+          return true;
+        } catch (err) {
+          if (seq !== state.loadSeq || state.saving) return false;
+          setNotice(err instanceof Error ? err.message : String(err), "danger");
+          if (throwOnError) throw err;
+          return false;
+        }
+      }
+
+      function mergedCredentials() {
+        return (state.status?.credentials || []).map((c) => ({
+          ...c,
+          models: [...(c.models || [])].sort()
+        }));
+      }
+
+      function renderAll() {
+        const st = state.status;
+        if (!st) return;
+        document.getElementById("version-meta").textContent =
+          `v${st.version} · ${st.config.rules.length} rules · ${st.config.capture_timeout} / ${st.config.max_response_kib} KiB / ${st.config.cache_ttl}`;
+
+        renderOverview(st);
+        renderEvents(st);
+        renderRules();
+        renderLimits();
+        renderDatalists();
+      }
+
+      function renderOverview(st) {
+        const c = st.counters || {};
+        const rt = st.runtime;
+        const restored = c.restored || 0;
+        const hits = c.cache_hit || 0;
+        const misses = c.cache_miss || 0;
+        const rate = hits + misses > 0 ? `${Math.round(rt.hit_rate * 100)}%` : "-";
+        document.getElementById("val-restored").textContent = `${restored} (${rate})`;
+        document.getElementById("sub-restored").textContent = `captured ${c.captured || 0} · hit ${hits} · miss ${misses}`;
+
+        document.getElementById("val-active").textContent = `${rt.active_count} / ${rt.active_cap}`;
+        document.getElementById("sub-active").textContent =
+          `${fmtBytes(rt.active_bytes)} / ${fmtBytes(rt.active_budget_bytes)} (direct ${rt.active_direct}, translated ${rt.active_translated})`;
+        const aPct = Math.min(100, (rt.active_bytes / Math.max(1, rt.active_budget_bytes)) * 100);
+        const barA = document.getElementById("bar-active");
+        barA.style.width = `${aPct.toFixed(1)}%`;
+        barA.className = `meter-fill ${aPct > 80 ? "danger" : aPct > 55 ? "warn" : ""}`.trim();
+
+        document.getElementById("val-saved").textContent = `${rt.saved_count} / ${rt.saved_cap}`;
+        document.getElementById("sub-saved").textContent =
+          `${fmtBytes(rt.saved_bytes)} / ${fmtBytes(rt.saved_budget_bytes)} · evicted ${c.cache_evicted || 0}`;
+        const sPct = Math.min(100, (rt.saved_bytes / Math.max(1, rt.saved_budget_bytes)) * 100);
+        const barS = document.getElementById("bar-saved");
+        barS.style.width = `${sPct.toFixed(1)}%`;
+        barS.className = `meter-fill ${sPct > 85 ? "warn" : "ok"}`;
+
+        const issueCnt = (c.capture_timeout || 0) + (c.capture_oversize || 0) + (c.capture_budget || 0) + (c.result_mismatch || 0);
+        document.getElementById("val-errors").textContent = String(issueCnt);
+        document.getElementById("sub-errors").textContent =
+          `timeout ${c.capture_timeout || 0} · oversize ${c.capture_oversize || 0} · miss-rule ${c.rule_miss || 0}`;
+
+        const wBox = document.getElementById("warnings-list");
+        wBox.replaceChildren();
+        const warns = st.warnings || [];
+        wBox.hidden = warns.length === 0;
+        for (const w of warns) {
+          const row = document.createElement("div");
+          row.className = "warning-row";
+          const key = `warn_${w.code}`;
+          row.textContent = I18N[state.lang][key] ? t(key, { detail: w.detail }) : `${w.code}: ${w.detail}`;
+          wBox.append(row);
+        }
+
+        const cLine = document.getElementById("counters-line");
+        cLine.replaceChildren();
+        for (const k of ["rule_hit", "translated", "captured", "restored", "no_signed_tool", "capture_timeout", "capture_oversize", "cache_evicted"]) {
+          if (!c[k]) continue;
+          const span = document.createElement("span");
+          span.textContent = `${k}: `;
+          const b = document.createElement("strong");
+          b.textContent = String(c[k]);
+          span.append(b);
+          cLine.append(span);
+        }
+      }
+
+      function eventCategory(ev) {
+        if (ev === "cache_hit" || ev === "restored" || ev === "cache_miss" || ev === "result_mismatch") return "replay";
+        if (ev === "captured" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired") return "capture";
+        if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
+        return "skip";
+      }
+
+      function eventTone(ev) {
+        if (ev === "restored" || ev === "captured" || ev === "cache_hit") return "ev-ok";
+        if (ev === "capture_timeout" || ev === "capture_oversize" || ev === "capture_budget" || ev === "cache_full" || ev === "inflight_limit") return "ev-danger";
+        if (ev === "result_mismatch" || ev === "no_function_tool" || ev === "ambiguous" || ev === "capture_expired") return "ev-warn";
+        return "";
+      }
+
+      function renderEvents(st) {
+        const tbody = document.getElementById("events-tbody");
+        tbody.replaceChildren();
+        const cat = document.getElementById("filter-category").value;
+        const reqQ = document.getElementById("filter-req").value.trim().toLowerCase();
+        const rows = (st.events || []).filter((e) => {
+          if (cat !== "all" && eventCategory(e.event) !== cat) return false;
+          if (reqQ && !String(e.request || "").toLowerCase().includes(reqQ) && !String(e.event || "").toLowerCase().includes(reqQ)) return false;
+          return true;
+        });
+        if (!rows.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 4;
+          td.className = "empty-state";
+          td.textContent = t("noEvents");
+          tr.append(td);
+          tbody.append(tr);
+          return;
+        }
+        const evDict = I18N[state.lang].ev || {};
+        for (const e of rows) {
+          const tr = document.createElement("tr");
+          const tdT = document.createElement("td");
+          tdT.className = "mono";
+          tdT.textContent = fmtTime(e.ts_ms);
+          const tdR = document.createElement("td");
+          tdR.className = "mono";
+          tdR.textContent = e.request;
+          const tdE = document.createElement("td");
+          const badge = document.createElement("span");
+          badge.className = `ev-cell ${eventTone(e.event)}`.trim();
+          badge.textContent = e.event;
+          tdE.append(badge);
+          const tdD = document.createElement("td");
+          tdD.textContent = evDict[e.event] || e.event;
+          tr.append(tdT, tdR, tdE, tdD);
+          tbody.append(tr);
+        }
+      }
+
+      function renderRules() {
+        const box = document.getElementById("rules-container");
+        box.replaceChildren();
+        const rules = state.draft?.rules || [];
+        const creds = mergedCredentials();
+        const credByIdx = new Map(creds.map((c) => [c.auth_index, c]));
+
+        if (!rules.length) {
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          empty.textContent = t("noRules");
+          box.append(empty);
+          return;
+        }
+
+        rules.forEach((ruleObj, rIdx) => {
+          const item = document.createElement("div");
+          item.className = "rule-item";
+
+          const head = document.createElement("div");
+          head.className = "rule-head";
+          const h3 = document.createElement("h3");
+          h3.textContent = t("ruleLabel", { n: rIdx + 1 });
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "danger small";
+          delBtn.textContent = t("delRule");
+          delBtn.addEventListener("click", () => {
+            state.draft.rules.splice(rIdx, 1);
+            setDirty(true);
+            renderRules();
+          });
+          head.append(h3, delBtn);
+
+          const grid = document.createElement("div");
+          grid.className = "rule-grid";
+
+          // Left: Credentials picker + manual index
+          const left = document.createElement("div");
+          const lLbl = document.createElement("label");
+          lLbl.className = "field-label";
+          lLbl.textContent = t("pickCreds");
+          left.append(lLbl);
+
+          const selectedSet = new Set(ruleObj["auth-indexes"]);
+          if (creds.length) {
+            const cList = document.createElement("div");
+            cList.className = "cred-list";
+            for (const c of creds) {
+              const row = document.createElement("label");
+              const isNonClaude = String(c.provider || "").toLowerCase() !== "claude";
+              row.className = `cred-row ${isNonClaude ? "warn" : ""}`.trim();
+              const cb = document.createElement("input");
+              cb.type = "checkbox";
+              cb.checked = selectedSet.has(c.auth_index);
+              cb.addEventListener("change", () => {
+                if (cb.checked) {
+                  if (!ruleObj["auth-indexes"].includes(c.auth_index)) ruleObj["auth-indexes"].push(c.auth_index);
+                } else {
+                  ruleObj["auth-indexes"] = ruleObj["auth-indexes"].filter((x) => x !== c.auth_index);
+                }
+                setDirty(true);
+                renderRules();
+              });
+              const info = document.createElement("div");
+              info.className = "cred-info";
+              const title = document.createElement("div");
+              title.className = "cred-title";
+              const kindStr = c.kind === "api_key" ? "API Key" : "OAuth";
+              const display = c.email || c.base_url || c.label || c.auth_index;
+              title.textContent = `[${kindStr}] ${display}`;
+              const meta = document.createElement("div");
+              meta.className = "cred-meta mono";
+              meta.textContent = isNonClaude
+                ? `${c.auth_index} (${t("nonClaudeTag")}: ${c.provider})`
+                : `${c.auth_index}${c.models.length ? ` · ${c.models.length} models` : ""}`;
+              info.append(title, meta);
+              row.append(cb, info);
+              cList.append(row);
+            }
+            left.append(cList);
+          } else {
+            const emptyCred = document.createElement("div");
+            emptyCred.className = "field-hint";
+            emptyCred.textContent = t("noCreds");
+            left.append(emptyCred);
+          }
+
+          // Render any manual/orphaned auth-indexes not in discovered credentials.
+          const orphanIndexes = ruleObj["auth-indexes"].filter((id) => !credByIdx.has(id));
+          if (orphanIndexes.length) {
+            const tokWrap = document.createElement("div");
+            tokWrap.className = "token-list";
+            for (const oid of orphanIndexes) {
+              const chip = document.createElement("span");
+              chip.className = "token-item orphan";
+              chip.textContent = `${oid} (${t("orphanTag")})`;
+              const x = document.createElement("button");
+              x.type = "button";
+              x.className = "token-x";
+              x.textContent = "×";
+              x.addEventListener("click", () => {
+                ruleObj["auth-indexes"] = ruleObj["auth-indexes"].filter((v) => v !== oid);
+                setDirty(true);
+                renderRules();
+              });
+              chip.append(x);
+              tokWrap.append(chip);
+            }
+            left.append(tokWrap);
+          }
+
+          const addIdxRow = document.createElement("div");
+          addIdxRow.className = "inline-add";
+          const idxInput = document.createElement("input");
+          idxInput.type = "text";
+          idxInput.className = "full mono";
+          idxInput.placeholder = t("addManualIdx");
+          const idxAddBtn = document.createElement("button");
+          idxAddBtn.type = "button";
+          idxAddBtn.className = "small";
+          idxAddBtn.textContent = t("addBtn");
+          const pushIndex = () => {
+            const v = idxInput.value.trim();
+            if (!v || v.includes("*")) return;
+            if (!ruleObj["auth-indexes"].includes(v)) {
+              ruleObj["auth-indexes"].push(v);
+              setDirty(true);
+              renderRules();
+            }
+            idxInput.value = "";
+          };
+          idxAddBtn.addEventListener("click", pushIndex);
+          idxInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pushIndex(); } });
+          addIdxRow.append(idxInput, idxAddBtn);
+          left.append(addIdxRow);
+
+          // Right: Model patterns
+          const right = document.createElement("div");
+          const rLbl = document.createElement("label");
+          rLbl.className = "field-label";
+          rLbl.textContent = t("modelPatterns");
+          right.append(rLbl);
+
+          const mToks = document.createElement("div");
+          mToks.className = "token-list";
+          for (const pat of ruleObj.models) {
+            const chip = document.createElement("span");
+            chip.className = "token-item";
+            chip.textContent = pat;
+            const x = document.createElement("button");
+            x.type = "button";
+            x.className = "token-x";
+            x.textContent = "×";
+            x.addEventListener("click", () => {
+              ruleObj.models = ruleObj.models.filter((v) => v !== pat);
+              setDirty(true);
+              renderRules();
+            });
+            chip.append(x);
+            mToks.append(chip);
+          }
+          right.append(mToks);
+
+          const addModRow = document.createElement("div");
+          addModRow.className = "inline-add";
+          const modInput = document.createElement("input");
+          modInput.type = "text";
+          modInput.className = "full mono";
+          modInput.placeholder = t("addModelPh");
+          const modAddBtn = document.createElement("button");
+          modAddBtn.type = "button";
+          modAddBtn.className = "small";
+          modAddBtn.textContent = t("addBtn");
+          const pushModel = (val) => {
+            const v = String(val ?? modInput.value).trim();
+            if (!v) return;
+            if (!ruleObj.models.includes(v)) {
+              ruleObj.models.push(v);
+              setDirty(true);
+              renderRules();
+            }
+            modInput.value = "";
+          };
+          modAddBtn.addEventListener("click", () => pushModel());
+          modInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pushModel(); } });
+          addModRow.append(modInput, modAddBtn);
+          right.append(addModRow);
+
+          // Discovered models on selected credentials + quick wildcards
+          const suggModels = new Set(["*", "claude-*"]);
+          for (const idx of ruleObj["auth-indexes"]) {
+            const c = credByIdx.get(idx);
+            if (c) c.models.forEach((m) => suggModels.add(m));
+          }
+          const available = [...suggModels].filter((m) => !ruleObj.models.includes(m)).slice(0, 18);
+          if (available.length) {
+            const sWrap = document.createElement("div");
+            sWrap.className = "model-suggestions";
+            sWrap.textContent = t("discoveredModels");
+            const pRow = document.createElement("div");
+            pRow.className = "model-pick-row";
+            for (const m of available) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "pick-opt";
+              btn.textContent = `+ ${m}`;
+              btn.addEventListener("click", () => pushModel(m));
+              pRow.append(btn);
+            }
+            sWrap.append(pRow);
+            right.append(sWrap);
+          }
+
+          grid.append(left, right);
+          item.append(head, grid);
+          box.append(item);
+        });
+      }
+
+      function renderDatalists() {
+        const cList = document.getElementById("cred-datalist");
+        const mList = document.getElementById("model-datalist");
+        cList.replaceChildren();
+        mList.replaceChildren();
+        const models = new Set();
+        for (const c of mergedCredentials()) {
+          const opt = document.createElement("option");
+          opt.value = c.auth_index;
+          opt.label = `${c.kind === "api_key" ? "API Key" : "OAuth"} ${c.email || c.base_url || c.label}`;
+          cList.append(opt);
+          c.models.forEach((m) => models.add(m));
+        }
+        for (const m of [...models].sort()) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          mList.append(opt);
+        }
+      }
+
+      function renderLimits() {
+        if (!state.draft) return;
+        document.getElementById("inp-timeout").value = state.draft.capture_timeout;
+        document.getElementById("inp-kib").value = String(state.draft.max_response_kib);
+        document.getElementById("inp-ttl").value = state.draft.cache_ttl;
+        document.getElementById("inp-diag").checked = Boolean(state.draft.diagnostics);
+        updatePresetHighlight();
+        validateLimitsInline();
+      }
+
+      function updatePresetHighlight() {
+        const d = state.draft;
+        const tMs = parseGoDurationMs(d.capture_timeout);
+        const ttlMs = parseGoDurationMs(d.cache_ttl);
+        const kib = Number(d.max_response_kib);
+        const map = {
+          default: tMs === 900000 && kib === 2048 && ttlMs === 1800000,
+          long: tMs === 1800000 && kib === 4096 && ttlMs === 3600000,
+          compact: tMs === 300000 && kib === 512 && ttlMs === 900000
+        };
+        for (const btn of document.querySelectorAll(".preset-btn")) {
+          btn.setAttribute("aria-pressed", map[btn.dataset.preset] ? "true" : "false");
+        }
+      }
+
+      function validateLimitsInline() {
+        const d = state.draft;
+        const tMs = parseGoDurationMs(d.capture_timeout);
+        const ttlMs = parseGoDurationMs(d.cache_ttl);
+        const kibVal = Number(d.max_response_kib);
+        const okT = tMs !== null && tMs >= 1000 && tMs <= 3600000;
+        const okTTL = ttlMs !== null && ttlMs >= 1000 && ttlMs <= 86400000;
+        const okKiB = Number.isInteger(kibVal) && kibVal >= 1 && kibVal <= 4096;
+
+        const setErr = (id, bad, key) => {
+          const el = document.getElementById(id);
+          el.hidden = !bad;
+          el.textContent = bad ? t(key) : "";
+        };
+        setErr("err-timeout", !okT, "errTimeout");
+        setErr("err-ttl", !okTTL, "errTTL");
+        setErr("err-kib", !okKiB, "errKiB");
+        return okT && okTTL && okKiB;
+      }
+
+      function validateDraft() {
+        if (!validateLimitsInline()) return false;
+        for (let i = 0; i < state.draft.rules.length; i++) {
+          const r = state.draft.rules[i];
+          if (!r["auth-indexes"].length || !r.models.length) {
+            setNotice(t("errRuleEmpty", { n: i + 1 }), "danger");
+            return false;
+          }
+          for (const idx of r["auth-indexes"]) {
+            if (!idx || /\s/.test(idx) || idx.includes("*")) {
+              setNotice(t("errIdxStar", { n: i + 1 }), "danger");
+              return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      async function saveConfig() {
+        if (!state.draft || state.saving || !validateDraft()) return;
+        const submittedRev = state.draftRev;
+        // Snapshot the validated draft before any await so concurrent edits never leak into PATCH.
+        const patch = {
+          diagnostics: Boolean(state.draft.diagnostics),
+          "capture-timeout": state.draft.capture_timeout.trim(),
+          "cache-ttl": state.draft.cache_ttl.trim(),
+          "max-response-kib": Number(state.draft.max_response_kib),
+          rules: state.draft.rules.map((r) => ({
+            "auth-indexes": [...r["auth-indexes"]],
+            models: [...r.models]
+          })),
+          // Clear v0.1.0 legacy fields if present so rules and legacy never collide.
+          "auth-index": null,
+          model: null
+        };
+        state.saving = true;
+        // Invalidate any in-flight refresh so pre-save responses are discarded.
+        state.loadSeq++;
+        const buttons = [document.getElementById("btn-save-top"), document.getElementById("btn-save-main")];
+        buttons.forEach((b) => { b.disabled = true; });
+        try {
+          // Optimistic concurrency check: abort instead of clobbering out-of-band edits.
+          if (state.baseConfigSig) {
+            const latest = await apiFetch(STATUS_URL);
+            if (configSignature(latest?.config) !== state.baseConfigSig) {
+              state.status = latest;
+              renderAll();
+              setNotice(t("saveConflict"), "warn");
+              return;
+            }
+          }
+          await apiFetch(CONFIG_URL, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch)
+          });
+          // Keep draft protected while polling so an intermediate pre-reload response never overwrites edits.
+          let matched = false;
+          for (let attempt = 0; attempt < 5; attempt++) {
+            await new Promise((r) => setTimeout(r, 250));
+            const status = await apiFetch(STATUS_URL);
+            state.status = status;
+            const applied = status?.config;
+            if (
+              applied &&
+              !applied.legacy_mode &&
+              Boolean(applied.diagnostics) === patch.diagnostics &&
+              Number(applied.max_response_kib) === patch["max-response-kib"] &&
+              parseGoDurationMs(applied.capture_timeout) === parseGoDurationMs(patch["capture-timeout"]) &&
+              parseGoDurationMs(applied.cache_ttl) === parseGoDurationMs(patch["cache-ttl"]) &&
+              JSON.stringify(applied.rules || []) === JSON.stringify(patch.rules)
+            ) {
+              matched = true;
+              break;
+            }
+          }
+          if (matched) {
+            state.baseConfigSig = configSignature(state.status.config);
+            if (state.draftRev === submittedRev) {
+              state.draft = cloneDraftFromConfig(state.status.config);
+              setDirty(false);
+            }
+            renderAll();
+            setNotice(t("savedOk"), "ok");
+          } else {
+            renderAll();
+            setNotice(t("savePending"), "warn");
+          }
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : String(err), "danger");
+        } finally {
+          state.saving = false;
+          buttons.forEach((b) => { b.disabled = false; });
+        }
+      }
+
+      function runSimulation() {
+        const idx = document.getElementById("sim-auth").value.trim();
+        const model = document.getElementById("sim-model").value.trim();
+        const out = document.getElementById("sim-out");
+        out.hidden = false;
+        if (!idx || !model) {
+          out.className = "sim-out warn";
+          out.textContent = t("simNeedInput");
+          return;
+        }
+        const rules = state.draft?.rules || [];
+        for (let i = 0; i < rules.length; i++) {
+          if (!rules[i]["auth-indexes"].includes(idx)) continue;
+          for (const pat of rules[i].models) {
+            if (globToRegex(pat).test(model)) {
+              out.className = "sim-out ok";
+              out.textContent = t("simHit", { n: i + 1, pat });
+              return;
+            }
+          }
+        }
+        out.className = "sim-out warn";
+        out.textContent = t("simMiss");
+      }
+
+      function applyI18n() {
+        document.documentElement.lang = state.lang;
+        document.getElementById("lang-select").value = state.lang;
+        for (const el of document.querySelectorAll("[data-i18n]")) {
+          el.textContent = t(el.dataset.i18n);
+        }
+        for (const el of document.querySelectorAll("[data-i18n-placeholder]")) {
+          el.placeholder = t(el.dataset.i18nPlaceholder);
+        }
+        if (state.status) renderAll();
+      }
+
+      // Wire events
+      for (const tab of document.querySelectorAll(".tab-btn")) {
+        tab.addEventListener("click", () => {
+          state.activeTab = tab.dataset.tab;
+          for (const b of document.querySelectorAll(".tab-btn")) {
+            b.setAttribute("aria-selected", b === tab ? "true" : "false");
+          }
+          for (const id of ["overview", "rules", "limits"]) {
+            document.getElementById(`view-${id}`).hidden = id !== state.activeTab;
+          }
+        });
+      }
+
+      document.getElementById("lang-select").addEventListener("change", (e) => {
+        state.lang = e.target.value;
+        try { localStorage.setItem(LANG_KEY, state.lang); } catch (_) {}
+        applyI18n();
+      });
+      document.getElementById("btn-auth-toggle").addEventListener("click", () => {
+        const bar = document.getElementById("auth-bar");
+        bar.hidden = !bar.hidden;
+        if (!bar.hidden) document.getElementById("mgmt-key-input").focus();
+      });
+      document.getElementById("btn-unlock").addEventListener("click", () => {
+        state.key = document.getElementById("mgmt-key-input").value.trim();
+        loadAll();
+      });
+      document.getElementById("mgmt-key-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          state.key = e.target.value.trim();
+          loadAll();
+        }
+      });
+      document.getElementById("btn-refresh").addEventListener("click", () => loadAll());
+      document.getElementById("btn-clear-cache").addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(CLEAR_CACHE_URL, { method: "POST" });
+          await loadAll(true);
+          setNotice(t("clearedCache", { n: res?.cleared ?? 0 }), "ok");
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : String(err), "danger");
+        }
+      });
+      document.getElementById("btn-reset-diag").addEventListener("click", async () => {
+        try {
+          await apiFetch(RESET_DIAG_URL, { method: "POST" });
+          await loadAll(true);
+          setNotice(t("resetDiagOk"), "ok");
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : String(err), "danger");
+        }
+      });
+      document.getElementById("filter-category").addEventListener("change", () => state.status && renderEvents(state.status));
+      document.getElementById("filter-req").addEventListener("input", () => state.status && renderEvents(state.status));
+      document.getElementById("auto-refresh").addEventListener("change", (e) => {
+        if (state.timer) { clearInterval(state.timer); state.timer = null; }
+        const ms = Number(e.target.value);
+        if (ms > 0) state.timer = setInterval(() => loadAll(true), ms);
+      });
+
+      document.getElementById("btn-add-rule").addEventListener("click", () => {
+        if (!state.draft) return;
+        state.draft.rules.push({ "auth-indexes": [], models: ["*"] });
+        setDirty(true);
+        renderRules();
+      });
+      document.getElementById("btn-sim").addEventListener("click", runSimulation);
+      document.getElementById("btn-save-top").addEventListener("click", saveConfig);
+      document.getElementById("btn-save-main").addEventListener("click", saveConfig);
+      document.getElementById("btn-discard").addEventListener("click", () => {
+        if (!state.status) return;
+        state.draft = cloneDraftFromConfig(state.status.config);
+        state.baseConfigSig = configSignature(state.status.config);
+        setDirty(false);
+        renderRules();
+        renderLimits();
+      });
+
+      for (const btn of document.querySelectorAll(".preset-btn")) {
+        btn.addEventListener("click", () => {
+          if (!state.draft) return;
+          const presets = {
+            default: { capture_timeout: "15m", max_response_kib: 2048, cache_ttl: "30m" },
+            long: { capture_timeout: "30m", max_response_kib: 4096, cache_ttl: "1h" },
+            compact: { capture_timeout: "5m", max_response_kib: 512, cache_ttl: "15m" }
+          };
+          Object.assign(state.draft, presets[btn.dataset.preset]);
+          setDirty(true);
+          renderLimits();
+        });
+      }
+      document.getElementById("inp-timeout").addEventListener("input", (e) => {
+        if (!state.draft) return;
+        state.draft.capture_timeout = e.target.value;
+        setDirty(true);
+        updatePresetHighlight();
+        validateLimitsInline();
+      });
+      document.getElementById("inp-kib").addEventListener("input", (e) => {
+        if (!state.draft) return;
+        state.draft.max_response_kib = Number(e.target.value);
+        setDirty(true);
+        updatePresetHighlight();
+        validateLimitsInline();
+      });
+      document.getElementById("inp-ttl").addEventListener("input", (e) => {
+        if (!state.draft) return;
+        state.draft.cache_ttl = e.target.value;
+        setDirty(true);
+        updatePresetHighlight();
+        validateLimitsInline();
+      });
+      document.getElementById("inp-diag").addEventListener("change", (e) => {
+        if (!state.draft) return;
+        state.draft.diagnostics = e.target.checked;
+        setDirty(true);
+      });
+
+      applyI18n();
+      state.key = autoDetectKey();
+      if (state.key) {
+        loadAll(true);
+      } else {
+        document.getElementById("auth-bar").hidden = false;
+        setNotice(t("needKey"), "warn");
+      }
+    })();
+  </script>
+</body>
+</html>

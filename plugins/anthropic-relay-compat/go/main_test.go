@@ -232,8 +232,8 @@ func TestRetainedBudgets(t *testing.T) {
 		after(r)
 		capture(r.RequestID, msg, false)
 	}
-	if len(saved) != 15 || !bytes.Contains(out.Bytes(), []byte("event=cache_full")) {
-		t.Error("missing 32 MiB cache bound")
+	if len(saved) != 15 || !bytes.Contains(out.Bytes(), []byte("event=cache_evicted")) {
+		t.Error("missing 32 MiB cache LRU bound")
 	}
 	r.Stream = true
 	for i := range 9 {
