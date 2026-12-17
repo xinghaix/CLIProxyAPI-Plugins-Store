@@ -29,20 +29,26 @@ static void free_host_buffer(void* ptr, size_t len) {
 import "C"
 
 import (
+	"bytes"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"unsafe"
 
-	"cpa-credential-splitter/internal/credentials"
+	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-credential-splitter/go/internal/credentials"
 )
 
 const (
-	pluginName   = "cpa-credential-splitter"
+	pluginID     = "cpa-credential-splitter"
+	pluginName   = "CPA Credential Importer"
+	maxBodyBytes = 4 << 20
+	pagePath     = "/v0/resource/plugins/" + pluginID + resourcePath
+	postPath     = "/v0/management" + actionPath
 	resourcePath = "/split"
 	actionPath   = "/cpa-credential-splitter/split"
 	abiVersion   = 1
@@ -88,29 +94,27 @@ type managementResource struct {
 	Description string `json:"Description"`
 }
 type managementRequest struct {
-	Method  string      `json:"Method"`
-	Path    string      `json:"Path"`
-	Headers http.Header `json:"Headers"`
-
-	Body []byte `json:"Body"`
+	Method string
+	Path   string
+	Body   []byte
 }
+
 type managementResponse struct {
 	StatusCode int         `json:"StatusCode"`
 	Headers    http.Header `json:"Headers"`
 	Body       []byte      `json:"Body"`
 }
 type splitRequest struct {
-	Text       string `json:"text"`
-	OutputDir  string `json:"output_dir,omitempty"`
-	WriteFiles bool   `json:"write_files,omitempty"`
-	Import     bool   `json:"import,omitempty"`
+	Text   string `json:"text"`
+	Import bool   `json:"import"`
 }
 type splitResult struct {
-	Count    int              `json:"count"`
-	Records  []map[string]any `json:"records"`
-	Files    []string         `json:"files,omitempty"`
-	Imported []string         `json:"imported,omitempty"`
-	Notice   string           `json:"notice"`
+	Count       int                   `json:"count"`
+	Records     []credentials.Summary `json:"records"`
+	Skipped     []int                 `json:"skipped,omitempty"`
+	Imported    []string              `json:"imported"`
+	FailedIndex int                   `json:"failed_index,omitempty"`
+	Error       string                `json:"error,omitempty"`
 }
 
 func main() {}
@@ -138,6 +142,12 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		writeResponse(response, errorEnvelope("invalid_method", "method is required"))
 		return 1
 	}
+	// The host wraps the body in a base64-encoded RPC request.
+	if requestLen > 8<<20 {
+		raw, _ := okEnvelope(jsonResponse(http.StatusRequestEntityTooLarge, map[string]string{"error": "RPC request too large"}))
+		writeResponse(response, raw)
+		return 0
+	}
 	var raw []byte
 	if request != nil && requestLen > 0 {
 		raw = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
@@ -164,7 +174,17 @@ func cliproxyPluginShutdown() {}
 func handleMethod(method string, request []byte) ([]byte, error) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
-		return okEnvelope(registration{SchemaVersion: 1, Metadata: metadata{Name: pluginName, Version: pluginVersion, Author: "JemmyIndex", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store", ConfigFields: []any{}}, Capabilities: capabilities{ManagementAPI: true}})
+		return okEnvelope(registration{
+			SchemaVersion: 1,
+			Metadata: metadata{
+				Name: pluginName, Version: pluginVersion, Author: "JemmyIndex",
+				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+				ConfigFields:     []any{},
+			},
+			Capabilities: capabilities{ManagementAPI: true},
+		})
+	case "plugin.quiesce":
+		return okEnvelope(struct{}{})
 	case "management.register":
 		return okEnvelope(managementRegistration{
 			Routes:    []managementRoute{{Method: http.MethodPost, Path: actionPath}},
@@ -176,85 +196,115 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	}
 }
 
-func handleManagement(raw []byte) ([]byte, error) {
-	var req managementRequest
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, fmt.Errorf("decode management request: %w", err)
-		}
-	}
-	// The unsigned resource route must never process input or write files.
-	if req.Method == http.MethodGet {
-		return okEnvelope(htmlResponse(http.StatusOK, usagePage()))
-	}
-	if req.Method != http.MethodPost || req.Path != "/v0/management"+actionPath {
-		return okEnvelope(jsonResponse(http.StatusMethodNotAllowed, map[string]string{"error": "Invalid route"}))
-	}
-	var input splitRequest
-	if json.Unmarshal(req.Body, &input) != nil || strings.TrimSpace(input.Text) == "" {
-		return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]string{"error": "请粘贴内容 / Paste content first."}))
-	}
-	records, err := credentials.ParseSections(input.Text)
-	if err != nil {
-		return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}))
-	}
-	if input.Import {
-		// Repeated imports must not overwrite earlier batches.
-		batch := rand.Text()
-		for i := range records {
-			records[i].Name = batch + "-" + records[i].Name
-		}
-	}
-	result := splitResult{Count: len(records), Records: credentials.Summary(records), Notice: "Credentials are imported only when import=true. No external upload is performed."}
-	if input.WriteFiles {
-		if strings.TrimSpace(input.OutputDir) == "" {
-			return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": "output_dir is required when write_files=true"}))
-		}
-		files, err := writeRedactedFiles(input.OutputDir, records)
-		if err != nil {
-			return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}))
-		}
-		result.Files = files
-	}
-	if input.Import {
-		imported, err := importRecords(records)
-		if err != nil {
-			return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}))
-		}
-		result.Imported = imported
-	}
-	return okEnvelope(jsonResponse(http.StatusOK, result))
-}
-
 type hostAuthSaveRequest struct {
 	Name string          `json:"name"`
 	JSON json.RawMessage `json:"json"`
 }
 
-func importRecords(records []credentials.Record) ([]string, error) {
-	imported := make([]string, 0, len(records))
-	for _, record := range records {
-		raw, err := credentials.Marshal(record)
-		if err != nil {
-			return nil, fmt.Errorf("marshal section %d: %w", record.Index, err)
+type hostCall func(string, any) (json.RawMessage, error)
+
+func handleManagement(raw []byte) ([]byte, error) {
+	var req managementRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, fmt.Errorf("decode management request: %w", err)
+	}
+	return okEnvelope(serve(req, callHost))
+}
+
+func serve(req managementRequest, host hostCall) managementResponse {
+	fail := func(status int, msg string) managementResponse {
+		return jsonResponse(status, map[string]string{"error": msg})
+	}
+	path := strings.TrimRight(req.Path, "/")
+	switch path {
+	case pagePath:
+		if req.Method == http.MethodGet {
+			return htmlResponse()
 		}
-		result, err := callHost("host.auth.save", hostAuthSaveRequest{Name: record.Name, JSON: raw})
-		if err != nil {
-			return nil, fmt.Errorf("第 %d 条保存失败 / Could not save record %d", record.Index, record.Index)
+	case postPath, actionPath:
+		if req.Method == http.MethodPost {
+			return split(req.Body, host)
 		}
-		var saved struct {
-			Name string `json:"name"`
+	default:
+		return fail(http.StatusNotFound, "Route not found")
+	}
+	return fail(http.StatusMethodNotAllowed, "Method not allowed")
+}
+
+func split(body []byte, host hostCall) managementResponse {
+	if len(body) > maxBodyBytes {
+		return jsonResponse(http.StatusRequestEntityTooLarge, map[string]string{"error": "请求超过 4 MiB / Request exceeds 4 MiB"})
+	}
+	var input splitRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
+		return jsonResponse(http.StatusBadRequest, map[string]string{"error": "无效请求 / Invalid JSON request"})
+	}
+	records, err := credentials.ExtractJSON(input.Text)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, credentials.ErrTooLarge) || errors.Is(err, credentials.ErrTooMany) {
+			status = http.StatusRequestEntityTooLarge
 		}
-		if len(result) > 0 {
-			_ = json.Unmarshal(result, &saved)
+		return jsonResponse(status, map[string]string{"error": err.Error()})
+	}
+	result := splitResult{Imported: []string{}}
+	var valid []credentials.Record
+	for _, r := range records {
+		if r.Provider() == "" {
+			result.Skipped = append(result.Skipped, r.Index)
+			continue
 		}
-		if saved.Name != "" {
-			imported = append(imported, saved.Name)
-		} else {
-			imported = append(imported, record.Name)
+		valid = append(valid, r)
+		result.Records = append(result.Records, r.Summary())
+	}
+	result.Count = len(valid)
+	if result.Count == 0 {
+		result.Error = "未找到包含有效 type 的对象 / No objects with a valid type"
+		return jsonResponse(http.StatusBadRequest, result)
+	}
+	if input.Import {
+		for _, r := range valid {
+			name := r.Filename()
+			raw, err := json.Marshal(r.Data)
+			if err != nil {
+				result.Error = "无法编码记录 / Could not encode record"
+				result.FailedIndex = r.Index
+				return jsonResponse(http.StatusInternalServerError, result)
+			}
+			reply, err := host("host.auth.save", hostAuthSaveRequest{Name: name, JSON: raw})
+			if err != nil {
+				result.Error = "host.auth.save: " + saveErrorSummary(err)
+				result.FailedIndex = r.Index
+				return jsonResponse(http.StatusBadGateway, result)
+			}
+			var saved struct{ Name string }
+			if json.Unmarshal(reply, &saved) == nil && saved.Name != "" {
+				name = saved.Name
+			}
+			result.Imported = append(result.Imported, name)
 		}
 	}
-	return imported, nil
+	return jsonResponse(http.StatusOK, result)
+}
+
+// Host messages can include disk paths, credential values or request fragments.
+// Forward only known diagnostic phrases, never arbitrary host text.
+func saveErrorSummary(err error) string {
+	msg := strings.ToLower(err.Error())
+	for _, phrase := range []string{
+		"permission denied", "access is denied", "no space left on device", "not enough space", "disk full",
+		"read-only file system", "no such file or directory", "invalid auth weight", "invalid auth file name",
+		"invalid auth json", "invalid auth file", "auth directory is unavailable", "core auth manager unavailable",
+		"unsupported host callback", "unknown_method", "unknown method", "host callback returned no response",
+		"failed to write auth file", "deadline exceeded", "timeout",
+	} {
+		if strings.Contains(msg, phrase) {
+			return phrase
+		}
+	}
+	return "保存失败，请检查 CPA 日志 / Save failed, check CPA logs"
 }
 
 func callHost(method string, payload any) (json.RawMessage, error) {
@@ -301,102 +351,29 @@ func callHost(method string, payload any) (json.RawMessage, error) {
 	return env.Result, nil
 }
 
-func writeRedactedFiles(dir string, records []credentials.Record) ([]string, error) {
-	if strings.TrimSpace(dir) == "" {
-		return nil, fmt.Errorf("output directory is empty")
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("create output directory: %w", err)
-	}
-	files := make([]string, 0, len(records))
-	for _, record := range records {
-		data, err := credentials.MarshalRedacted(record)
-		if err != nil {
-			return nil, fmt.Errorf("redact section %d: %w", record.Index, err)
-		}
-		path := filepath.Join(dir, strings.TrimSuffix(record.Name, ".json")+".redacted.json")
-		if err := os.WriteFile(path, append(data, '\n'), 0600); err != nil {
-			return nil, fmt.Errorf("write section %d: %w", record.Index, err)
-		}
-		files = append(files, path)
-	}
-	return files, nil
+func responseHeaders(contentType string) http.Header {
+	h := make(http.Header)
+	h.Set("Content-Type", contentType+"; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	return h
 }
 
 func jsonResponse(status int, value any) managementResponse {
 	raw, _ := json.Marshal(value)
-	return managementResponse{StatusCode: status, Headers: http.Header{"content-type": []string{"application/json; charset=utf-8"}}, Body: raw}
+	return managementResponse{StatusCode: status, Headers: responseHeaders("application/json"), Body: raw}
 }
 
-func htmlResponse(status int, body []byte) managementResponse {
-	return managementResponse{StatusCode: status, Headers: http.Header{"content-type": []string{"text/html; charset=utf-8"}}, Body: body}
-}
+//go:embed page.html
+var page string
 
-func usagePage() []byte {
-	return []byte(`<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CPA Credential Importer</title>
-<style>
-:root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-body{margin:0;padding:28px;background:#f7f8fa;color:#1f2937}
-main{max-width:980px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;box-shadow:0 12px 36px rgba(15,23,42,.08)}
-h1{margin:0 0 8px;font-size:26px}p{color:#667085;line-height:1.6}
-input,textarea{display:block;width:100%;min-height:360px;box-sizing:border-box;resize:vertical;border:1px solid #d0d5dd;border-radius:12px;padding:14px;background:#fcfcfd;color:inherit;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
-input{min-height:0;margin:6px 0 16px;padding:10px 14px;max-width:440px}input:focus,textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
-.actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}.button{border:0;border-radius:999px;padding:10px 18px;font-weight:600;cursor:pointer}.button:disabled{opacity:.55;cursor:not-allowed}.preview{background:#eef2ff;color:#3730a3}.import{background:#2563eb;color:#fff}
-pre{margin:18px 0 0;padding:14px;border-radius:12px;background:#101828;color:#d1e9ff;white-space:pre-wrap;overflow:auto;min-height:48px}.error{color:#b42318;background:#fef3f2;padding:10px 12px;border-radius:10px;margin-top:14px}.hint{font-size:13px}
-@media (prefers-color-scheme:dark){body{background:#111827;color:#f9fafb}main{background:#1f2937;border-color:#374151}input,textarea{background:#111827;border-color:#4b5563}}
-</style>
-</head>
-<body>
-<main>
-<h1>认证文件导入 / Credential Importer</h1>
-<p>把包含认证 JSON 的文本粘贴到下面。支持日志、Markdown、代码块、连续 JSON、对象数组和“第1张”这类编号内容。</p>
-<p class="hint">预览只解析不导入。点击导入后，凭证会保存到 CPA 本地认证目录。</p>
-<label for="key">CPA 管理密钥 / Management key</label>
-<input id="key" type="password" autocomplete="off" spellcheck="false">
-<textarea aria-label="认证文本 / Credential text" autocomplete="off" id="input" spellcheck="false" placeholder="把认证内容粘贴到这里…&#10;Paste credential content here…"></textarea>
-<div class="actions">
-<button class="button preview" id="preview" type="button">预览拆分 / Preview</button>
-<button class="button import" id="import" type="button">导入 CPA / Import to CPA</button>
-</div>
-<div id="error" class="error" hidden></div>
-<pre id="result">等待输入 / Waiting for input.</pre>
-</main>
-<script>
-const input=document.getElementById('input'), preview=document.getElementById('preview'), importer=document.getElementById('import'), result=document.getElementById('result'), error=document.getElementById('error');
-const keyField=document.getElementById('key');
-const resource='/v0/resource/plugins/cpa-credential-splitter/split';
-const endpoint=location.pathname.slice(0,-resource.length)+'/v0/management/cpa-credential-splitter/split';
-async function run(importMode){
-  if(!location.pathname.endsWith(resource)){error.hidden=false;error.textContent='请从插件菜单打开 / Open from the plugin menu.';return;}
-  if(!keyField.value.trim()){error.hidden=false;error.textContent='请输入 CPA 管理密钥 / Enter the CPA management key.';keyField.focus();return;}
-  const text=input.value.trim();
-  if(!text){error.hidden=false;error.textContent='请先粘贴内容 / Paste content first.';return;}
-  error.hidden=true; input.disabled=keyField.disabled=preview.disabled=importer.disabled=true; result.textContent='处理中 / Processing…';
-  try{
-    const response=await fetch(endpoint,{method:'POST',mode:'same-origin',redirect:'error',cache:'no-store',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+keyField.value.trim()},
-      body:JSON.stringify({text,import:importMode})});
-    if(response.status===401||response.status===403) throw new Error('请检查管理密钥和权限 / Check your management key and permissions.');
-    if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('管理接口不可用 / Management API unavailable (HTTP '+response.status+')');
-    const parsed=await response.json();
-    if(!response.ok) throw new Error(parsed.error||('HTTP '+response.status));
-    if(!Array.isArray(parsed.records)||(importMode&&!Array.isArray(parsed.imported))) throw new Error('无效响应 / Invalid response');
-    result.textContent=importMode
-      ? '已导入 / Imported: '+parsed.imported.length+'\n'+parsed.imported.join('\n')
-      : '已拆分 / Found: '+parsed.count+'\n'+parsed.records.map(r=>r.index+'. '+r.keys.join(', ')).join('\n');
-    if(importMode){input.value='';keyField.value='';}
-  }catch(cause){error.hidden=false;error.textContent=cause instanceof Error?cause.message:String(cause);result.textContent='';}
-  finally{input.disabled=keyField.disabled=preview.disabled=importer.disabled=false;}
-}
-preview.addEventListener('click',()=>run(false)); importer.addEventListener('click',()=>run(true));
-</script>
-</body>
-</html>`)
+func htmlResponse() managementResponse {
+	nonce := rand.Text()
+	headers := responseHeaders("text/html")
+	headers.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; connect-src 'self'; base-uri 'none'; form-action 'none'")
+	html := strings.NewReplacer("{{nonce}}", nonce, "{{pagePath}}", pagePath, "{{postPath}}", postPath).Replace(page)
+	return managementResponse{StatusCode: http.StatusOK, Headers: headers, Body: []byte(html)}
 }
 
 func okEnvelope(value any) ([]byte, error) {

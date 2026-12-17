@@ -1,6 +1,9 @@
 package credentials
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestExtractJSONFromMixedText(t *testing.T) {
 	input := "header 第1张 >>> {\"type\":\"codex\",\"email\":\"one@example.com\"} footer {\"type\":\"codex\",\"email\":\"two@example.com\"}"
@@ -34,19 +37,46 @@ func TestIgnoresUnrelatedBrokenJSON(t *testing.T) {
 	}
 }
 
-func TestRedact(t *testing.T) {
-	records, err := ExtractJSON("{\"access_token\":\"eyJabc.def.ghi\",\"email\":\"demo@example.com\"}")
-	if err != nil {
-		t.Fatal(err)
-	}
-	redacted := Redact(records[0].Data).(map[string]any)
-	if redacted["access_token"] != "[REDACTED]" || redacted["email"] != "demo@example.com" {
-		t.Fatalf("unexpected redaction: %#v", redacted)
-	}
-}
-
 func TestRejectNonObjectArray(t *testing.T) {
 	if _, err := ExtractJSON("[1, 2]"); err == nil {
 		t.Fatal("expected non-object array error")
+	}
+}
+func TestMixedArraysAndMalformedWrappers(t *testing.T) {
+	records, err := ExtractJSON(`log [null,"{\"type\":\"fake\"}",{"type":"real","s":"}\"{"},[3,{"type":"second"}]] {bad {"type":"third"}}`)
+	if err != nil || len(records) != 3 || records[0].Provider() != "real" || records[1].Provider() != "second" || records[2].Provider() != "third" {
+		t.Fatalf("unexpected extraction: %v, %v", records, err)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want error
+	}{
+		{strings.Repeat("x", MaxTextBytes+1), ErrTooLarge},
+		{strings.Repeat("{}", MaxRecords+1), ErrTooMany},
+		{strings.Repeat("{", MaxTextBytes), errTooDeep},
+		{strings.Repeat("[", MaxTextBytes), errTooDeep},
+	} {
+		if r, err := ExtractJSON(tc.text); err != tc.want || len(r) > 0 {
+			t.Fatal("expected limit", tc.want, err)
+		}
+	}
+	text := strings.Repeat("{}", MaxRecords)
+	r, err := ExtractJSON(text + strings.Repeat(" ", MaxTextBytes-len(text)))
+	if err != nil || len(r) != MaxRecords {
+		t.Fatal("rejected exact limits")
+	}
+}
+
+func TestReadableSafeNames(t *testing.T) {
+	records, err := ExtractJSON(`[{"type":"demo","email":"../folder\\a@b.com"},{"type":"demo"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := records[0].Filename()
+	if strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "demo-folder-a@b.com-") || name == records[0].Filename() || !strings.HasSuffix(records[1].Filename(), "-002.json") {
+		t.Fatal(name)
 	}
 }
