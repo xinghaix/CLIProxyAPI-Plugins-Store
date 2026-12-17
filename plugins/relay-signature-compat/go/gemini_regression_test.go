@@ -956,7 +956,7 @@ rules:
 	}
 }
 
-// P1-F01: Pure scrub itself pushing a ~4 MiB request slightly over maxRequestBytes must NEVER fail-open!
+// P1-F01: Pure scrub itself pushing a valid <=maxRequestBytes request over maxRequestBytes must NEVER fail-open!
 func TestGeminiPureScrubOversizeNeverFailsOpen(t *testing.T) {
 	configureTest(t, `
 cross-protocol-fallback: strict
@@ -964,14 +964,18 @@ rules:
   - auth-indexes: [vtx-1]
     models: ['gemini-4-neon']
 `)
-	// Foreign signature shorter than bypass sentinel so replacing it expands the body past maxRequestBytes.
-	shortForeign := fakeGeminiSig("s")
+	// 16-byte valid base64 foreign sig (shorter than 32-byte bypass sentinel) so replacing it
+	// pushes a boundary-sized request strictly over maxRequestBytes!
+	shortForeign := "AQIDBAUGBwgJCgsM"
+	if len(shortForeign) >= len(geminiBypassSentinel) {
+		t.Fatalf("fixture requires len(shortForeign) < len(sentinel): %d >= %d", len(shortForeign), len(geminiBypassSentinel))
+	}
 	prefixJSON := `{"contents":[{"role":"user","parts":[{"text":"`
 	suffixJSON := `"}]},{"role":"model","parts":[{"thought":true,"text":"removable-thought-text"},{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + shortForeign + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}]}`
 	padLen := maxRequestBytes - len(prefixJSON) - len(suffixJSON) - 2
 	rawOrig := []byte(prefixJSON + strings.Repeat("a", padLen) + suffixJSON)
 	if len(rawOrig) > maxRequestBytes {
-		t.Fatalf("test setup expected rawOrig <= maxRequestBytes, got %d", len(rawOrig))
+		t.Fatalf("invalid fixture: raw request exceeds budget: %d > %d", len(rawOrig), maxRequestBytes)
 	}
 	var body obj
 	if !decode(rawOrig, &body) {
@@ -985,6 +989,24 @@ rules:
 		t.Fatalf("expected scrub parts: changed=%v drop=%v", changed, drop)
 	}
 	patches := []geminiTurnPatch{{msgIdx: 1, scrubbed: fbParts, scrubActive: true}}
+
+	// Explicitly verify precondition on an independent clone: pure scrub MUST exceed maxRequestBytes!
+	var probe obj
+	if !decode(rawOrig, &probe) {
+		t.Fatal("probe decode failed")
+	}
+	probeRestored, probeFallback := applyGeminiPatches(probe, probe["contents"].([]any), patches, false)
+	if probeRestored || !probeFallback {
+		t.Fatalf("probe expected pure scrub: restored=%v fallback=%v", probeRestored, probeFallback)
+	}
+	probeBytes, err := marshalJSONCompact(probe)
+	if err != nil {
+		t.Fatalf("probe marshal: %v", err)
+	}
+	if len(probeBytes) <= maxRequestBytes {
+		t.Fatalf("fixture does not exercise oversized pure scrub: %d <= %d", len(probeBytes), maxRequestBytes)
+	}
+
 	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, contents, patches)
 	if out == nil || didRestore || !didFallback {
 		t.Fatalf("pure-scrub near maxRequestBytes must NEVER fail open: outNil=%v restored=%v fallback=%v", out == nil, didRestore, didFallback)
@@ -992,10 +1014,15 @@ rules:
 	if bytes.Contains(out, []byte(shortForeign)) || !bytes.Contains(out, []byte(geminiBypassSentinel)) {
 		t.Fatalf("pure-scrub output must scrub foreign sig and carry bypass sentinel")
 	}
+	// Stripping unsigned thought text should also shrink the payload back within maxRequestBytes.
+	if len(out) > maxRequestBytes {
+		t.Fatalf("expected thought stripping to shrink payload within budget, got %d > %d", len(out), maxRequestBytes)
+	}
 }
 
-// P1-F01: Even when BOTH restore AND pure scrub exceed maxRequestBytes (no strippable thoughts),
-// marshalGeminiWithScrubFallback still returns the scrubbed body instead of failing open!
+// P1-F01: When a valid <=maxRequestBytes request has BOTH restore AND pure scrub exceed
+// maxRequestBytes (with no strippable thoughts), marshalGeminiWithScrubFallback still
+// returns the safely scrubbed body instead of failing open!
 func TestGeminiRestoreAndPureScrubBothOversize(t *testing.T) {
 	configureTest(t, `
 cross-protocol-fallback: strict
@@ -1003,9 +1030,17 @@ rules:
   - auth-indexes: [vtx-1]
     models: ['gemini-4-neon']
 `)
-	shortForeign := fakeGeminiSig("x")
-	pad := strings.Repeat("b", maxRequestBytes-175)
-	rawOrig := []byte(`{"contents":[{"role":"user","parts":[{"text":"` + pad + `"}]},{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + shortForeign + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}]}`)
+	shortForeign := "AQIDBAUGBwgJCgsM"
+	if len(shortForeign) >= len(geminiBypassSentinel) {
+		t.Fatalf("fixture requires len(shortForeign) < len(sentinel)")
+	}
+	prefixJSON := `{"contents":[{"role":"user","parts":[{"text":"`
+	suffixJSON := `"}]},{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + shortForeign + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}]}`
+	padLen := maxRequestBytes - len(prefixJSON) - len(suffixJSON) - 2
+	rawOrig := []byte(prefixJSON + strings.Repeat("b", padLen) + suffixJSON)
+	if len(rawOrig) > maxRequestBytes {
+		t.Fatalf("invalid fixture: raw request exceeds budget: %d > %d", len(rawOrig), maxRequestBytes)
+	}
 	var body obj
 	if !decode(rawOrig, &body) {
 		t.Fatal("decode failed")
@@ -1017,12 +1052,41 @@ rules:
 		HasFunctionCall: true,
 	})
 	mu.Lock()
-	fbParts, _, _ := buildGeminiFallbackPartsLocked(contents[1].(obj)["parts"].([]any), "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
+	fbParts, changed, drop := buildGeminiFallbackPartsLocked(contents[1].(obj)["parts"].([]any), "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
 	mu.Unlock()
+	if !changed || drop {
+		t.Fatalf("expected scrub parts: changed=%v drop=%v", changed, drop)
+	}
 	patches := []geminiTurnPatch{{msgIdx: 1, restored: hugeSaved, scrubbed: fbParts, scrubActive: true}}
+
+	// Probe 1: verify allowRestore=true succeeds and exceeds maxRequestBytes.
+	var probeRestore obj
+	if !decode(rawOrig, &probeRestore) {
+		t.Fatal("probeRestore decode failed")
+	}
+	prRestored, _ := applyGeminiPatches(probeRestore, probeRestore["contents"].([]any), patches, true)
+	prBytes, err := marshalJSONCompact(probeRestore)
+	if err != nil || !prRestored || len(prBytes) <= maxRequestBytes {
+		t.Fatalf("fixture must exercise oversized restore: err=%v restored=%v len=%d", err, prRestored, len(prBytes))
+	}
+
+	// Probe 2: verify pure scrub also exceeds maxRequestBytes (no strippable thoughts).
+	var probeScrub obj
+	if !decode(rawOrig, &probeScrub) {
+		t.Fatal("probeScrub decode failed")
+	}
+	psRestored, psFallback := applyGeminiPatches(probeScrub, probeScrub["contents"].([]any), patches, false)
+	psBytes, err := marshalJSONCompact(probeScrub)
+	if err != nil || psRestored || !psFallback || len(psBytes) <= maxRequestBytes {
+		t.Fatalf("fixture must exercise oversized pure scrub: err=%v restored=%v fallback=%v len=%d", err, psRestored, psFallback, len(psBytes))
+	}
+
 	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, contents, patches)
 	if out == nil || didRestore || !didFallback {
 		t.Fatalf("both-oversize must still return scrubbed fallback instead of failing open: outNil=%v restored=%v fallback=%v", out == nil, didRestore, didFallback)
+	}
+	if len(out) <= maxRequestBytes {
+		t.Fatalf("expected final protective oversized scrubbed output (> %d), got %d", maxRequestBytes, len(out))
 	}
 	if bytes.Contains(out, []byte(shortForeign)) || !bytes.Contains(out, []byte(geminiBypassSentinel)) {
 		t.Fatalf("returned body must be scrubbed and carry bypass sentinel")
@@ -1198,7 +1262,142 @@ func TestSigDigestsCompactsBackingArray(t *testing.T) {
 	if len(d) != 1 || cap(d) != 1 {
 		t.Fatalf("expected compacted sigDigests len=1 cap=1, got len=%d cap=%d", len(d), cap(d))
 	}
-	if isGeminiToolResponseRole(12345) || isGeminiToolResponseRole(obj{}) {
-		t.Fatal("non-string role types must be rejected by isGeminiToolResponseRole")
+}
+
+// P2-F02: Non-string role values must be rejected by isGeminiToolResponseRole.
+func TestGeminiToolResponseRoleRejectsNonString(t *testing.T) {
+	for _, bad := range []any{12345, true, obj{}, []any{}} {
+		if isGeminiToolResponseRole(bad) {
+			t.Fatalf("non-string role %#v must be rejected", bad)
+		}
+	}
+	for _, good := range []any{nil, "", "user", " USER ", "function"} {
+		if !isGeminiToolResponseRole(good) {
+			t.Fatalf("valid role %#v should be accepted", good)
+		}
+	}
+}
+
+// P1-F03: Restore must validate EVERY signature in geminiSavedTurn (not just existence of one
+// admissible signature) and reject provider-prefixed carrier/commentary markers cleanly.
+func TestGeminiReplayRejectsMixedAdmissibleAndInvalidSignatures(t *testing.T) {
+	validFC := fakeGeminiSig("valid-fc")
+	validLead := fakeGeminiSig("valid-lead")
+	foreignFC := "claude#" + fakeGeminiSig("foreign-fc")
+
+	// Also verify provider-prefixed carrier and commentary markers are rejected explicitly.
+	for _, wrapped := range []string{
+		"gemini#" + cpaCommentaryMarker,
+		"vertex#" + cpaGeminiCarrierPfx + fakeGeminiSig("wrapped"),
+	} {
+		if isAdmissibleGeminiReplaySig(wrapped) {
+			t.Fatalf("provider-prefixed invalid marker %q must be rejected", wrapped)
+		}
+	}
+
+	cases := []struct {
+		name        string
+		turn        geminiSavedTurn
+		wantRestore bool
+	}{
+		{
+			name: "valid_fc_with_sentinel_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": geminiBypassSentinel}},
+			},
+			wantRestore: false,
+		},
+		{
+			name: "foreign_fc_with_valid_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    foreignFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": validLead}},
+			},
+			wantRestore: false,
+		},
+		{
+			name: "valid_fc_with_carrier_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": cpaGeminiCarrierPfx + validLead}},
+			},
+			wantRestore: false,
+		},
+		{
+			name: "valid_fc_with_commentary_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": cpaCommentaryMarker}},
+			},
+			wantRestore: false,
+		},
+		{
+			name: "valid_fc_with_non_string_leading_sig",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": 12345}},
+			},
+			wantRestore: false,
+		},
+		{
+			name: "valid_fc_with_unsigned_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan"}},
+			},
+			wantRestore: true,
+		},
+		{
+			name: "valid_fc_with_valid_leading_thought",
+			turn: geminiSavedTurn{
+				HasFunctionCall: true,
+				FirstFuncSig:    validFC,
+				LeadingThoughts: []obj{{"thought": true, "text": "plan", "thoughtSignature": validLead}},
+			},
+			wantRestore: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawTurn, _ := json.Marshal(tc.turn)
+			body := obj{
+				"contents": []any{
+					obj{"role": "user", "parts": []any{obj{"text": "hi"}}},
+					obj{"role": "model", "parts": []any{obj{"functionCall": obj{"name": "run", "args": obj{}}}}},
+					obj{"role": "user", "parts": []any{obj{"functionResponse": obj{"name": "run", "response": obj{"ok": 1}}}}},
+				},
+			}
+			contents := body["contents"].([]any)
+			fbParts := []any{obj{"functionCall": obj{"name": "run", "args": obj{}}, "thoughtSignature": geminiBypassSentinel}}
+			patches := []geminiTurnPatch{{
+				msgIdx:      1,
+				restored:    rawTurn,
+				scrubbed:    fbParts,
+				scrubActive: true,
+			}}
+			gotRestore, gotFallback := applyGeminiPatches(body, contents, patches, true)
+			if gotRestore != tc.wantRestore {
+				t.Fatalf("gotRestore=%v want %v (gotFallback=%v)", gotRestore, tc.wantRestore, gotFallback)
+			}
+			encoded, _ := marshalJSONCompact(body)
+			if !tc.wantRestore {
+				if !gotFallback {
+					t.Fatal("rejected restore must fall back cleanly to scrubbed parts")
+				}
+				if !bytes.Contains(encoded, []byte(geminiBypassSentinel)) || bytes.Contains(encoded, []byte(foreignFC)) || bytes.Contains(encoded, []byte(cpaGeminiCarrierPfx)) || bytes.Contains(encoded, []byte(cpaCommentaryMarker)) {
+					t.Fatalf("fallback output leaked invalid cached signature: %s", encoded)
+				}
+			} else if !bytes.Contains(encoded, []byte(validFC)) {
+				t.Fatalf("expected valid restore to contain validFC: %s", encoded)
+			}
+		})
 	}
 }

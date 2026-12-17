@@ -104,6 +104,9 @@ func isAdmissibleGeminiReplaySig(raw string) bool {
 	if payload == "" || isGeminiBypassSentinel(payload) {
 		return false
 	}
+	if strings.HasPrefix(payload, cpaGeminiCarrierPfx) || payload == cpaCommentaryMarker {
+		return false
+	}
 	return isPlausibleGeminiSignature(trimmed)
 }
 
@@ -830,6 +833,36 @@ func (g geminiSavedTurn) hasSignature() bool {
 	return false
 }
 
+// validForReplay enforces the full restore invariant (P1-F03): at least one
+// admissible signature exists AND every signature present across FirstFuncSig,
+// TrailingTextSig, and LeadingThoughts is admissible (with no malformed non-string fields).
+func (g geminiSavedTurn) validForReplay() bool {
+	found := false
+	for _, sig := range []string{g.FirstFuncSig, g.TrailingTextSig} {
+		if sig == "" {
+			continue
+		}
+		if !isAdmissibleGeminiReplaySig(sig) {
+			return false
+		}
+		found = true
+	}
+	for _, t := range g.LeadingThoughts {
+		for _, k := range []string{"thoughtSignature", "thought_signature"} {
+			rawVal, exists := t[k]
+			if !exists {
+				continue
+			}
+			s, ok := rawVal.(string)
+			if !ok || !isAdmissibleGeminiReplaySig(s) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 // geminiPartsHasSingleCallGroup verifies that parts contain at most one contiguous
 // functionCall group under CPA's call-group reset rules (symmetric with capture, P1-F02).
 func geminiPartsHasSingleCallGroup(parts []any) bool {
@@ -1343,7 +1376,7 @@ func applyGeminiPatches(body obj, contents []any, patches []geminiTurnPatch, all
 		}
 		if allowRestore && patch.restored != nil {
 			var savedTurn geminiSavedTurn
-			if decode(patch.restored, &savedTurn) && savedTurn.hasSignature() {
+			if decode(patch.restored, &savedTurn) && savedTurn.validForReplay() {
 				// Start from scrubbed parts (when available) so foreign signatures on structured
 				// or non-restored parts NEVER leak through a cache hit (P1-R01).
 				baseParts, _ := c["parts"].([]any)
@@ -1453,7 +1486,6 @@ func stripThoughtTextForSize(body obj) bool {
 		for _, rawP := range parts {
 			if p, ok := rawP.(obj); ok && classifyGeminiPart(p) == partKindThought {
 				if _, hasSig := geminiPartSig(p); !hasSig {
-					shrunk = true
 					continue
 				}
 			}
@@ -1461,6 +1493,7 @@ func stripThoughtTextForSize(body obj) bool {
 		}
 		if len(kept) > 0 && len(kept) < len(parts) {
 			c["parts"] = kept
+			shrunk = true
 		}
 	}
 	return shrunk
