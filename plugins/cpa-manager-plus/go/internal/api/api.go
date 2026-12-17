@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -47,7 +49,11 @@ func Handle(ctx context.Context, runtime *app.Runtime, raw []byte) Response {
 		if err != nil {
 			return jsonResponse(http.StatusBadRequest, map[string]any{"error": "invalid query"})
 		}
-		result, err := runtime.Store().Dashboard(ctx, intQuery(query, "today_start_ms", 0), intQuery(query, "now_ms", time.Now().UnixMilli()))
+		tz := strings.TrimSpace(query.Get("time_zone"))
+		if tz == "" {
+			tz = runtime.AnalyticsTimeZone()
+		}
+		result, err := runtime.Store().DashboardWithTimeZone(ctx, intQuery(query, "today_start_ms", 0), intQuery(query, "now_ms", time.Now().UnixMilli()), tz)
 		if err != nil {
 			return errorResponse(err)
 		}
@@ -65,7 +71,7 @@ func Handle(ctx context.Context, runtime *app.Runtime, raw []byte) Response {
 		if err != nil {
 			return errorResponse(err)
 		}
-		health := runtime.Health(ctx)
+		health := runtime.IngestHealth(ctx)
 		result["ingest"] = map[string]any{
 			"collector_enabled":       health["collector_enabled"],
 			"event_count":             health["event_count"],
@@ -343,12 +349,15 @@ func handleInspectionRoute(ctx context.Context, runtime *app.Runtime, method, pa
 	if len(parts) == 1 && method == http.MethodGet {
 		detail, err := runtime.Store().InspectionDetail(ctx, id)
 		if err != nil {
-			return jsonResponse(http.StatusNotFound, map[string]any{"error": err.Error()})
+			if errors.Is(err, sql.ErrNoRows) {
+				return jsonResponse(http.StatusNotFound, map[string]any{"error": err.Error()})
+			}
+			return errorResponse(err)
 		}
 		return jsonResponse(http.StatusOK, detail)
 	}
 	if len(parts) == 2 && parts[1] == "cancel" && method == http.MethodPost {
-		if !runtime.CancelInspection() {
+		if !runtime.CancelInspectionRun(id) {
 			return jsonResponse(http.StatusConflict, map[string]any{"error": "inspection is not running"})
 		}
 		return jsonResponse(http.StatusOK, map[string]any{"ok": true, "runId": id})
@@ -423,6 +432,7 @@ func handleAutoBanRoute(ctx context.Context, runtime *app.Runtime, method, path,
 			if err := json.Unmarshal(rawBody(body), &rule); err != nil {
 				return jsonResponse(http.StatusBadRequest, map[string]any{"error": "invalid auto-ban rule"})
 			}
+			rule.ID = 0
 			created, err := runtime.Store().UpsertAutoBanRule(ctx, rule)
 			if err != nil {
 				return jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -452,6 +462,9 @@ func handleAutoBanRoute(ctx context.Context, runtime *app.Runtime, method, path,
 			rule.ID = id
 			updated, err := runtime.Store().UpsertAutoBanRule(ctx, rule)
 			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return jsonResponse(http.StatusNotFound, map[string]any{"error": err.Error()})
+				}
 				return jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
 			}
 			return jsonResponse(http.StatusOK, updated)
@@ -698,6 +711,7 @@ type analyticsPayload struct {
 		} `json:"events_page"`
 		DrilldownPreview struct {
 			BucketMS int64 `json:"bucket_ms"`
+			FromMS   int64 `json:"from_ms"`
 			Limit    int   `json:"limit"`
 		} `json:"drilldown_preview"`
 		Granularity string `json:"granularity"`
@@ -714,6 +728,10 @@ func analyticsRequest(raw []byte) (store.AnalyticsRequest, error) {
 	if payload.Filters.IncludeFailed != nil {
 		includeFailed = *payload.Filters.IncludeFailed
 	}
+	drilldownBucketMS := payload.Include.DrilldownPreview.BucketMS
+	if drilldownBucketMS <= 0 && payload.Include.DrilldownPreview.FromMS > 0 {
+		drilldownBucketMS = payload.Include.DrilldownPreview.FromMS
+	}
 	return store.AnalyticsRequest{
 		FromMS:            payload.FromMS,
 		ToMS:              payload.ToMS,
@@ -729,7 +747,7 @@ func analyticsRequest(raw []byte) (store.AnalyticsRequest, error) {
 		IncludeFailed:     includeFailed,
 		Search:            payload.Search,
 		Granularity:       payload.Include.Granularity,
-		DrilldownBucketMS: payload.Include.DrilldownPreview.BucketMS,
+		DrilldownBucketMS: drilldownBucketMS,
 		DrilldownLimit:    payload.Include.DrilldownPreview.Limit,
 		TimeZone:          strings.TrimSpace(payload.TimeZone),
 	}, nil

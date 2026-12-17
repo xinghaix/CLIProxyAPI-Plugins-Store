@@ -97,7 +97,7 @@ type managementResponse struct {
 }
 
 var runtimeState struct {
-	sync.Mutex
+	sync.RWMutex
 	runtime *app.Runtime
 }
 
@@ -169,10 +169,15 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		}
 		return okEnvelope(pluginRegistration())
 	case pluginabi.MethodUsageHandle:
-		if runtime := currentRuntime(); runtime != nil {
-			if err := runtime.HandleUsagePayload(request); err != nil {
-				return nil, err
-			}
+		runtimeState.RLock()
+		runtime := runtimeState.runtime
+		var handleErr error
+		if runtime != nil {
+			handleErr = runtime.HandleUsagePayload(request)
+		}
+		runtimeState.RUnlock()
+		if handleErr != nil {
+			return nil, handleErr
 		}
 		return okEnvelope(map[string]any{})
 	case pluginabi.MethodResponseNormalizeBefore, pluginabi.MethodResponseInterceptAfter, pluginabi.MethodResponseInterceptStreamChunk:
@@ -216,8 +221,8 @@ func configure(raw []byte) error {
 }
 
 func currentRuntime() *app.Runtime {
-	runtimeState.Lock()
-	defer runtimeState.Unlock()
+	runtimeState.RLock()
+	defer runtimeState.RUnlock()
 	return runtimeState.runtime
 }
 
@@ -245,7 +250,9 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if strings.EqualFold(request.Method, http.MethodGet) && strings.HasPrefix(requestPath, "/v0/resource/plugins/cpa-manager-plus") {
 		return okEnvelope(handleResource(requestPath))
 	}
-	runtime := currentRuntime()
+	runtimeState.RLock()
+	defer runtimeState.RUnlock()
+	runtime := runtimeState.runtime
 	if runtime == nil {
 		return okEnvelope(jsonResponse(http.StatusServiceUnavailable, map[string]any{"error": "local runtime is not initialized"}))
 	}
@@ -297,7 +304,12 @@ func errorEnvelope(code, message string) []byte {
 	raw, _ := json.Marshal(envelope{OK: false, Error: &envelopeError{Code: code, Message: message}})
 	return raw
 }
-func hostHTTPDo(_ context.Context, method, target string, headers http.Header, body []byte) (pricesync.HTTPResponse, error) {
+func hostHTTPDo(ctx context.Context, method, target string, headers http.Header, body []byte) (pricesync.HTTPResponse, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return pricesync.HTTPResponse{}, err
+		}
+	}
 	raw, err := callHost(pluginabi.MethodHostHTTPDo, map[string]any{"method": method, "url": target, "headers": headers, "body": body})
 	if err != nil {
 		return pricesync.HTTPResponse{}, err
@@ -426,8 +438,10 @@ func callHost(method string, payload any) (json.RawMessage, error) {
 	}
 	code := C.call_host_api(cMethod, request, C.size_t(len(rawPayload)), &response)
 	var rawResponse []byte
-	if response.ptr != nil && response.len > 0 {
-		rawResponse = C.GoBytes(response.ptr, C.int(response.len))
+	if response.ptr != nil {
+		if response.len > 0 {
+			rawResponse = C.GoBytes(response.ptr, C.int(response.len))
+		}
 		C.free_host_buffer(response.ptr, response.len)
 	}
 	if len(rawResponse) == 0 {

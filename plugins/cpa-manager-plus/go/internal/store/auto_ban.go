@@ -441,8 +441,8 @@ func (s *Store) ListAutoBanAccounts(ctx context.Context, state, provider, q stri
 		args = append(args, strings.ToLower(provider))
 	}
 	if q != "" {
-		query += ` and (account_key like ? or coalesce(file_name,'') like ? or coalesce(display_name,'') like ? or coalesce(auth_index,'') like ?)`
-		like := "%" + q + "%"
+		query += ` and (account_key like ? escape '\' or coalesce(file_name,'') like ? escape '\' or coalesce(display_name,'') like ? escape '\' or coalesce(auth_index,'') like ? escape '\')`
+		like := "%" + escapeSQLLike(q) + "%"
 		args = append(args, like, like, like, like)
 	}
 	query += ` order by updated_at_ms desc limit ?`
@@ -966,21 +966,18 @@ func (s *Store) TransitionAutoBanAction(ctx context.Context, accountKey, action 
 		})
 	} else {
 		state.LastActionError = actionErr
-		// Return pending/enabling to previous logical state.
-		if state.State == AutoBanStatePendingAction || state.State == AutoBanStateEnabling {
-			if action == AutoBanActionCooldownEnable || action == "cooldown_expire" || action == "enable" {
-				state.State = AutoBanStateCooling
-				if cooldownUntilMS != nil {
-					state.CooldownUntilMS = cooldownUntilMS
-				} else {
-					retry := now + 5*60*1000
-					state.CooldownUntilMS = &retry
-				}
-			} else if action == AutoBanActionDisable {
-				// leave pending failed as flagged so operator can see it
-				state.State = AutoBanStateFlagged
-			} else {
-				state.State = AutoBanStateFlagged
+		// Return pending/enabling/cooling to safe retry/review state on CPA failure.
+		switch {
+		case (state.State == AutoBanStateCooling || state.State == AutoBanStateEnabling) && (action == "cooldown_expire" || action == "enable"):
+			state.State = AutoBanStateCooling
+			retry := now + 5*60*1000
+			state.CooldownUntilMS = &retry
+		case state.State == AutoBanStatePendingAction || state.State == AutoBanStateEnabling:
+			// Failed disable/cooldown_enable/delete never took effect on CPA:
+			// leave account flagged and clear unapplied cooldown so enforcement is not suppressed.
+			state.State = AutoBanStateFlagged
+			if action == AutoBanActionCooldownEnable {
+				state.CooldownUntilMS = nil
 			}
 		}
 		_ = appendAutoBanHistoryTx(ctx, tx, AutoBanHistory{
@@ -998,21 +995,21 @@ func (s *Store) TransitionAutoBanAction(ctx context.Context, accountKey, action 
 	return state, nil
 }
 
-// ResetAutoBanCounters clears consecutive/total counters for an account.
+// ResetAutoBanCounters clears consecutive/total counters for an account atomically.
 func (s *Store) ResetAutoBanCounters(ctx context.Context, accountKey string) (AutoBanAccountState, error) {
-	state, err := s.GetAutoBanAccount(ctx, accountKey)
-	if err != nil {
-		return AutoBanAccountState{}, err
-	}
-	state.ConsecutiveHits = 0
-	state.TotalHits = 0
-	state.WindowStartedAtMS = nil
 	now := time.Now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AutoBanAccountState{}, err
 	}
 	defer tx.Rollback()
+	state, err := getAutoBanStateTx(ctx, tx, accountKey)
+	if err != nil {
+		return AutoBanAccountState{}, err
+	}
+	state.ConsecutiveHits = 0
+	state.TotalHits = 0
+	state.WindowStartedAtMS = nil
 	if err := saveAutoBanStateTx(ctx, tx, state); err != nil {
 		return AutoBanAccountState{}, err
 	}
@@ -1025,6 +1022,16 @@ func (s *Store) ResetAutoBanCounters(ctx context.Context, accountKey string) (Au
 		return AutoBanAccountState{}, err
 	}
 	return state, nil
+}
+
+// PruneAutoBanHistory deletes history entries older than retentionDays.
+func (s *Store) PruneAutoBanHistory(ctx context.Context, retentionDays int) error {
+	if retentionDays <= 0 {
+		return nil
+	}
+	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour).UnixMilli()
+	_, err := s.db.ExecContext(ctx, `delete from auto_ban_history where created_at_ms < ?`, cutoff)
+	return err
 }
 
 // SetAutoBanManualHold enables or releases an operator hold without invoking CPA.
@@ -1486,9 +1493,18 @@ func firstNonEmptyAutoBan(values ...string) string {
 	return "unknown"
 }
 
+func escapeSQLLike(value string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(value)
+}
+
 func truncateAutoBan(value string, limit int) string {
-	if len(value) <= limit {
+	if limit <= 0 || len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	cut := limit
+	for cut > 0 && (value[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return value[:cut]
 }

@@ -460,8 +460,8 @@ func TestActivateRecordsFailedAttemptWithDetails(t *testing.T) {
 		Prober:  probe, Sender: sender, Owner: "test",
 		Now: func() time.Time { return now },
 	}
-	if err := k.Activate(ctx, "ada"); err != nil {
-		t.Fatal(err)
+	if err := k.Activate(ctx, "ada"); err == nil {
+		t.Fatal("expected manual Activate to return send failure error")
 	}
 	if len(store.attempts) != 1 {
 		t.Fatalf("attempts=%d", len(store.attempts))
@@ -472,5 +472,43 @@ func TestActivateRecordsFailedAttemptWithDetails(t *testing.T) {
 	}
 	if a.ReqBody == "" || a.RespBody == "" {
 		t.Fatalf("expected req/resp bodies, got req=%q resp=%q", a.ReqBody, a.RespBody)
+	}
+}
+
+func TestWindowsFromLimitDoesNotTaintHealthySibling(t *testing.T) {
+	now := time.Date(2026, 9, 24, 9, 0, 0, 0, time.UTC)
+	body := []byte(`{
+		"plan_type": "plus",
+		"rate_limit": {
+			"allowed": false,
+			"limit_reached": true,
+			"primary_window": {"used_percent": 100, "limit_window_seconds": 18000, "reset_at": "2026-09-24T11:00:00Z"},
+			"secondary_window": {"used_percent": 25, "limit_window_seconds": 604800, "reset_at": "2026-09-29T09:00:00Z"}
+		}
+	}`)
+	snap, err := Parse(body, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Windows) != 2 {
+		t.Fatalf("windows = %#v", snap.Windows)
+	}
+	var primary, secondary Window
+	for _, w := range snap.Windows {
+		if w.Slot == "primary" {
+			primary = w
+		} else {
+			secondary = w
+		}
+	}
+	if primary.UsedPercent != 100 || secondary.LimitReached || secondary.UsedPercent != 25 {
+		t.Fatalf("healthy secondary window was falsely tainted: primary=%+v secondary=%+v", primary, secondary)
+	}
+	if d := Delay(3, 5*time.Second, 0, 0.5); d <= 0 {
+		t.Fatalf("Delay with max==0 collapsed to %v", d)
+	}
+	ok, text := Completion([]byte("data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"content\":[{\"type\":\"output_text\",\"text\":\"OK &quot;ok&quot;\"}]}]}}\n\n"))
+	if !ok || text != "OK &quot;ok&quot;" {
+		t.Fatalf("valid JSON with HTML entity failed completion: ok=%v text=%q", ok, text)
 	}
 }

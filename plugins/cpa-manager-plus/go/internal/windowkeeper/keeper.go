@@ -160,6 +160,11 @@ func (k *Keeper) Process(ctx context.Context, now time.Time) error {
 	for _, account := range accounts {
 		ref, ok := known[account.AuthID]
 		if !ok {
+			if !account.Unavailable || account.NotBefore.IsZero() {
+				account.Unavailable = true
+				_ = k.Store.TouchAccount(ctx, account)
+				_ = k.Store.SetNotBefore(ctx, account.AuthID, now.Add(poll))
+			}
 			continue
 		}
 		if ref.Disabled || ref.Unavailable {
@@ -235,23 +240,6 @@ func (k *Keeper) Activate(ctx context.Context, authID string) error {
 	if err != nil {
 		return err
 	}
-	_ = k.observe(ctx, ref, settings, k.now())
-	states, err := k.Store.LoadWindows(ctx, authID)
-	if err == nil && len(states) > 0 {
-		hasDue := false
-		for i := range states {
-			if states[i].Gating && states[i].Phase != PhaseBlocked {
-				states[i].Phase = PhaseDue
-				states[i].SeenBlocked = true
-				states[i].Hypothesis = ""
-				hasDue = true
-			}
-		}
-		if hasDue {
-			_ = k.Store.SaveWindows(ctx, authID, states)
-		}
-	}
-	_ = k.Store.SetNotBefore(ctx, authID, k.now())
 	return k.processOne(ctx, ref, settings, k.now(), true)
 }
 
@@ -296,7 +284,7 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 		}
 		return nil
 	}
-	defer k.Store.Release(ctx, ref.AuthID, k.Owner)
+	defer k.Store.Release(context.WithoutCancel(ctx), ref.AuthID, k.Owner)
 	accounts, _ := k.Store.ListAccounts(ctx)
 	for _, account := range accounts {
 		if account.AuthID == ref.AuthID && account.PauseReason != "" {
@@ -306,7 +294,15 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 			return nil
 		}
 	}
-	result, err := k.observeAndAdvance(ctx, ref, effective, now)
+	probeCtx := ctx
+	var probeCancel context.CancelFunc
+	if settings.RequestTimeoutSeconds > 0 {
+		probeCtx, probeCancel = context.WithTimeout(ctx, time.Duration(settings.RequestTimeoutSeconds)*time.Second)
+	}
+	result, err := k.observeAndAdvance(probeCtx, ref, effective, now)
+	if probeCancel != nil {
+		probeCancel()
+	}
 	if err != nil {
 		next := now.Add(time.Duration(settings.PollSeconds) * time.Second)
 		var statusErr interface{ StatusCode() int }
@@ -319,9 +315,23 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 		}
 		return nil
 	}
+	if forceManual && len(result.States) > 0 {
+		hasDue := false
+		for i := range result.States {
+			if result.States[i].Gating && result.States[i].Phase != PhaseBlocked {
+				result.States[i].Phase = PhaseDue
+				result.States[i].SeenBlocked = true
+				result.States[i].Hypothesis = ""
+				hasDue = true
+			}
+		}
+		if hasDue {
+			_ = k.Store.SaveWindows(ctx, ref.AuthID, result.States)
+		}
+	}
 	poll := time.Duration(settings.PollSeconds) * time.Second
 	next := now.Add(poll)
-	if result.Action == ActionWait && !result.NotBefore.IsZero() {
+	if (result.Action == ActionWait || result.Action == ActionBaseline || result.Action == ActionIdle) && !result.NotBefore.IsZero() && result.NotBefore.After(now) {
 		next = result.NotBefore
 	}
 	attemptNo := 1
@@ -356,7 +366,26 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 	if err != nil {
 		return err
 	}
-	sent, err := k.Sender.Send(ctx, ref, effective)
+	attemptFinished := false
+	defer func() {
+		if !attemptFinished {
+			_ = k.Store.FinishAttempt(context.WithoutCancel(ctx), id, AttemptFinish{
+				Status:  "interrupted",
+				Kind:    ErrKindRetry,
+				Excerpt: "activation interrupted before completion",
+			})
+		}
+	}()
+	sendCtx := ctx
+	var sendCancel context.CancelFunc
+	if settings.RequestTimeoutSeconds > 0 {
+		sendCtx, sendCancel = context.WithTimeout(ctx, time.Duration(settings.RequestTimeoutSeconds)*time.Second)
+	}
+	sent, err := k.Sender.Send(sendCtx, ref, effective)
+	if sendCancel != nil {
+		sendCancel()
+	}
+	afterNow := k.now()
 	if err != nil || !sent.OK {
 		excerpt := sent.Excerpt
 		if err != nil && strings.TrimSpace(excerpt) == "" {
@@ -374,27 +403,40 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 			kind = Classify(sent.Status, "")
 		}
 		decision := Decide(sent.Status, kind, attemptNo, settings.MaxAttempts)
-		_ = k.Store.FinishAttempt(ctx, id, FinishFromSend("failed", sent, kind, trim(excerpt)))
+		_ = k.Store.FinishAttempt(context.WithoutCancel(ctx), id, FinishFromSend("failed", sent, kind, trim(excerpt)))
+		attemptFinished = true
 		if decision.Action == PolicyActionPause {
 			reason := "reauth"
 			if kind == ErrKindConfig {
 				reason = "config"
 			}
 			_ = k.Store.SetPause(ctx, ref.AuthID, reason)
-			return k.Store.SetNotBefore(ctx, ref.AuthID, now.Add(poll))
-		}
-		if decision.Action == PolicyActionProbe {
-			return k.Store.SetNotBefore(ctx, ref.AuthID, now.Add(poll))
-		}
-		if decision.Action == PolicyActionStop {
+			_ = k.Store.SetNotBefore(ctx, ref.AuthID, afterNow.Add(poll))
+		} else if decision.Action == PolicyActionProbe {
+			_ = k.Store.SetNotBefore(ctx, ref.AuthID, afterNow.Add(poll))
+		} else if decision.Action == PolicyActionStop {
 			stopGeneration(result.States)
 			if saveErr := k.Store.SaveWindows(ctx, ref.AuthID, result.States); saveErr != nil {
 				return saveErr
 			}
-			return k.Store.SetNotBefore(ctx, ref.AuthID, next)
+			_ = k.Store.SetNotBefore(ctx, ref.AuthID, next)
+		} else {
+			jitter := float64(afterNow.UnixNano()%1000) / 1000
+			_ = k.Store.SetNotBefore(ctx, ref.AuthID, afterNow.Add(Delay(attemptNo, time.Duration(settings.RetryBaseSeconds)*time.Second, time.Duration(settings.RetryMaxSeconds)*time.Second, jitter)))
 		}
-		jitter := float64(now.UnixNano()%1000) / 1000
-		return k.Store.SetNotBefore(ctx, ref.AuthID, now.Add(Delay(attemptNo, time.Duration(settings.RetryBaseSeconds)*time.Second, time.Duration(settings.RetryMaxSeconds)*time.Second, jitter)))
+		if forceManual {
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(excerpt) != "" {
+				return errors.New(trim(excerpt))
+			}
+			if sent.Status > 0 {
+				return errors.New("activation failed with HTTP " + strconv.Itoa(sent.Status))
+			}
+			return errors.New("activation send failed")
+		}
+		return nil
 	}
 	before := map[string]State{}
 	for _, state := range result.States {
@@ -407,7 +449,16 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
-	observeErr := k.observe(ctx, ref, effective, now)
+	judgeNow := k.now()
+	postProbeCtx := ctx
+	var postProbeCancel context.CancelFunc
+	if settings.RequestTimeoutSeconds > 0 {
+		postProbeCtx, postProbeCancel = context.WithTimeout(ctx, time.Duration(settings.RequestTimeoutSeconds)*time.Second)
+	}
+	observeErr := k.observe(postProbeCtx, ref, effective, judgeNow)
+	if postProbeCancel != nil {
+		postProbeCancel()
+	}
 	after, loadErr := k.Store.LoadWindows(ctx, ref.AuthID)
 	if loadErr != nil {
 		return loadErr
@@ -422,7 +473,7 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 			after[i].Phase = PhaseInconclusive
 			continue
 		}
-		after[i].Hypothesis = Judge(prev.StartsAt, prev.EndsAt, after[i].StartsAt, after[i].EndsAt, now, time.Duration(after[i].PeriodSeconds)*time.Second, time.Duration(settings.SkewSeconds)*time.Second)
+		after[i].Hypothesis = Judge(prev.StartsAt, prev.EndsAt, after[i].StartsAt, after[i].EndsAt, judgeNow, time.Duration(after[i].PeriodSeconds)*time.Second, time.Duration(settings.SkewSeconds)*time.Second)
 		switch after[i].Hypothesis {
 		case PhaseAnchored:
 			after[i].Phase = PhaseAnchored
@@ -435,10 +486,11 @@ func (k *Keeper) processOne(ctx context.Context, ref AccountRef, settings Settin
 	if err := k.Store.SaveWindows(ctx, ref.AuthID, after); err != nil {
 		return err
 	}
-	if err := k.Store.FinishAttempt(ctx, id, FinishFromSend("succeeded", sent, "", trim(sent.Excerpt))); err != nil {
+	if err := k.Store.FinishAttempt(context.WithoutCancel(ctx), id, FinishFromSend("succeeded", sent, "", trim(sent.Excerpt))); err != nil {
 		return err
 	}
-	return k.Store.SetNotBefore(ctx, ref.AuthID, now.Add(poll))
+	attemptFinished = true
+	return k.Store.SetNotBefore(ctx, ref.AuthID, judgeNow.Add(poll))
 }
 
 func stopGeneration(states []State) {

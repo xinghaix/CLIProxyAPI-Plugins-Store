@@ -50,8 +50,21 @@ type inspectionAPIResponse struct {
 	BodyText   string
 }
 
+func (r *Runtime) StartInspection(ctx context.Context, trigger, triggerKey string) (map[string]any, error) {
+	runCtx, settings, run, release, err := r.beginInspection(ctx, trigger, triggerKey, true)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		defer r.wait.Done()
+		defer release()
+		_, _ = r.executeInspection(runCtx, settings, run)
+	}()
+	return r.store.InspectionDetail(ctx, run.ID)
+}
+
 func (r *Runtime) runInspection(ctx context.Context, trigger, triggerKey string) (map[string]any, error) {
-	runCtx, settings, run, release, err := r.beginInspection(ctx, trigger, triggerKey)
+	runCtx, settings, run, release, err := r.beginInspection(ctx, trigger, triggerKey, false)
 	if err != nil {
 		return nil, err
 	}
@@ -59,31 +72,29 @@ func (r *Runtime) runInspection(ctx context.Context, trigger, triggerKey string)
 	return r.executeInspection(runCtx, settings, run)
 }
 
-// StartInspection records a running local inspection and executes it in the
-// runtime background so the management UI can poll and cancel it.
-func (r *Runtime) StartInspection(ctx context.Context, trigger, triggerKey string) (map[string]any, error) {
-	runCtx, settings, run, release, err := r.beginInspection(ctx, trigger, triggerKey)
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		defer release()
-		_, _ = r.executeInspection(runCtx, settings, run)
-	}()
-	return r.store.InspectionDetail(ctx, run.ID)
-}
-
-func (r *Runtime) beginInspection(ctx context.Context, trigger, triggerKey string) (context.Context, CodexInspectionSettings, store.InspectionRun, func(), error) {
+func (r *Runtime) beginInspection(ctx context.Context, trigger, triggerKey string, trackWaitGroup bool) (context.Context, CodexInspectionSettings, store.InspectionRun, func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	r.inspectionRunMu.Lock()
+	if r.closed.Load() {
+		r.inspectionRunMu.Unlock()
+		return nil, CodexInspectionSettings{}, store.InspectionRun{}, nil, fmt.Errorf("runtime is closed")
+	}
 	if r.inspectionCancel != nil {
 		r.inspectionRunMu.Unlock()
 		return nil, CodexInspectionSettings{}, store.InspectionRun{}, nil, fmt.Errorf("inspection is already running")
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	baseCtx := context.WithoutCancel(ctx)
+	if r.ctx != nil {
+		baseCtx = r.ctx
+	}
+	runCtx, cancel := context.WithCancel(baseCtx)
 	r.inspectionCancel = cancel
+	r.inspectionRunID = 0
+	if trackWaitGroup {
+		r.wait.Add(1)
+	}
 	r.inspectionRunMu.Unlock()
 	settings := r.CodexInspectionSettings()
 	rawSettings, _ := json.Marshal(settings)
@@ -92,13 +103,21 @@ func (r *Runtime) beginInspection(ctx context.Context, trigger, triggerKey strin
 		cancel()
 		r.inspectionRunMu.Lock()
 		r.inspectionCancel = nil
+		r.inspectionRunID = 0
+		if trackWaitGroup {
+			r.wait.Done()
+		}
 		r.inspectionRunMu.Unlock()
 		return nil, CodexInspectionSettings{}, store.InspectionRun{}, nil, err
 	}
+	r.inspectionRunMu.Lock()
+	r.inspectionRunID = run.ID
+	r.inspectionRunMu.Unlock()
 	release := func() {
 		cancel()
 		r.inspectionRunMu.Lock()
 		r.inspectionCancel = nil
+		r.inspectionRunID = 0
 		r.inspectionRunMu.Unlock()
 	}
 	return runCtx, settings, run, release, nil
@@ -145,16 +164,22 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 	_ = r.store.UpdateInspectionProgress(context.WithoutCancel(runCtx), run)
 	log("info", "巡检集合已准备", map[string]any{"totalFiles": run.TotalFiles, "probeSetCount": run.ProbeSetCount, "sampledCount": run.SampledCount})
 	results := r.probeInspectionAccounts(runCtx, settings, accounts)
+	cancelled := runCtx.Err() != nil
 	for _, result := range results {
+		if cancelled && result.ErrorKind == "upstream_error" && strings.Contains(strings.ToLower(result.ErrorDetail), "context canceled") {
+			continue
+		}
 		result.RunID = run.ID
 		if _, err := r.store.InsertInspectionResult(context.WithoutCancel(runCtx), result); err != nil {
 			log("error", "保存巡检结果失败", map[string]any{"error": err.Error(), "account": result.DisplayAccount})
 			continue
 		}
-		r.applyAutoBanInspectionResult(context.WithoutCancel(runCtx), result)
+		if !cancelled {
+			r.applyAutoBanInspectionResult(context.WithoutCancel(runCtx), result)
+		}
 		log(resultLogLevel(result), "账号探测完成", map[string]any{"provider": result.Provider, "fileName": result.FileName, "action": result.Action, "statusCode": result.StatusCode, "usedPercent": result.UsedPercent, "errorKind": result.ErrorKind})
 	}
-	if runCtx.Err() != nil {
+	if cancelled {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "cancelled", runCtx.Err().Error())
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
@@ -464,6 +489,10 @@ func applyXAIBilling(result store.InspectionResult, weeklyBody, monthlyBody any)
 
 	onDemandCap, hasOnDemandCap := numberFromOK(monthlyConfig, "onDemandCap", "on_demand_cap")
 	onDemandUsed, hasOnDemandUsed := numberFromOK(monthlyConfig, "onDemandUsed", "on_demand_used")
+	if !hasOnDemandUsed && hasMonthlyLimit && hasMonthlyUsed && monthlyUsed > monthlyLimit {
+		onDemandUsed = monthlyUsed - monthlyLimit
+		hasOnDemandUsed = true
+	}
 	if hasOnDemandCap && onDemandCap > 0 || hasOnDemandUsed && onDemandUsed > 0 {
 		var usedPercent *float64
 		if hasOnDemandCap && onDemandCap > 0 && hasOnDemandUsed {
@@ -483,16 +512,18 @@ func applyXAIBilling(result store.InspectionResult, weeklyBody, monthlyBody any)
 	}
 	if !hasWeeklyUsed {
 		if total, ok := numberFromOK(legacyRate, "totalRequests", "total_requests"); ok && total > 0 {
-			remaining := numberFrom(legacyRate, "remainingRequests", "remaining_requests")
-			used := (total - remaining) / total * 100
-			addWindow("weekly", "周限额", &used, firstString(legacyRate, "windowEnd", "window_end", "resetAt", "reset_at"), nil)
+			if remaining, hasRem := numberFromOK(legacyRate, "remainingRequests", "remaining_requests"); hasRem {
+				used := (total - remaining) / total * 100
+				addWindow("weekly", "周限额", &used, firstString(legacyRate, "windowEnd", "window_end", "resetAt", "reset_at"), nil)
+			}
 		}
 	}
 	if !hasGrokBuild {
 		if total, ok := numberFromOK(legacyRate, "totalGrokBuilds", "total_grok_builds"); ok && total > 0 {
-			remaining := numberFrom(legacyRate, "remainingGrokBuilds", "remaining_grok_builds")
-			used := (total - remaining) / total * 100
-			addWindow("grokbuild", "GrokBuild 使用", &used, "", nil)
+			if remaining, hasRem := numberFromOK(legacyRate, "remainingGrokBuilds", "remaining_grok_builds"); hasRem {
+				used := (total - remaining) / total * 100
+				addWindow("grokbuild", "GrokBuild 使用", &used, "", nil)
+			}
 		}
 	}
 	if payg, ok := boolFrom(legacyCredits, "payAsYouGoEnabled", "pay_as_you_go_enabled"); ok {
@@ -507,11 +538,12 @@ func applyXAIBilling(result store.InspectionResult, weeklyBody, monthlyBody any)
 		legacyRemaining, hasLegacyRemaining := numberFromOK(legacyCredits, "remainingCredits", "remaining_credits")
 		legacyReset := firstString(legacyCredits, "nextMonthlyRefresh", "next_monthly_refresh")
 		if hasLegacyLimit || hasLegacyRemaining || legacyReset != "" {
-			used := 0.0
-			if hasLegacyLimit && legacyLimit > 0 {
-				used = (legacyLimit - legacyRemaining) / legacyLimit * 100
+			var usedPtr *float64
+			if hasLegacyLimit && legacyLimit > 0 && hasLegacyRemaining {
+				used := (legacyLimit - legacyRemaining) / legacyLimit * 100
+				usedPtr = &used
 			}
-			addWindow("monthly", "月度额度", &used, legacyReset, legacyRemaining)
+			addWindow("monthly", "月度额度", usedPtr, legacyReset, legacyRemaining)
 		}
 	}
 
@@ -965,12 +997,12 @@ func (r *Runtime) probeXAI(ctx context.Context, settings CodexInspectionSettings
 	}
 	weekly, weeklyErr := r.callInspectionAPI(ctx, settings, result.AuthIndex, http.MethodGet, xaiBillingWeeklyURL, headers, nil)
 	monthly, monthlyErr := r.callInspectionAPI(ctx, settings, result.AuthIndex, http.MethodGet, xaiBillingMonthlyURL, headers, nil)
-	response := weekly
-	if weeklyErr != nil || weekly.StatusCode < 200 || weekly.StatusCode >= 300 {
-		response = monthly
-	}
 	if monthlyErr != nil && weeklyErr != nil {
 		return inspectionFailure(result, 0, "upstream_error", weeklyErr.Error())
+	}
+	response := weekly
+	if weeklyErr != nil || ((weekly.StatusCode < 200 || weekly.StatusCode >= 300) && monthlyErr == nil) {
+		response = monthly
 	}
 	result = resolveInspectionHTTPResult(result, response, settings.UsedPercentThreshold, "xai")
 	if result.ErrorKind == "healthy" || result.ErrorKind == "" {
@@ -1107,7 +1139,7 @@ func arrayValue(value any) []any {
 }
 
 func applyInspectionQuotaThreshold(result store.InspectionResult, threshold float64) store.InspectionResult {
-	if result.UsedPercent == nil || threshold >= 100 || *result.UsedPercent < threshold {
+	if result.UsedPercent == nil || threshold <= 0 || threshold > 100 || *result.UsedPercent < threshold {
 		return result
 	}
 	result.Action, result.ActionReason, result.IsQuota, result.ErrorKind = "disable", "额度达到配置阈值", true, "quota_threshold"
@@ -1218,7 +1250,7 @@ func (r *Runtime) executeAutomaticInspectionActions(ctx context.Context, runID i
 		return err
 	}
 	ids := []int64{}
-	autoBanEnabled := r.AutoBanSettings().Enabled
+	autoBanEnabled := r.autoBanEngineAllowed() && r.AutoBanSettings().Enabled
 	for _, result := range results {
 		if settings.AutoRecoverEnabled && result.Action == "enable" && result.AutoRecoverEligible {
 			if !r.autoBanBlocksInspectionRecover(result) {
@@ -1292,7 +1324,7 @@ func (r *Runtime) inspectionOwnsDisable(ctx context.Context, result store.Inspec
 func (r *Runtime) executeInspectionAction(ctx context.Context, result store.InspectionResult, automatic bool) error {
 	if automatic {
 		settings := r.AutoBanSettings()
-		if settings.Enabled && settings.DryRun {
+		if r.autoBanEngineAllowed() && settings.Enabled && settings.DryRun {
 			return fmt.Errorf("automatic account action suppressed by auto-ban dry-run")
 		}
 		r.mu.Lock()
@@ -1375,7 +1407,11 @@ func intPtr(value int) *int {
 }
 func truncateInspection(value string) string {
 	if len(value) > maxInspectionBody {
-		return value[:maxInspectionBody]
+		cut := maxInspectionBody
+		for cut > 0 && (value[cut]&0xC0) == 0x80 {
+			cut--
+		}
+		return value[:cut]
 	}
 	return value
 }

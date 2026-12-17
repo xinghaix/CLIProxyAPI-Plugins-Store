@@ -39,6 +39,7 @@ type Runtime struct {
 	store                   *store.Store
 	writer                  *ingest.Writer
 	responseObserver        *responseObserver
+	ctx                     context.Context
 	cancel                  context.CancelFunc
 	wait                    sync.WaitGroup
 	closed                  atomic.Bool
@@ -58,10 +59,12 @@ type Runtime struct {
 	inspectionSettings      CodexInspectionSettings
 	inspectionWake          chan struct{}
 	inspectionRunMu         sync.Mutex
+	inspectionRunID         int64
 	inspectionCancel        context.CancelFunc
 	autoBanMu               sync.Mutex
 	autoBanSettings         AutoBanSettings
 	autoBanWake             chan struct{}
+	autoBanEvents           chan []store.Event
 	autoBanActionMu         sync.Mutex
 	mastersMu               sync.Mutex
 	legacyAccountOpsMasters LegacyAccountOpsMasters
@@ -90,40 +93,52 @@ func New(rawConfig []byte) (*Runtime, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	runtime := &Runtime{config: cfg, store: database, cancel: cancel, started: time.Now(), masterKey: masterKey, priceWake: make(chan struct{}, 1), inspectionWake: make(chan struct{}, 1), autoBanWake: make(chan struct{}, 1), windowKeeperWake: make(chan struct{}, 1)}
-	if err := runtime.loadConnection(context.Background()); err != nil {
+	runtime := &Runtime{
+		config:           cfg,
+		store:            database,
+		ctx:              ctx,
+		cancel:           cancel,
+		started:          time.Now(),
+		masterKey:        masterKey,
+		priceWake:        make(chan struct{}, 1),
+		inspectionWake:   make(chan struct{}, 1),
+		autoBanWake:      make(chan struct{}, 1),
+		autoBanEvents:    make(chan []store.Event, 256),
+		windowKeeperWake: make(chan struct{}, 1),
+	}
+	failInit := func(err error) (*Runtime, error) {
+		cancel()
 		_ = database.Close()
 		return nil, err
+	}
+	if err := runtime.loadConnection(context.Background()); err != nil {
+		return failInit(err)
 	}
 	if err := runtime.loadPriceSync(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	if err := runtime.loadOfficialPricing(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	if err := runtime.loadLegacyAccountOpsMasters(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	if err := runtime.loadInspectionSettings(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	if err := runtime.loadAutoBanSettings(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	if err := runtime.loadWindowKeeperSettings(context.Background()); err != nil {
-		_ = database.Close()
-		return nil, err
+		return failInit(err)
 	}
 	runtime.initWindowKeeper()
 	runtime.startResponseObserver(ctx)
 	runtime.writer = ingest.NewWriter(database, cfg.QueueCapacity, cfg.BatchSize, runtime.handleCommittedUsageEvents)
 	runtime.wait.Add(1)
 	go func() { defer runtime.wait.Done(); runtime.writer.Run(ctx) }()
+	runtime.wait.Add(1)
+	go func() { defer runtime.wait.Done(); runtime.runAutoBanUsageWorker(ctx) }()
 	runtime.wait.Add(1)
 	go func() { defer runtime.wait.Done(); runtime.priceSyncLoop(ctx) }()
 	runtime.wait.Add(1)
@@ -292,6 +307,16 @@ func open(key, value []byte) ([]byte, error) {
 }
 
 func (r *Runtime) Health(ctx context.Context) map[string]any {
+	return r.healthSummary(ctx, true)
+}
+
+// IngestHealth returns read-only runtime health metadata without issuing a
+// synchronous SQLite write probe (used on hot read paths like analytics).
+func (r *Runtime) IngestHealth(ctx context.Context) map[string]any {
+	return r.healthSummary(ctx, false)
+}
+
+func (r *Runtime) healthSummary(ctx context.Context, probeWrite bool) map[string]any {
 	count, countErr := r.store.EventCount(ctx)
 	last, lastErr := r.store.LastEventAt(ctx)
 	cfg := r.Config()
@@ -313,8 +338,10 @@ func (r *Runtime) Health(ctx context.Context) map[string]any {
 		"last_write_error":        r.writer.LastError(),
 		"response_observer":       r.responseObserverHealth(),
 	}
-	if err := r.store.PingWrite(ctx); err != nil {
-		result["write_probe_error"] = err.Error()
+	if probeWrite {
+		if err := r.store.PingWrite(ctx); err != nil {
+			result["write_probe_error"] = err.Error()
+		}
 	}
 	if countErr != nil {
 		result["error"] = countErr.Error()
@@ -428,9 +455,18 @@ func (r *Runtime) RunInspection(ctx context.Context) (map[string]any, error) {
 
 // CancelInspection requests cancellation of the active local inspection.
 func (r *Runtime) CancelInspection() bool {
+	return r.CancelInspectionRun(0)
+}
+
+// CancelInspectionRun cancels the active local inspection, optionally verifying
+// that its run ID matches runID when runID > 0.
+func (r *Runtime) CancelInspectionRun(runID int64) bool {
 	r.inspectionRunMu.Lock()
 	defer r.inspectionRunMu.Unlock()
 	if r.inspectionCancel == nil {
+		return false
+	}
+	if runID > 0 && r.inspectionRunID > 0 && r.inspectionRunID != runID {
 		return false
 	}
 	r.inspectionCancel()

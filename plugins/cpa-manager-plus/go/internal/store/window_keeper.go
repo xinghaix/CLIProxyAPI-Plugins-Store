@@ -70,6 +70,8 @@ func (s *Store) ensureWindowKeeperSchema(ctx context.Context) error {
 			resp_body text
 		)`,
 		`create unique index if not exists idx_window_keeper_attempts_success on window_keeper_attempts(account_id, generation_key) where status = 'succeeded'`,
+		`create index if not exists idx_window_keeper_attempts_acct_gen on window_keeper_attempts(account_id, generation_key)`,
+		`create index if not exists idx_window_keeper_attempts_status on window_keeper_attempts(status)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
@@ -243,8 +245,18 @@ func (s *Store) ReleaseAllWindowKeeper(ctx context.Context) error {
 }
 
 func (s *Store) RequeueStartedWindowKeeper(ctx context.Context, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, "update window_keeper_accounts set not_before_ms = ? where auth_id in (select account_id from window_keeper_attempts where status = 'started' and finished_at_ms is null)", now.UnixMilli())
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "update window_keeper_accounts set not_before_ms = ? where auth_id in (select account_id from window_keeper_attempts where status = 'started' and finished_at_ms is null)", now.UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "update window_keeper_attempts set status = 'interrupted', finished_at_ms = ? where status = 'started' and finished_at_ms is null", now.UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) WindowKeeperAttemptCount(ctx context.Context, authID, generation string) (int, error) {

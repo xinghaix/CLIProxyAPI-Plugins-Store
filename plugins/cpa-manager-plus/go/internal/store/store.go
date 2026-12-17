@@ -7,16 +7,55 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+type atomicDB struct {
+	ptr atomic.Pointer[sql.DB]
+}
+
+func newAtomicDB(db *sql.DB) *atomicDB {
+	h := &atomicDB{}
+	h.ptr.Store(db)
+	return h
+}
+
+func (h *atomicDB) load() *sql.DB { return h.ptr.Load() }
+
+func (h *atomicDB) swap(next *sql.DB) *sql.DB { return h.ptr.Swap(next) }
+
+func (h *atomicDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return h.load().ExecContext(ctx, query, args...)
+}
+
+func (h *atomicDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return h.load().QueryContext(ctx, query, args...)
+}
+
+func (h *atomicDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return h.load().QueryRowContext(ctx, query, args...)
+}
+
+func (h *atomicDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	return h.load().BeginTx(ctx, opts)
+}
+
+func (h *atomicDB) Close() error {
+	if db := h.load(); db != nil {
+		return db.Close()
+	}
+	return nil
+}
+
 // Store serializes SQLite access for the local plugin runtime.
 type Store struct {
 	responseObservationsSuppressed atomic.Bool
-	db                             *sql.DB
+	repairMu                       sync.Mutex
+	db                             *atomicDB
 	path                           string
 	dsn                            string
 }
@@ -46,7 +85,7 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 			return nil, fmt.Errorf("ping sqlite: %w", err)
 		}
 	}
-	store := &Store{db: db, path: path, dsn: dsn}
+	store := &Store{db: newAtomicDB(db), path: path, dsn: dsn}
 	if err := store.migrate(ctx); err != nil {
 		if recErr := store.repair(ctx, err); recErr != nil {
 			_ = store.Close()
@@ -165,6 +204,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			updated_at_ms integer not null
 		)`,
 		`create unique index if not exists idx_action_pending_identity on account_action_candidates(auth_file_name, action_type, coalesce(auth_index, ''), coalesce(reason_code, '')) where status = 'pending'`,
+		`create index if not exists idx_action_candidates_status_seen on account_action_candidates(status, last_seen_at_ms desc)`,
+		`create index if not exists idx_action_candidates_seen on account_action_candidates(last_seen_at_ms desc)`,
 		`create table if not exists codex_inspection_runs (
 			id integer primary key autoincrement,
 			trigger_type text not null,
@@ -202,6 +243,7 @@ func (s *Store) migrate(ctx context.Context) error {
 			detail_json text,
 			created_at_ms integer not null
 		)`,
+		`create index if not exists idx_inspection_logs_run_id on codex_inspection_logs(run_id, id)`,
 		`create table if not exists inspection_disable_ownership (
 			file_name text primary key,
 			provider text,

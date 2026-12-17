@@ -75,16 +75,16 @@ func (s *Store) Candidates(ctx context.Context, status string, limit int) ([]Act
 }
 
 func (s *Store) Candidate(ctx context.Context, id int64) (ActionCandidate, error) {
-	items, err := s.Candidates(ctx, "", 500)
+	if id < 1 {
+		return ActionCandidate{}, sql.ErrNoRows
+	}
+	var row ActionCandidate
+	err := s.db.QueryRowContext(ctx, `select id,action_type,status,coalesce(provider,''),auth_file_name,coalesce(auth_index,''),coalesce(account_snapshot,''),coalesce(auth_label,''),coalesce(reason_code,''),coalesce(reason,''),coalesce(last_error,''),last_seen_at_ms from account_action_candidates where id=?`, id).
+		Scan(&row.ID, &row.ActionType, &row.Status, &row.Provider, &row.AuthFileName, &row.AuthIndex, &row.AccountSnapshot, &row.AuthLabel, &row.ReasonCode, &row.Reason, &row.LastError, &row.TriggeredAtMS)
 	if err != nil {
 		return ActionCandidate{}, err
 	}
-	for _, item := range items {
-		if item.ID == id {
-			return item, nil
-		}
-	}
-	return ActionCandidate{}, sql.ErrNoRows
+	return row, nil
 }
 
 func (s *Store) ResolveCandidate(ctx context.Context, id int64, action string) error {

@@ -191,10 +191,14 @@ func buildWindowKeeperRequestBody(settings windowkeeper.Settings) map[string]any
 type runtimeCatalog struct{ r *Runtime }
 
 func (c runtimeCatalog) List(ctx context.Context) ([]windowkeeper.AccountRef, error) {
-	if c.r.authList == nil {
+	c.r.mu.Lock()
+	authList := c.r.authList
+	authGet := c.r.authGet
+	c.r.mu.Unlock()
+	if authList == nil {
 		return nil, fmt.Errorf("authList callback not available")
 	}
-	entries, err := c.r.authList()
+	entries, err := authList()
 	if err != nil {
 		return nil, err
 	}
@@ -205,8 +209,8 @@ func (c runtimeCatalog) List(ctx context.Context) ([]windowkeeper.AccountRef, er
 		}
 		accountID := strings.TrimSpace(entry.Account)
 		plan := ""
-		if c.r.authGet != nil {
-			if rawAuth, err := c.r.authGet(entry.AuthIndex); err == nil {
+		if authGet != nil {
+			if rawAuth, err := authGet(entry.AuthIndex); err == nil {
 				parsedPlan, parsedID := windowkeeper.AuthMetadata(rawAuth.JSON)
 				if parsedPlan != "" {
 					plan = parsedPlan
@@ -338,6 +342,7 @@ func (s runtimeSender) Send(ctx context.Context, ref windowkeeper.AccountRef, se
 		}
 		return base, nil
 	}
+	const maxStreamBytes = 2 * 1024 * 1024
 	var chunks []byte
 	for {
 		if err := ctx.Err(); err != nil {
@@ -355,7 +360,14 @@ func (s runtimeSender) Send(ctx context.Context, ref windowkeeper.AccountRef, se
 			base.RespBody = err.Error()
 			return base, err
 		}
-		chunks = append(chunks, read.Payload...)
+		if len(chunks) < maxStreamBytes {
+			remaining := maxStreamBytes - len(chunks)
+			if len(read.Payload) > remaining {
+				chunks = append(chunks, read.Payload[:remaining]...)
+			} else {
+				chunks = append(chunks, read.Payload...)
+			}
+		}
 		if read.Error != "" {
 			base.Status = opened.StatusCode
 			base.Kind = windowkeeper.Classify(opened.StatusCode, windowkeeper.ErrKindRetry)

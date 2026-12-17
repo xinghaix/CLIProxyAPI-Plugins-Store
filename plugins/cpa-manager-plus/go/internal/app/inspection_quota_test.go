@@ -246,3 +246,14 @@ func TestMergeInspectionAuthMetadataDoesNotExposeCredentialValues(t *testing.T) 
 		t.Fatalf("credential leaked into display metadata = %#v", metadata)
 	}
 }
+
+func TestNormalizeAntigravityFractionPercent(t *testing.T) {
+	got, ok := normalizeAntigravityFraction("50%")
+	if !ok || got != 0.5 {
+		t.Fatalf("normalizeAntigravityFraction(\"50%%\") = %v, %v; want 0.5, true", got, ok)
+	}
+	got, ok = normalizeAntigravityFraction("1%")
+	if !ok || got != 0.01 {
+		t.Fatalf("normalizeAntigravityFraction(\"1%%\") = %v, %v; want 0.01, true", got, ok)
+	}
+}

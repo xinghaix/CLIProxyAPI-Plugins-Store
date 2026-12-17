@@ -527,17 +527,45 @@ func codexClassifiedWindows(info map[string]any) (fiveHour, secondary map[string
 	return fiveHour, secondary
 }
 
+func codexLimitSiblingFull(info, self map[string]any) bool {
+	if info == nil {
+		return false
+	}
+	for _, key := range []string{"primary_window", "primaryWindow", "secondary_window", "secondaryWindow"} {
+		other := mapValue(info[key])
+		if other == nil || &other == &self {
+			continue
+		}
+		if fmt.Sprintf("%p", other) == fmt.Sprintf("%p", self) {
+			continue
+		}
+		if reached, ok := boolFrom(other, "limit_reached", "limitReached"); ok && reached {
+			return true
+		}
+		if used, ok := numberFromOK(other, "used_percent", "usedPercent", "usage_percent", "usagePercent", "utilization"); ok && used >= 100 {
+			return true
+		}
+	}
+	return false
+}
+
 func appendCodexWindow(windows *[]map[string]any, id, kind, label string, window, info map[string]any) {
 	if window == nil {
 		return
 	}
-	limitReached, _ := boolFrom(info, "limit_reached", "limitReached")
+	parentReached, _ := boolFrom(info, "limit_reached", "limitReached")
 	allowed, hasAllowed := boolFrom(info, "allowed")
 	if !hasAllowed {
 		allowed = true
 	}
+	ownReached, _ := boolFrom(window, "limit_reached", "limitReached")
+	ownUsed, hasOwnUsed := numberFromOK(window, "used_percent", "usedPercent", "usage_percent", "usagePercent", "utilization")
+	effectiveReached := ownReached || (hasOwnUsed && ownUsed >= 100)
+	if !effectiveReached && (parentReached || !allowed) && !codexLimitSiblingFull(info, window) && !(hasOwnUsed && ownUsed < 100) {
+		effectiveReached = true
+	}
 	resetAt := inspectionResetAt(window)
-	used, hasUsed := inspectionUsedPercent(window, limitReached, allowed, resetAt)
+	used, hasUsed := inspectionUsedPercent(window, effectiveReached, !effectiveReached, resetAt)
 	var usedPtr *float64
 	if hasUsed {
 		usedPtr = &used
@@ -549,7 +577,7 @@ func appendCodexWindow(windows *[]map[string]any, id, kind, label string, window
 	if seconds, ok := numberFromOK(window, "limit_window_seconds", "limitWindowSeconds"); ok {
 		item["periodHours"] = seconds / 3600
 	}
-	if limitReached || !allowed {
+	if effectiveReached {
 		item["limitReached"] = true
 	}
 	*windows = append(*windows, item)
@@ -1019,15 +1047,18 @@ func buildAntigravitySubscription(root map[string]any) map[string]any {
 }
 
 func normalizeAntigravityFraction(value any) (float64, bool) {
+	if rawText, ok := value.(string); ok {
+		text := strings.TrimSpace(rawText)
+		if strings.HasSuffix(text, "%") {
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(text, "%")), 64)
+			if err == nil {
+				return parsed / 100, true
+			}
+			return 0, false
+		}
+	}
 	if number, ok := numberValue(value); ok {
 		return number, true
-	}
-	text := strings.TrimSpace(fmt.Sprint(value))
-	if strings.HasSuffix(text, "%") {
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(text, "%")), 64)
-		if err == nil {
-			return parsed / 100, true
-		}
 	}
 	return 0, false
 }
@@ -1214,13 +1245,13 @@ func (r *Runtime) probeCodexQuota(ctx context.Context, settings CodexInspectionS
 	}
 	result = quotaMetadata(result, metadata, windows)
 	result.UsedPercent = maxWindowUsedPercent(windows)
-	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	if len(windows) > 0 || result.PlanType != "" || subscriptionActiveUntil != nil {
 		result.ActionReason = "已读取 Codex 套餐与额度窗口"
 		if result.ErrorKind == "" {
 			result.ErrorKind = "healthy"
 		}
 	}
+	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	return result
 }
 
@@ -1249,7 +1280,6 @@ func (r *Runtime) probeClaudeQuota(ctx context.Context, settings CodexInspection
 	}
 	result = quotaMetadata(result, metadata, windows)
 	result.UsedPercent = maxWindowUsedPercent(windows)
-	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	if len(windows) > 0 || result.PlanType != "" {
 		result.ActionReason = "已读取 Claude 套餐与额度窗口"
 	} else {
@@ -1258,6 +1288,7 @@ func (r *Runtime) probeClaudeQuota(ctx context.Context, settings CodexInspection
 	if result.ErrorKind == "" {
 		result.ErrorKind = "healthy"
 	}
+	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	return result
 }
 
@@ -1293,7 +1324,6 @@ func (r *Runtime) probeKimiQuota(ctx context.Context, settings CodexInspectionSe
 	}
 	result = quotaMetadata(result, metadata, windows)
 	result.UsedPercent = maxWindowUsedPercent(windows)
-	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	if len(windows) > 0 {
 		result.ActionReason = "已读取 Kimi 额度窗口"
 	} else {
@@ -1302,6 +1332,7 @@ func (r *Runtime) probeKimiQuota(ctx context.Context, settings CodexInspectionSe
 	if result.ErrorKind == "" {
 		result.ErrorKind = "healthy"
 	}
+	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	return result
 }
 
@@ -1372,7 +1403,6 @@ func (r *Runtime) probeAntigravityQuota(ctx context.Context, settings CodexInspe
 	metadata["groups"] = groups
 	result = quotaMetadata(result, metadata, windows)
 	result.UsedPercent = maxWindowUsedPercent(windows)
-	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	if len(groups) > 0 {
 		result.ActionReason = "已读取 Antigravity 套餐与分组额度"
 	} else {
@@ -1381,5 +1411,6 @@ func (r *Runtime) probeAntigravityQuota(ctx context.Context, settings CodexInspe
 	if result.ErrorKind == "" {
 		result.ErrorKind = "healthy"
 	}
+	result = applyInspectionQuotaThreshold(result, settings.UsedPercentThreshold)
 	return result
 }

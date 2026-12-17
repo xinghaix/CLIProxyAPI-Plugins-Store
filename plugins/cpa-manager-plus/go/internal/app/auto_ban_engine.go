@@ -16,14 +16,31 @@ import (
 const autoBanActionTimeout = 15 * time.Second
 
 func (r *Runtime) handleCommittedUsageEvents(events []store.Event) {
-	if r == nil || r.closed.Load() || len(events) == 0 {
+	if r == nil || r.closed.Load() || len(events) == 0 || r.autoBanEvents == nil {
 		return
 	}
-	go func() {
-		for _, event := range events {
-			r.applyAutoBanSignal(context.Background(), autoBanSignalFromUsageEvent(event))
+	copied := append([]store.Event(nil), events...)
+	select {
+	case r.autoBanEvents <- copied:
+	default:
+		// Bounded queue prevents unbounded goroutine growth under burst traffic.
+	}
+}
+
+func (r *Runtime) runAutoBanUsageWorker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case batch := <-r.autoBanEvents:
+			for _, event := range batch {
+				if ctx.Err() != nil {
+					return
+				}
+				r.applyAutoBanSignal(ctx, autoBanSignalFromUsageEvent(event))
+			}
 		}
-	}()
+	}
 }
 
 func autoBanSignalFromUsageEvent(event store.Event) store.BanSignal {
@@ -31,9 +48,10 @@ func autoBanSignalFromUsageEvent(event store.Event) store.BanSignal {
 	if provider == "" {
 		provider = "custom"
 	}
-	kind := "oauth_auth_file"
-	if provider != "codex" && provider != "xai" {
-		kind = "custom_provider"
+	authType := strings.ToLower(strings.TrimSpace(event.AuthType))
+	kind := "custom_provider"
+	if authType == "oauth" || authType == "oauth2" || (authType == "" && strings.TrimSpace(event.AuthIndex) != "" && (provider == "codex" || provider == "xai")) {
+		kind = "oauth_auth_file"
 	}
 	headers := parseAutoBanHeaders(event.ResponseHeadersJSON)
 	return store.BanSignal{
@@ -119,7 +137,11 @@ func (r *Runtime) applyAutoBanSignal(ctx context.Context, signal store.BanSignal
 		signal.AtMS = time.Now().UnixMilli()
 	}
 	if !signal.Success {
-		signal.Capabilities, signal.FileName = r.autoBanCapabilities(signal)
+		caps, fileName := r.autoBanCapabilities(signal)
+		signal.Capabilities = caps
+		if fileName != "" {
+			signal.FileName = fileName
+		}
 	}
 	r.ensureAutoBanCooldown(ctx, signal.AccountKey)
 	result, err := r.store.ApplyAutoBanSignal(ctx, signal, settings.DryRun)
@@ -159,7 +181,8 @@ func (r *Runtime) autoBanCapabilities(signal store.BanSignal) (int, string) {
 		return 0, ""
 	}
 	for _, auth := range auths {
-		if auth.AuthIndex == signal.AuthIndex && strings.EqualFold(strings.TrimSpace(auth.Provider), signal.Provider) {
+		authProvider := strings.TrimSpace(firstNonEmpty(auth.Provider, auth.Type))
+		if auth.AuthIndex == signal.AuthIndex && strings.EqualFold(authProvider, signal.Provider) {
 			return store.AutoBanCapDisable | store.AutoBanCapEnable | store.AutoBanCapDelete, auth.Name
 		}
 	}
@@ -178,6 +201,7 @@ func (r *Runtime) ensureAutoBanCooldown(ctx context.Context, accountKey string) 
 }
 
 func (r *Runtime) scheduleAutoBan(ctx context.Context) {
+	var lastPrune time.Time
 	for {
 		settings := r.AutoBanSettings()
 		delay := time.Duration(settings.SchedulerIntervalSeconds) * time.Second
@@ -193,6 +217,10 @@ func (r *Runtime) scheduleAutoBan(ctx context.Context) {
 			timer.Stop()
 			continue
 		case <-timer.C:
+		}
+		if settings.HistoryRetentionDays > 0 && time.Since(lastPrune) >= time.Hour {
+			_ = r.store.PruneAutoBanHistory(ctx, settings.HistoryRetentionDays)
+			lastPrune = time.Now()
 		}
 		if !r.autoBanEngineAllowed() || !settings.Enabled {
 			continue
@@ -254,13 +282,17 @@ func (r *Runtime) applyAutoBanInspectionResult(ctx context.Context, result store
 		statusCode = *result.StatusCode
 	}
 	kind := "oauth_auth_file"
+	authID := firstNonEmpty(result.AuthID, result.AccountID)
+	if authID == "unknown" {
+		authID = ""
+	}
 	signal := store.BanSignal{
-		AccountKey:  store.AutoBanAccountKey(result.Provider, kind, result.AuthIndex, result.FileName, result.AccountID, ""),
+		AccountKey:  store.AutoBanAccountKey(result.Provider, kind, result.AuthIndex, result.FileName, authID, ""),
 		Provider:    strings.ToLower(strings.TrimSpace(result.Provider)),
 		AccountKind: kind,
 		FileName:    result.FileName,
 		AuthIndex:   result.AuthIndex,
-		AuthID:      result.AccountID,
+		AuthID:      authID,
 		DisplayName: result.DisplayAccount,
 		StatusCode:  statusCode,
 		ErrorKind:   result.ErrorKind,

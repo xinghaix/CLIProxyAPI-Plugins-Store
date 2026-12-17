@@ -56,6 +56,8 @@ func (s *Store) repair(ctx context.Context, cause error) error {
 	if cause != nil && !IsCorrupt(cause) {
 		return cause
 	}
+	s.repairMu.Lock()
+	defer s.repairMu.Unlock()
 	_, _ = s.db.ExecContext(ctx, `reindex`)
 	_, _ = s.db.ExecContext(ctx, `vacuum`)
 	if s.ensureWritable(ctx) == nil {
@@ -74,7 +76,10 @@ func (s *Store) repair(ctx context.Context, cause error) error {
 }
 
 func (s *Store) resetWAL(ctx context.Context) error {
-	_ = s.db.Close()
+	old := s.db.load()
+	if old != nil {
+		_ = old.Close()
+	}
 	_ = os.Remove(s.path + "-wal")
 	_ = os.Remove(s.path + "-shm")
 	db, err := sql.Open("sqlite", s.dsn)
@@ -86,7 +91,7 @@ func (s *Store) resetWAL(ctx context.Context) error {
 		_ = db.Close()
 		return err
 	}
-	s.db = db
+	s.db.swap(db)
 	return s.migrate(ctx)
 }
 

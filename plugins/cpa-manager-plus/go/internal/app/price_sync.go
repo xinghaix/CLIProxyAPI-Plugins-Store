@@ -51,6 +51,7 @@ func (r *Runtime) loadPriceSync(ctx context.Context) error {
 		return err
 	} else if ok {
 		_ = json.Unmarshal(raw, &r.priceStatus)
+		r.priceStatus.Running = false
 	}
 	return nil
 }
@@ -199,6 +200,7 @@ func (r *Runtime) pruneResolvedPriceSyncCandidates(ctx context.Context, prices m
 }
 
 func (r *Runtime) persistPriceSyncStatus(ctx context.Context, status PriceSyncStatus) error {
+	status.Running = false
 	raw, err := json.Marshal(status)
 	if err != nil {
 		return err

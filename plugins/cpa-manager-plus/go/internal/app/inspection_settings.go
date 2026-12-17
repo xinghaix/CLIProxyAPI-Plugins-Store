@@ -323,6 +323,7 @@ func (r *Runtime) UpdateCodexInspectionSettings(ctx context.Context, settings Co
 	if err := r.store.PutSetting(ctx, inspectionSettingsKey, raw); err != nil {
 		return err
 	}
+	r.mu.Lock()
 	r.inspectionMu.Lock()
 	r.inspectionSettings = normalized
 	r.config.Codex.Enabled = normalized.Enabled
@@ -330,6 +331,7 @@ func (r *Runtime) UpdateCodexInspectionSettings(ctx context.Context, settings Co
 	r.config.Codex.IntervalMinutes = normalized.Schedule.IntervalMinutes
 	r.config.Codex.AutoActionMode = normalized.AutoActionMode
 	r.inspectionMu.Unlock()
+	r.mu.Unlock()
 	r.wakeInspection()
 	return nil
 }

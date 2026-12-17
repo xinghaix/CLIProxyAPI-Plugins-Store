@@ -228,3 +228,53 @@ func TestAutoBanCooldownHeaderParserDirectStore(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoBanFailureTransitionsAndEscapedSearch(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	signal := BanSignal{
+		AccountKey: "oauth:codex:idx_a", Provider: "codex", AccountKind: "oauth_auth_file",
+		FileName: "codex_a.json", AuthIndex: "idx_a", StatusCode: 429, ErrorKind: "rate_limited",
+		Source: "usage", AtMS: 10_000, Capabilities: AutoBanCapDisable | AutoBanCapEnable,
+	}
+	res, err := database.ApplyAutoBanSignal(ctx, signal, false)
+	if err != nil || !res.ShouldExecute {
+		t.Fatalf("apply signal = %#v, err=%v", res, err)
+	}
+	// Failed cooldown_enable must NOT enter 5h cooling; must revert to flagged with cleared cooldown.
+	failedDisable, err := database.TransitionAutoBanAction(ctx, signal.AccountKey, AutoBanActionCooldownEnable, false, "cpa timeout", res.CooldownUntilMS, "system", "usage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedDisable.State != AutoBanStateFlagged || failedDisable.CooldownUntilMS != nil {
+		t.Fatalf("failed cooldown_enable state=%s cooldown=%v, want flagged/nil", failedDisable.State, failedDisable.CooldownUntilMS)
+	}
+	// Transition to cooling, then fail cooldown_expire -> must advance CooldownUntilMS by +5m backoff.
+	past := int64(1000)
+	if _, err := database.TransitionAutoBanAction(ctx, signal.AccountKey, AutoBanActionCooldownEnable, true, "", &past, "system", "usage"); err != nil {
+		t.Fatal(err)
+	}
+	failedExpire, err := database.TransitionAutoBanAction(ctx, signal.AccountKey, "cooldown_expire", false, "cpa 502", nil, "system", "scheduler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedExpire.State != AutoBanStateCooling || failedExpire.CooldownUntilMS == nil || *failedExpire.CooldownUntilMS <= past {
+		t.Fatalf("failed cooldown_expire did not back off: state=%s cooldown=%v", failedExpire.State, failedExpire.CooldownUntilMS)
+	}
+	// LIKE wildcard escaping: '_' must not match arbitrary single character.
+	if _, err := database.ApplyAutoBanSignal(ctx, BanSignal{
+		AccountKey: "oauth:codex:idxXa", Provider: "codex", AccountKind: "oauth_auth_file",
+		FileName: "codexXa.json", AuthIndex: "idxXa", StatusCode: 429, ErrorKind: "rate_limited",
+		Source: "usage", AtMS: 20_000, Capabilities: AutoBanCapDisable,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	found, err := database.ListAutoBanAccounts(ctx, "", "", "codex_a", 50)
+	if err != nil || len(found) != 1 || found[0].FileName != "codex_a.json" {
+		t.Fatalf("escaped LIKE search returned %#v (err=%v)", found, err)
+	}
+}

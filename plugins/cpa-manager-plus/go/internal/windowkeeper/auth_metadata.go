@@ -33,11 +33,17 @@ func AuthMetadata(document json.RawMessage) (planType, accountID string) {
 		for _, key := range []string{"id_token", "idToken"} {
 			if token, ok := scope[key].(string); ok {
 				claims := decodeJWTClaims(token)
-				if planType == "" {
-					planType = firstString(claims, "plan_type", "planType", "chatgpt_plan_type")
+				claimScopes := []map[string]any{claims}
+				if nested, ok := claims["https://api.openai.com/auth"].(map[string]any); ok {
+					claimScopes = append(claimScopes, nested)
 				}
-				if accountID == "" {
-					accountID = firstString(claims, "chatgpt_account_id", "chatgptAccountId", "account_id")
+				for _, cs := range claimScopes {
+					if planType == "" {
+						planType = firstString(cs, "plan_type", "planType", "chatgpt_plan_type")
+					}
+					if accountID == "" {
+						accountID = firstString(cs, "chatgpt_account_id", "chatgptAccountId", "account_id")
+					}
 				}
 			}
 		}

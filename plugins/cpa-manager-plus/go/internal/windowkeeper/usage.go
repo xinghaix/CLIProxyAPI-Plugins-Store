@@ -3,6 +3,7 @@ package windowkeeper
 import (
 	"encoding/json"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +129,7 @@ func Mismatch(group string, windows []Window) string {
 	if len(extra) == 0 && len(missing) == 0 {
 		return ""
 	}
+	sort.Strings(extra)
 	return "extra=" + strings.Join(extra, ",") + ";missing=" + strings.Join(missing, ",")
 }
 
@@ -201,13 +203,31 @@ func additionalWindows(root map[string]any, now time.Time) []Window {
 
 func windowsFromLimit(limitID string, info map[string]any, modelName string, now time.Time) []Window {
 	parentReached := truth(info, "limit_reached", "limitReached") || !boolDefault(info, true, "allowed")
-	var out []Window
+	type rawSlot struct {
+		slot    string
+		raw     map[string]any
+		used    float64
+		hasUsed bool
+	}
+	var slots []rawSlot
+	anyChildFull := false
 	for _, slot := range []string{"primary", "secondary"} {
 		raw := object(info, slot+"_window", slot+"Window", slot)
 		if raw == nil {
 			continue
 		}
-		out = append(out, oneWindow(limitID, slot, raw, parentReached, modelName, now))
+		used, hasUsed := number(raw, "used_percent", "usedPercent", "usage_percent", "usagePercent", "utilization")
+		if truth(raw, "limit_reached", "limitReached") || (hasUsed && used >= 100) {
+			anyChildFull = true
+		}
+		slots = append(slots, rawSlot{slot: slot, raw: raw, used: used, hasUsed: hasUsed})
+	}
+	var out []Window
+	for _, item := range slots {
+		// Parent limit_reached fires when any child window is exhausted; never
+		// taint a sibling window that explicitly reports remaining quota (<100%).
+		applyParent := parentReached && !anyChildFull && !(item.hasUsed && item.used < 100)
+		out = append(out, oneWindow(limitID, item.slot, item.raw, applyParent, modelName, now))
 	}
 	return out
 }

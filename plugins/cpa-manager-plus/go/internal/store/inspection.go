@@ -352,19 +352,32 @@ func (s *Store) inspectionLogs(ctx context.Context, runID int64) ([]InspectionLo
 }
 
 func (s *Store) AcknowledgeInspectionResults(ctx context.Context, runID int64, resultIDs []int64) (map[string]any, error) {
-	if _, err := s.InspectionDetail(ctx, runID); err != nil {
+	var runStatus string
+	if err := s.db.QueryRowContext(ctx, `select status from codex_inspection_runs where id=?`, runID).Scan(&runStatus); err != nil {
 		return nil, err
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		update codex_inspection_results
+		set executed_action='acknowledge', action_status='acknowledged', action_error=null
+		where run_id=? and id=?
+			and action in ('review', 'reauth')
+			and coalesce(action_status, 'pending') in ('pending', 'failed', 'needs_review')
+			and exists (select 1 from codex_inspection_runs where id=? and status='completed')`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
 	outcomes := make([]map[string]any, 0, len(resultIDs))
 	for _, resultID := range resultIDs {
-		result, err := s.db.ExecContext(ctx, `
-			update codex_inspection_results
-			set executed_action='acknowledge', action_status='acknowledged', action_error=null
-			where run_id=? and id=?
-				and action in ('review', 'reauth')
-				and coalesce(action_status, 'pending') in ('pending', 'failed', 'needs_review')
-				and exists (select 1 from codex_inspection_runs where id=? and status='completed')`, runID, resultID, runID)
+		result, err := stmt.ExecContext(ctx, runID, resultID, runID)
 		if err != nil {
 			return nil, err
 		}
@@ -374,6 +387,9 @@ func (s *Store) AcknowledgeInspectionResults(ctx context.Context, runID int64, r
 			outcome["error"] = "result is not eligible for acknowledgement"
 		}
 		outcomes = append(outcomes, outcome)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 
 	detail, err := s.InspectionDetail(ctx, runID)

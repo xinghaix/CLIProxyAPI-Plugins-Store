@@ -7,16 +7,10 @@ import (
 	"strings"
 )
 
-func Completion(chunks []byte) (bool, string) {
-	// Host/stream payloads may arrive HTML-escaped (&#34;); unescape so JSON
-	// events parse and successful completed+text streams are not false failures.
-	if len(chunks) > 0 {
-		chunks = []byte(NormalizeDetailText(string(chunks)))
-	}
-	completed := false
-	failed := false
+func parseCompletion(chunks []byte) (completed bool, failed bool, seenEvents bool, excerpt string) {
 	var deltas, final strings.Builder
 	forEachSSEDataJSON(chunks, func(event map[string]any) {
+		seenEvents = true
 		eventType, _ := event["type"].(string)
 		switch eventType {
 		case "response.completed":
@@ -34,7 +28,18 @@ func Completion(chunks []byte) (bool, string) {
 	if deltas.Len() > 0 {
 		text = deltas.String()
 	}
-	excerpt := strings.TrimSpace(text)
+	return completed, failed, seenEvents, strings.TrimSpace(text)
+}
+
+func Completion(chunks []byte) (bool, string) {
+	completed, failed, seenEvents, excerpt := parseCompletion(chunks)
+	if !seenEvents && len(chunks) > 0 {
+		// Host/stream payloads may arrive HTML-escaped (&#34;); only unescape as
+		// a fallback when raw JSON did not parse so literal &quot; in output text
+		// cannot break valid JSON frames.
+		normalized := []byte(NormalizeDetailText(string(chunks)))
+		completed, failed, _, excerpt = parseCompletion(normalized)
+	}
 	return completed && !failed && excerpt != "", excerpt
 }
 

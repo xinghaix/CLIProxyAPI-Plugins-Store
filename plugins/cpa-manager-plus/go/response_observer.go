@@ -10,7 +10,9 @@ import (
 // Observers always return an empty modification: malformed/unsupported telemetry
 // must never fail the model request, replace headers, or drop a streaming chunk.
 func handleResponseObservation(method string, raw []byte) ([]byte, error) {
-	runtime := currentRuntime()
+	runtimeState.RLock()
+	defer runtimeState.RUnlock()
+	runtime := runtimeState.runtime
 	const maxObservationEnvelope = 8 << 20
 	canObserve := runtime != nil && len(raw) <= maxObservationEnvelope
 	if runtime != nil && len(raw) > maxObservationEnvelope {

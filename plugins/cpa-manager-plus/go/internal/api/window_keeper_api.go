@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/app"
@@ -38,17 +39,24 @@ func handleWindowKeeperRoute(ctx context.Context, runtime *app.Runtime, method, 
 		}
 		return jsonResponse(http.StatusOK, map[string]any{"accounts": accounts})
 
-	case method == http.MethodPut && (path == "/v0/management/window-keeper/accounts/override" || strings.HasPrefix(path, "/v0/management/window-keeper/accounts/")):
+	case method == http.MethodPut && (path == "/v0/management/window-keeper/accounts/override" || (strings.HasPrefix(path, "/v0/management/window-keeper/accounts/") && !strings.Contains(strings.TrimPrefix(path, "/v0/management/window-keeper/accounts/"), "/"))):
 		var request struct {
 			AuthID  string `json:"auth_id"`
 			Enabled string `json:"enabled"`
 			Model   string `json:"model"`
 		}
-		if len(body) > 0 {
-			_ = json.Unmarshal(body, &request)
+		if len(body) > 0 && string(body) != "{}" {
+			if err := json.Unmarshal(body, &request); err != nil {
+				return jsonResponse(http.StatusBadRequest, map[string]any{"error": "invalid override payload"})
+			}
 		}
 		if request.AuthID == "" && strings.HasPrefix(path, "/v0/management/window-keeper/accounts/") && path != "/v0/management/window-keeper/accounts/override" {
-			request.AuthID = strings.TrimPrefix(path, "/v0/management/window-keeper/accounts/")
+			rawID := strings.TrimPrefix(path, "/v0/management/window-keeper/accounts/")
+			if unescaped, err := url.PathUnescape(rawID); err == nil {
+				request.AuthID = unescaped
+			} else {
+				request.AuthID = rawID
+			}
 		}
 		if strings.TrimSpace(request.AuthID) == "" {
 			return jsonResponse(http.StatusBadRequest, map[string]any{"error": "auth_id is required"})
@@ -120,8 +128,11 @@ func extractAuthID(path, prefix, suffix string, body []byte) string {
 		return strings.TrimSpace(request.AuthID)
 	}
 	if strings.HasPrefix(path, prefix) && strings.HasSuffix(path, suffix) {
-		trimmed := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
-		return strings.Trim(trimmed, "/")
+		trimmed := strings.Trim(strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix), "/")
+		if unescaped, err := url.PathUnescape(trimmed); err == nil {
+			return strings.TrimSpace(unescaped)
+		}
+		return strings.TrimSpace(trimmed)
 	}
 	return ""
 }

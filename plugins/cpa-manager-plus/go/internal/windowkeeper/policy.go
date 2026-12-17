@@ -11,7 +11,7 @@ func Delay(attempt int, base, max time.Duration, unit float64) time.Duration {
 	}
 	delay := base
 	for i := 1; i < attempt; i++ {
-		if delay > max/2 {
+		if max > 0 && delay > max/2 {
 			delay = max
 			break
 		}
