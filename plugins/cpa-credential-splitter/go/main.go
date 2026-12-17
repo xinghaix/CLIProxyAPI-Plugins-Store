@@ -29,10 +29,10 @@ static void free_host_buffer(void* ptr, size_t len) {
 import "C"
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +44,7 @@ import (
 const (
 	pluginName   = "cpa-credential-splitter"
 	resourcePath = "/split"
+	actionPath   = "/cpa-credential-splitter/split"
 	abiVersion   = 1
 )
 
@@ -73,7 +74,12 @@ type metadata struct {
 type capabilities struct {
 	ManagementAPI bool `json:"management_api"`
 }
+type managementRoute struct {
+	Method string
+	Path   string
+}
 type managementRegistration struct {
+	Routes    []managementRoute    `json:"routes"`
 	Resources []managementResource `json:"resources,omitempty"`
 }
 type managementResource struct {
@@ -85,8 +91,8 @@ type managementRequest struct {
 	Method  string      `json:"Method"`
 	Path    string      `json:"Path"`
 	Headers http.Header `json:"Headers"`
-	Query   url.Values  `json:"Query"`
-	Body    []byte      `json:"Body"`
+
+	Body []byte `json:"Body"`
 }
 type managementResponse struct {
 	StatusCode int         `json:"StatusCode"`
@@ -160,7 +166,9 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	case "plugin.register", "plugin.reconfigure":
 		return okEnvelope(registration{SchemaVersion: 1, Metadata: metadata{Name: pluginName, Version: pluginVersion, Author: "JemmyIndex", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store", ConfigFields: []any{}}, Capabilities: capabilities{ManagementAPI: true}})
 	case "management.register":
-		return okEnvelope(managementRegistration{Resources: []managementResource{{Path: resourcePath, Menu: "Credential Import", Description: "Extracts JSON credentials from mixed text and optionally imports them into CPA's local auth directory."}}})
+		return okEnvelope(managementRegistration{
+			Routes:    []managementRoute{{Method: http.MethodPost, Path: actionPath}},
+			Resources: []managementResource{{Path: resourcePath, Menu: "Credential Import", Description: "Extracts JSON credentials from mixed text and optionally imports them into CPA's local auth directory."}}})
 	case "management.handle":
 		return handleManagement(request)
 	default:
@@ -175,16 +183,27 @@ func handleManagement(raw []byte) ([]byte, error) {
 			return nil, fmt.Errorf("decode management request: %w", err)
 		}
 	}
-	input, err := requestOptions(req)
-	if err != nil {
-		return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}))
-	}
-	if strings.TrimSpace(input.Text) == "" {
+	// The unsigned resource route must never process input or write files.
+	if req.Method == http.MethodGet {
 		return okEnvelope(htmlResponse(http.StatusOK, usagePage()))
+	}
+	if req.Method != http.MethodPost || req.Path != "/v0/management"+actionPath {
+		return okEnvelope(jsonResponse(http.StatusMethodNotAllowed, map[string]string{"error": "Invalid route"}))
+	}
+	var input splitRequest
+	if json.Unmarshal(req.Body, &input) != nil || strings.TrimSpace(input.Text) == "" {
+		return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]string{"error": "请粘贴内容 / Paste content first."}))
 	}
 	records, err := credentials.ParseSections(input.Text)
 	if err != nil {
 		return okEnvelope(jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}))
+	}
+	if input.Import {
+		// Repeated imports must not overwrite earlier batches.
+		batch := rand.Text()
+		for i := range records {
+			records[i].Name = batch + "-" + records[i].Name
+		}
 	}
 	result := splitResult{Count: len(records), Records: credentials.Summary(records), Notice: "Credentials are imported only when import=true. No external upload is performed."}
 	if input.WriteFiles {
@@ -207,30 +226,6 @@ func handleManagement(raw []byte) ([]byte, error) {
 	return okEnvelope(jsonResponse(http.StatusOK, result))
 }
 
-func requestOptions(req managementRequest) (splitRequest, error) {
-	var input splitRequest
-	if len(req.Body) > 0 {
-		if err := json.Unmarshal(req.Body, &input); err != nil {
-			return input, fmt.Errorf("body must be JSON with a text field")
-		}
-	}
-	if req.Query != nil {
-		if input.Text == "" {
-			input.Text = req.Query.Get("text")
-		}
-		if input.OutputDir == "" {
-			input.OutputDir = req.Query.Get("output_dir")
-		}
-		if raw := strings.TrimSpace(req.Query.Get("write_files")); raw != "" {
-			input.WriteFiles = strings.EqualFold(raw, "true") || raw == "1"
-		}
-		if raw := strings.TrimSpace(req.Query.Get("import")); raw != "" {
-			input.Import = strings.EqualFold(raw, "true") || raw == "1"
-		}
-	}
-	return input, nil
-}
-
 type hostAuthSaveRequest struct {
 	Name string          `json:"name"`
 	JSON json.RawMessage `json:"json"`
@@ -245,7 +240,7 @@ func importRecords(records []credentials.Record) ([]string, error) {
 		}
 		result, err := callHost("host.auth.save", hostAuthSaveRequest{Name: record.Name, JSON: raw})
 		if err != nil {
-			return nil, fmt.Errorf("import section %d: %w", record.Index, err)
+			return nil, fmt.Errorf("第 %d 条保存失败 / Could not save record %d", record.Index, record.Index)
 		}
 		var saved struct {
 			Name string `json:"name"`
@@ -349,11 +344,11 @@ func usagePage() []byte {
 body{margin:0;padding:28px;background:#f7f8fa;color:#1f2937}
 main{max-width:980px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;box-shadow:0 12px 36px rgba(15,23,42,.08)}
 h1{margin:0 0 8px;font-size:26px}p{color:#667085;line-height:1.6}
-textarea{display:block;width:100%;min-height:360px;box-sizing:border-box;resize:vertical;border:1px solid #d0d5dd;border-radius:12px;padding:14px;background:#fcfcfd;color:inherit;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
-textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+input,textarea{display:block;width:100%;min-height:360px;box-sizing:border-box;resize:vertical;border:1px solid #d0d5dd;border-radius:12px;padding:14px;background:#fcfcfd;color:inherit;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
+input{min-height:0;margin:6px 0 16px;padding:10px 14px;max-width:440px}input:focus,textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
 .actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}.button{border:0;border-radius:999px;padding:10px 18px;font-weight:600;cursor:pointer}.button:disabled{opacity:.55;cursor:not-allowed}.preview{background:#eef2ff;color:#3730a3}.import{background:#2563eb;color:#fff}
 pre{margin:18px 0 0;padding:14px;border-radius:12px;background:#101828;color:#d1e9ff;white-space:pre-wrap;overflow:auto;min-height:48px}.error{color:#b42318;background:#fef3f2;padding:10px 12px;border-radius:10px;margin-top:14px}.hint{font-size:13px}
-@media (prefers-color-scheme:dark){body{background:#111827;color:#f9fafb}main{background:#1f2937;border-color:#374151}textarea{background:#111827;border-color:#4b5563}}
+@media (prefers-color-scheme:dark){body{background:#111827;color:#f9fafb}main{background:#1f2937;border-color:#374151}input,textarea{background:#111827;border-color:#4b5563}}
 </style>
 </head>
 <body>
@@ -361,7 +356,9 @@ pre{margin:18px 0 0;padding:14px;border-radius:12px;background:#101828;color:#d1
 <h1>认证文件导入 / Credential Importer</h1>
 <p>把包含认证 JSON 的文本粘贴到下面。支持日志、Markdown、代码块、连续 JSON、对象数组和“第1张”这类编号内容。</p>
 <p class="hint">预览只解析不导入。点击导入后，凭证会保存到 CPA 本地认证目录。</p>
-<textarea id="input" spellcheck="false" placeholder="把认证内容粘贴到这里…&#10;Paste credential content here…"></textarea>
+<label for="key">CPA 管理密钥 / Management key</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false">
+<textarea aria-label="认证文本 / Credential text" autocomplete="off" id="input" spellcheck="false" placeholder="把认证内容粘贴到这里…&#10;Paste credential content here…"></textarea>
 <div class="actions">
 <button class="button preview" id="preview" type="button">预览拆分 / Preview</button>
 <button class="button import" id="import" type="button">导入 CPA / Import to CPA</button>
@@ -371,18 +368,30 @@ pre{margin:18px 0 0;padding:14px;border-radius:12px;background:#101828;color:#d1
 </main>
 <script>
 const input=document.getElementById('input'), preview=document.getElementById('preview'), importer=document.getElementById('import'), result=document.getElementById('result'), error=document.getElementById('error');
+const keyField=document.getElementById('key');
+const resource='/v0/resource/plugins/cpa-credential-splitter/split';
+const endpoint=location.pathname.slice(0,-resource.length)+'/v0/management/cpa-credential-splitter/split';
 async function run(importMode){
+  if(!location.pathname.endsWith(resource)){error.hidden=false;error.textContent='请从插件菜单打开 / Open from the plugin menu.';return;}
+  if(!keyField.value.trim()){error.hidden=false;error.textContent='请输入 CPA 管理密钥 / Enter the CPA management key.';keyField.focus();return;}
   const text=input.value.trim();
   if(!text){error.hidden=false;error.textContent='请先粘贴内容 / Paste content first.';return;}
-  error.hidden=true; preview.disabled=true; importer.disabled=true; result.textContent='处理中 / Processing…';
+  error.hidden=true; input.disabled=keyField.disabled=preview.disabled=importer.disabled=true; result.textContent='处理中 / Processing…';
   try{
-    const response=await fetch(window.location.pathname,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text,import:importMode})});
-    const body=await response.text();
-    let parsed; try{parsed=JSON.parse(body)}catch{parsed={raw:body}};
-    if(!response.ok){throw new Error(parsed.error||parsed.message||body||('HTTP '+response.status));}
-    result.textContent=JSON.stringify(parsed,null,2);
+    const response=await fetch(endpoint,{method:'POST',mode:'same-origin',redirect:'error',cache:'no-store',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+keyField.value.trim()},
+      body:JSON.stringify({text,import:importMode})});
+    if(response.status===401||response.status===403) throw new Error('请检查管理密钥和权限 / Check your management key and permissions.');
+    if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('管理接口不可用 / Management API unavailable (HTTP '+response.status+')');
+    const parsed=await response.json();
+    if(!response.ok) throw new Error(parsed.error||('HTTP '+response.status));
+    if(!Array.isArray(parsed.records)||(importMode&&!Array.isArray(parsed.imported))) throw new Error('无效响应 / Invalid response');
+    result.textContent=importMode
+      ? '已导入 / Imported: '+parsed.imported.length+'\n'+parsed.imported.join('\n')
+      : '已拆分 / Found: '+parsed.count+'\n'+parsed.records.map(r=>r.index+'. '+r.keys.join(', ')).join('\n');
+    if(importMode){input.value='';keyField.value='';}
   }catch(cause){error.hidden=false;error.textContent=cause instanceof Error?cause.message:String(cause);result.textContent='';}
-  finally{preview.disabled=false; importer.disabled=false;}
+  finally{input.disabled=keyField.disabled=preview.disabled=importer.disabled=false;}
 }
 preview.addEventListener('click',()=>run(false)); importer.addEventListener('click',()=>run(true));
 </script>
