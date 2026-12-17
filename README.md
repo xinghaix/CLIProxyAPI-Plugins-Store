@@ -6,14 +6,32 @@
 
 ## 可用插件
 
-| 插件 | 说明 |
-|------|------|
-| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | 实验版：按多凭证和模型通配规则恢复流式或非流式的串行、并行工具调用的 Thinking 签名块，已在 CPA v8.1.27 验证。 |
-| [developer-role-normalizer](plugins/developer-role-normalizer/) | 将不兼容上游里的 `developer` 消息角色转换为 `system`，主要面向 DeepSeek 等 OpenAI-compatible provider。 |
-| [cpa-manager-plus](plugins/cpa-manager-plus/) | 在 CPA 管理端提供 Manager Plus 风格的仪表盘、用量分析、请求监控、账号巡检、Codex 额度窗口保活与配置页，并在本地 Runtime 运行。 |
-| [cpa-credential-splitter](plugins/cpa-credential-splitter/) | 从混杂文本中提取 JSON 凭证对象或对象数组，并可通过 CPA 本地回调导入认证目录。 |
-| [codex-oauth-base-url](plugins/codex-oauth-base-url/) | 改写 Codex OAuth（ChatGPT 订阅账号）凭据的上游 base URL，让 Codex 账号指向自建或第三方上游，无需修改 CPA 源码。只影响推理请求；登录与 token 刷新仍走 `auth.openai.com` 固定地址。 |
-| [cursor-oauth](plugins/cursor-oauth/) | 将用户授权的 Cursor 订阅账号接入 OpenAI 兼容的 `/v1/chat/completions` 接口，支持思考过程透传（`reasoning_content`）、纯文本约束注入、会话检查点复用与官方图标。 |
+| 插件 | 版本 | 交互形态 | 最低 CPA 版本 | 说明 |
+|------|------|----------|---------------|------|
+| [anthropic-relay-compat](plugins/anthropic-relay-compat/README.md) | `0.3.5` | 内置管理页 | `v8.1.27+` | 实验版：跨下游协议（Claude / OpenAI Chat & Responses / Gemini）恢复上游 Anthropic Messages 工具调用的签名思考块，支持滑动 TTL、LRU 缓存、禁用凭证预配与内置管理控制台。 |
+| [cpa-manager-plus](plugins/cpa-manager-plus/README.md) | `0.5.51` | 内置管理页（Vue） | `v7.2.103+` | 同进程本地 Runtime（SQLite），在 CPA 管理端提供仪表盘、请求监控、OAuth 凭证与配额、模型单价同步、Codex 额度窗口保活、账号处置与巡检（四语 + 浅/暗主题）。 |
+| [cursor-oauth](plugins/cursor-oauth/README.md) | `0.6.3` | 内置管理页 + 执行器 | `v7.2.46+` | 将用户授权的 Cursor 订阅账号接入 OpenAI 兼容 `/v1/chat/completions`，支持思考流透传（`reasoning_content`）、纯文本约束注入、会话检查点复用与内置用量/模型管理页。 |
+| [cpa-credential-splitter](plugins/cpa-credential-splitter/README.md) | `0.2.0` | 内置管理页 | `v7.2.46+` | 从编号、日志、Markdown 代码块等混杂文本中智能提取 JSON 凭证对象或数组，支持预览核对后批量导入 CPA 本地认证目录。 |
+| [codex-oauth-base-url](plugins/codex-oauth-base-url/README.md) | `0.1.1` | CPA 配置表单 | `v7.2.46+` | 改写 Codex OAuth（ChatGPT 订阅账号）凭据的上游 base URL（支持全局与单文件覆盖），仅影响推理端点，登录与刷新保持 `auth.openai.com` 不变。 |
+| [developer-role-normalizer](plugins/developer-role-normalizer/README.md) | `0.3.9` | CPA 配置表单 | `v7.2.46+` | 将不兼容上游（如 DeepSeek）的 `developer` 消息角色单遍改写为 `system`，默认保守匹配 `openai/codex` + `deepseek`。 |
+
+## 插件预览速览
+
+| [CPA Manager Plus](plugins/cpa-manager-plus/README.md) · 仪表盘与用量分析 | [CPA Manager Plus](plugins/cpa-manager-plus/README.md) · OAuth 凭证与配额 |
+| :---: | :---: |
+| ![CPA Manager Plus 仪表盘](plugins/cpa-manager-plus/assets/previews/dashboard-zh.png) | ![CPA Manager Plus OAuth 凭证](plugins/cpa-manager-plus/assets/previews/credentials-zh.png) |
+
+| [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.md) · 运行概览与实时诊断 | [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.md) · 规则编辑与模拟器 |
+| :---: | :---: |
+| ![Anthropic Relay Compat 运行概览](plugins/anthropic-relay-compat/assets/previews/overview-zh.png) | ![Anthropic Relay Compat 规则与模拟器](plugins/anthropic-relay-compat/assets/previews/rules-zh.png) |
+
+| [Cursor OAuth](plugins/cursor-oauth/README.md) · 内置管理控制台 | [CPA Credential Importer](plugins/cpa-credential-splitter/README.md) · 混杂文本预览拆分 |
+| :---: | :---: |
+| ![Cursor OAuth 管理页](plugins/cursor-oauth/assets/previews/management-zh.png) | ![CPA Credential Importer 预览拆分](plugins/cpa-credential-splitter/assets/previews/preview-split.png) |
+
+| [Codex OAuth Base URL](plugins/codex-oauth-base-url/README.md) · 上游改写与回落架构 | [Developer Role Normalizer](plugins/developer-role-normalizer/README.md) · 角色规范化流水线 |
+| :---: | :---: |
+| ![Codex OAuth Base URL 架构图](plugins/codex-oauth-base-url/assets/previews/architecture-zh.png) | ![Developer Role Normalizer 架构图](plugins/developer-role-normalizer/assets/previews/architecture-zh.png) |
 
 ## 推荐安装入口
 
@@ -198,11 +216,13 @@ PY
 
 ## 详细文档
 
-- [registry / CDN 分发策略](docs/registry-schema-strategy.md)
-- [Registry / CDN distribution strategy](docs/registry-schema-strategy.en.md)
-- [developer-role-normalizer](plugins/developer-role-normalizer/)
-- [cpa-manager-plus](plugins/cpa-manager-plus/)
-- [codex-oauth-base-url](plugins/codex-oauth-base-url/)
+- [registry / CDN 分发策略](docs/registry-schema-strategy.md)（[English](docs/registry-schema-strategy.en.md)）
+- [anthropic-relay-compat](plugins/anthropic-relay-compat/README.md)（[English](plugins/anthropic-relay-compat/README.en.md)）
+- [cpa-manager-plus](plugins/cpa-manager-plus/README.md)（[English](plugins/cpa-manager-plus/README.en.md)）
+- [cursor-oauth](plugins/cursor-oauth/README.md)（[English](plugins/cursor-oauth/README.en.md)）
+- [cpa-credential-splitter](plugins/cpa-credential-splitter/README.md)（[English](plugins/cpa-credential-splitter/README.en.md)）
+- [codex-oauth-base-url](plugins/codex-oauth-base-url/README.md)（[English](plugins/codex-oauth-base-url/README.en.md)）
+- [developer-role-normalizer](plugins/developer-role-normalizer/README.md)（[English](plugins/developer-role-normalizer/README.en.md)）
 
 ## License
 

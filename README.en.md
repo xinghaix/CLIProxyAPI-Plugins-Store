@@ -6,13 +6,32 @@ This is a third-party plugin store repository for [CLIProxyAPI](https://github.c
 
 ## Available plugins
 
-| Plugin | Description |
-|--------|-------------|
-| [anthropic-relay-compat](plugins/anthropic-relay-compat/) | Experimental: restores signed thinking blocks for streaming and non-streaming sequential or parallel tool calls using credential lists and model patterns. Tested with CPA v8.1.27. |
-| [developer-role-normalizer](plugins/developer-role-normalizer/) | Converts the unsupported `developer` message role to `system` for selected OpenAI-compatible providers such as DeepSeek. |
-| [cpa-manager-plus](plugins/cpa-manager-plus/) | In-process local Runtime providing Manager Plus dashboard, usage analytics, monitoring, account inspection, and Codex quota window keeper inside CPA. |
-| [codex-oauth-base-url](plugins/codex-oauth-base-url/) | Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream without patching CPA. Inference requests only; login and token refresh still use the fixed `auth.openai.com` endpoints. |
-| [cursor-oauth](plugins/cursor-oauth/) | Connects user-authorized Cursor subscription accounts to the OpenAI-compatible `/v1/chat/completions` API, with thinking stream passthrough (`reasoning_content`), system constraint injection, session checkpoint reuse, and official branding. |
+| Plugin | Version | UI Mode | Min CPA | Description |
+|--------|---------|---------|---------|-------------|
+| [anthropic-relay-compat](plugins/anthropic-relay-compat/README.en.md) | `0.3.5` | Embedded Console | `v8.1.27+` | Experimental: restores signed Anthropic thinking blocks across Claude, OpenAI Chat/Responses, and Gemini clients with sliding TTL, LRU cache, disabled-credential pre-config, and an embedded management UI. |
+| [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) | `0.5.51` | Embedded Vue SPA | `v7.2.103+` | In-process local Runtime (SQLite) delivering Dashboard, Request Monitoring, OAuth Credentials & Quota, Model Price Sync, Codex Quota Window Keeper, Auto-Ban, and Inspection inside CPA (4 locales + light/dark themes). |
+| [cursor-oauth](plugins/cursor-oauth/README.en.md) | `0.6.3` | Embedded UI + Executor | `v7.2.46+` | Bridges user-authorized Cursor subscription accounts to OpenAI-compatible `/v1/chat/completions`, with reasoning stream passthrough, constraint injection, session checkpoint reuse, and an embedded status/model console. |
+| [cpa-credential-splitter](plugins/cpa-credential-splitter/README.en.md) | `0.2.0` | Embedded UI | `v7.2.46+` | Extracts JSON credential objects and arrays from mixed text (logs, numbered lists, Markdown fences), previews every record, and batch-imports them into CPA's local auth directory. |
+| [codex-oauth-base-url](plugins/codex-oauth-base-url/README.en.md) | `0.1.1` | CPA ConfigFields | `v7.2.46+` | Rewrites the upstream base URL of Codex OAuth credentials (global or per-file) for inference endpoints only, leaving login and token refresh on `auth.openai.com`. |
+| [developer-role-normalizer](plugins/developer-role-normalizer/README.en.md) | `0.3.9` | CPA ConfigFields | `v7.2.46+` | Rewrites unsupported `developer` message roles to `system` in a single pass for selected OpenAI-compatible upstreams such as DeepSeek. |
+
+## Plugin Preview Showcase
+
+| [CPA Manager Plus](plugins/cpa-manager-plus/README.en.md) · Dashboard & Analytics | [CPA Manager Plus](plugins/cpa-manager-plus/README.en.md) · OAuth Credentials & Quota |
+| :---: | :---: |
+| ![CPA Manager Plus Dashboard](plugins/cpa-manager-plus/assets/previews/dashboard-en.png) | ![CPA Manager Plus OAuth Credentials](plugins/cpa-manager-plus/assets/previews/credentials-en.png) |
+
+| [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.en.md) · Overview & Diagnostics | [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.en.md) · Rules & Simulator |
+| :---: | :---: |
+| ![Anthropic Relay Compat Overview](plugins/anthropic-relay-compat/assets/previews/overview-en.png) | ![Anthropic Relay Compat Rules and Simulator](plugins/anthropic-relay-compat/assets/previews/rules-en.png) |
+
+| [Cursor OAuth](plugins/cursor-oauth/README.en.md) · Embedded Management UI | [CPA Credential Importer](plugins/cpa-credential-splitter/README.en.md) · Mixed-Text Split Preview |
+| :---: | :---: |
+| ![Cursor OAuth Management UI](plugins/cursor-oauth/assets/previews/management-en.png) | ![CPA Credential Importer Split Preview](plugins/cpa-credential-splitter/assets/previews/preview-split.png) |
+
+| [Codex OAuth Base URL](plugins/codex-oauth-base-url/README.en.md) · Rewrite & Fallback Architecture | [Developer Role Normalizer](plugins/developer-role-normalizer/README.en.md) · Normalization Pipeline |
+| :---: | :---: |
+| ![Codex OAuth Base URL Architecture](plugins/codex-oauth-base-url/assets/previews/architecture-en.png) | ![Developer Role Normalizer Pipeline](plugins/developer-role-normalizer/assets/previews/architecture-en.png) |
 
 ## Recommended registry entry points
 
@@ -197,11 +216,13 @@ PY
 
 ## Detailed docs
 
-- [registry / CDN 分发策略](docs/registry-schema-strategy.md)
-- [Registry / CDN distribution strategy](docs/registry-schema-strategy.en.md)
-- [developer-role-normalizer](plugins/developer-role-normalizer/)
-- [cpa-manager-plus](plugins/cpa-manager-plus/)
-- [codex-oauth-base-url](plugins/codex-oauth-base-url/)
+- [Registry / CDN distribution strategy](docs/registry-schema-strategy.en.md) ([中文](docs/registry-schema-strategy.md))
+- [anthropic-relay-compat](plugins/anthropic-relay-compat/README.en.md) ([中文](plugins/anthropic-relay-compat/README.md))
+- [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) ([中文](plugins/cpa-manager-plus/README.md))
+- [cursor-oauth](plugins/cursor-oauth/README.en.md) ([中文](plugins/cursor-oauth/README.md))
+- [cpa-credential-splitter](plugins/cpa-credential-splitter/README.en.md) ([中文](plugins/cpa-credential-splitter/README.md))
+- [codex-oauth-base-url](plugins/codex-oauth-base-url/README.en.md) ([中文](plugins/codex-oauth-base-url/README.md))
+- [developer-role-normalizer](plugins/developer-role-normalizer/README.en.md) ([中文](plugins/developer-role-normalizer/README.md))
 
 ## License
 

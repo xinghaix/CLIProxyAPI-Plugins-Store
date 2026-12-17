@@ -2,9 +2,47 @@
 
 中文 | [English](README.en.md)
 
-`cpa-manager-plus` 在 CPA 管理端提供一个侧栏菜单「CPA Manager Plus」。页面内用 Tabs 承载仪表盘、用量分析、请求监控、账号巡检、配置与健康检查。
+`cpa-manager-plus`（当前版本 `v0.5.51`）在 CPA 管理端提供一个侧栏菜单「CPA Manager Plus」，通过统一标签页承载**仪表盘、请求监控、OAuth 凭证、模型单价、额度窗口（Window Keeper）、配置与运行状态**（以及默认关闭、可在配置页开启总控的账号处置与账号巡检）。
 
-从 **0.4.0** 起，插件在 CPA 同进程内运行 **本地 Runtime**（SQLite + worker），**不再依赖外部 Manager Server / `:18317` 反向代理**。
+从 **0.4.0** 起，插件在 CPA 同进程内运行 **本地 Runtime**（SQLite + worker），**不再依赖外部 Manager Server / `:18317` 反向代理**，原生支持 **简体中文 / 繁體中文 / English / Русский** 四语切换与 CPAMC 浅色/暗色主题桥接。
+
+## 界面预览
+
+### 1. 仪表盘与用量分析（Dashboard）
+
+聚合今日与滚动 30 分钟 RPM/TPM、请求总数、成功率、预估花费、Token 构成与缓存命中率、按小时/天趋势柱状图、模型/凭证排名及渠道健康告警。
+
+![仪表盘与用量分析](assets/previews/dashboard-zh.png)
+
+### 2. 请求监控与事件流（Request Monitoring）
+
+实时追踪每次调用的来源/脱敏账号、协议（HTTP / WebSocket）、请求/计费/上游响应模型映射、推理强度与服务等级、首字/总耗时、TPS、Token 构成、缓存命中率与阶梯费用估算，支持筛选与 CSV 导出。
+
+![请求监控与事件流](assets/previews/monitoring-zh.png)
+
+### 3. OAuth 凭证与实时配额（OAuth Credentials）
+
+统一展示 Codex、Claude、Antigravity、xAI 等 OAuth 凭证的套餐、优先级、近期调用健康条、多周期配额进度条（5h / 周限额 / 分桶配额）、批量配额探测及低额度风险预警。
+
+![OAuth 凭证与实时配额](assets/previews/credentials-zh.png)
+
+### 4. 模型单价与多源同步（Model Prices）
+
+集成 5 级优先级价格目录自动同步（`models.dev` / `litellm` / `openrouter`），支持手动编辑保护（同步时自动跳过）、来源查询与单模型覆盖。
+
+![模型单价与多源同步](assets/previews/model-prices-zh.png)
+
+### 5. Codex 额度窗口保活（Window Keeper）
+
+实时观测每个 Codex 账号的 5 小时主窗口、周限额与 Code Review 窗口起止时间与锚定状态，支持全局保活策略抽屉、单账号覆盖及最近保活尝试记录追踪。
+
+![Codex 额度窗口保活](assets/previews/window-keeper-zh.png)
+
+### 6. 配置与暗色主题适配（Configuration · Dark Theme）
+
+内置 CPA 访问凭据与本地 Runtime 健康状态检测、四语切换、本地用量采集开关、账号处置/巡检配置级总控、账号处置授权及运行时元数据，自动继承 CPAMC 暗色主题。
+
+![配置页与暗色主题](assets/previews/config-dark-zh.png)
 
 ## 当前架构决策
 
@@ -14,8 +52,8 @@
 
 1. 前端归插件所有
    - 插件资源页只提供 CPA 风格的单页应用。
-   - 功能 Tab：概览、用量分析、请求监控、认证异常、账号巡检、配置、健康。
-   - 页面样式使用 CPA Management Center CSS 变量。
+   - 默认功能 Tab：仪表盘、请求监控、OAuth 凭证、模型单价、额度窗口、配置（含 Runtime 健康检测）；开启配置总控后额外展示账号处置（Auto-Ban）与账号巡检。
+   - 页面样式通过 `themeBridge.js` 继承 CPA Management Center CSS 变量（支持羊毛纸 / 纯白 / 暗色主题）。
 
 2. 后端能力内嵌在插件本地 Runtime
    - SQLite、用量接入、rollup、Codex 巡检、认证异常等由插件同进程实现。
@@ -124,11 +162,22 @@ API 请求体（内部仍由前端 `proxyCall` 发送）：
 - `/health`、`/status`
 - `/usage-service/config`
 - `/v0/management/dashboard/summary`
-- `/v0/management/model-prices`
 - `/v0/management/monitoring/analytics`
+- `/v0/management/monitoring/oauth-credentials`、`/v0/management/monitoring/account-window-usage`、`/v0/management/account-quota-probe`
+- `/v0/management/model-prices` 及 `.../usage-summary|source-lookup|sync|sync-status|sync-settings`
+- `/v0/management/window-keeper/settings|accounts|attempts|...`
+- `/v0/management/legacy-account-ops/masters`
 - `/v0/management/codex-inspection/run|runs|...`
 - `/v0/management/account-action-candidates` 及 `.../enable|ignore|resolve|auth-file`
 - `/v0/management/auto-ban/settings|rules|accounts|...`
+
+## OAuth 凭证与配额监控
+
+内置独立的「OAuth 凭证」Tab，聚合展示 Codex、Claude、Antigravity、xAI 等多渠道 OAuth 账号状态：
+
+- 按 Provider 分组筛选、按启用/禁用/可用/需关注/配额风险快速过滤，支持按剩余额度、费用、调用数或最近活跃排序。
+- 卡片内实时呈现脱敏邮箱、套餐标识、优先级、近期调用健康条与多周期剩余配额进度条（含 Antigravity 多模型桶），支持单卡刷新或一键批量探测。
+- 点击任意凭证卡片可打开配额详情抽屉，查看各时间窗口对应的本地 Token 与费用统计。
 
 ## 本地凭证健康巡检
 
@@ -169,14 +218,14 @@ Auto-Ban 默认关闭。启用后，插件会使用已落库的 usage 失败事�
 
 | Tab | 主要 endpoint |
 |-----|---------------|
-| 仪表盘 | `GET /v0/management/dashboard/summary` |
-| 请求监控 / 用量 | `POST /v0/management/monitoring/analytics` |
-| 模型单价 | `GET/PUT /v0/management/model-prices`、`GET /v0/management/model-prices/source-lookup` |
-| 认证异常 / 账号处置（总控默认关闭） | `GET/POST/DELETE .../account-action-candidates...`、`.../auto-ban/...` |
-| 账号巡检（总控默认关闭） | `GET/POST .../codex-inspection/...` |
+| 仪表盘 | `GET /v0/management/dashboard/summary`、`POST /v0/management/monitoring/analytics` |
+| 请求监控 | `POST /v0/management/monitoring/analytics` |
+| OAuth 凭证 | `GET /v0/management/monitoring/oauth-credentials`、`POST /v0/management/account-quota-probe`、`POST /v0/management/monitoring/account-window-usage` |
+| 模型单价 | `GET/PUT /v0/management/model-prices`、`GET /v0/management/model-prices/source-lookup`、`POST /v0/management/model-prices/sync` |
 | 额度窗口 | `GET/PUT /v0/management/window-keeper/...` |
-| 配置 | `GET/PUT /usage-service/config` |
-| 健康 | `GET /v0/management/cpa-manager-plus/health` |
+| 账号处置（总控默认关闭） | `GET/POST/DELETE .../account-action-candidates...`、`.../auto-ban/...` |
+| 账号巡检（总控默认关闭） | `GET/POST .../codex-inspection/...` |
+| 配置（含健康状态） | `GET/PUT /usage-service/config`、`GET/PUT /v0/management/legacy-account-ops/masters`、`GET /v0/management/cpa-manager-plus/health` |
 
 
 ## Codex 额度窗口保活（Window Keeper）
@@ -278,15 +327,15 @@ cd web && npm test
 cd ../go
 go test ./...
 go vet ./...
-nm ../cpa-manager-plus-v0.4.0.dylib | grep cliproxy_plugin_init
+nm ../cpa-manager-plus-v0.5.51.dylib | grep cliproxy_plugin_init
 ```
 
 还应检查：
 
-- `go/web-dist/index.html` 引用 `./assets/app.js` 与 `./assets/app.css`。
+- `go/web-dist/index.html` 已由 `vite-plugin-singlefile` 内联完整 JS/CSS 资源。
 - 导出符号包含 `cliproxy_plugin_init`、`cliproxyPluginCall`、`cliproxyPluginFree`。
 - 字符串扫描无 `127.0.0.1:18317` 硬依赖。
-- zip 中只包含对应平台动态库。
+- zip 中只包含对应平台动态库（及 `NOTICE`）。
 
 ## 发布
 

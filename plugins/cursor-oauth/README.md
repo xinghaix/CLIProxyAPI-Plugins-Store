@@ -9,9 +9,24 @@
 > [!IMPORTANT]
 > 本项目是非官方社区插件，与 Cursor、Anysphere、CLIProxyAPI、CPA Manager Plus 无隶属或授权关系。使用前请完整阅读 [免责声明](DISCLAIMER.md)。
 
+## 界面预览
+
+### 1. 内置管理页：账户状态、本地估算用量与宿主调度指标（浅色模式）
+
+由插件自身直接提供（CPAMC 侧边栏 **Cursor** 入口），不伪造订阅百分比，清晰展示本地估算上游 Token、最终逻辑请求统计及 CPA 宿主调度尝试指标；管理密钥仅驻留当前页面内存。
+
+![Cursor 管理页浅色模式预览](assets/previews/management-zh.png)
+
+### 2. 检查点复用指标与 OAuth 模型禁用管理（暗色模式）
+
+实时汇总进程内会话检查点命中/未命中/失效/回退字节数与平均首 Token 延迟（TTFT），并支持按账户勾选禁用指定 OAuth 模型并即时保存；页面原生支持中/英切换与系统深浅色适配。
+
+![Cursor 检查点指标与模型禁用（暗色模式）](assets/previews/management-dark-zh.png)
+
 ## 核心特性
 
 - ✅ **OpenAI Chat Completions 兼容**：标准 `/v1/chat/completions` 接口，无缝对接各类 AI 客户端
+- ✅ **内置独立管理控制台**：无需改造 CPA 或 CPAMC 前端即可查看本地估算用量、宿主调度统计、检查点指标，并按账号禁用指定 OAuth 模型
 - ✅ **思考流实时透传（Reasoning Content）**：
   - 流式响应中通过标准 `delta.reasoning_content` 实时推送模型的思考过程
   - 非流式响应中在 `message.reasoning_content` 中完整返回思考文本
@@ -46,11 +61,25 @@ cursor-oauth 插件 (C ABI 动态库: .so / .dylib / .dll)
     +-- delta.tool_calls 工具调用
 ```
 
+## 内置管理页面与接口
+
+安装并启用插件后，CPAMC 侧边栏会自动出现 **Cursor** 管理页面入口（`/v0/resource/plugins/cursor-oauth/status`），内置中/英切换与系统浅色/暗色自适应：
+
+| 功能 | 路径 | 说明 |
+|------|------|------|
+| 管理页面 | `GET /v0/resource/plugins/cursor-oauth/status` | 内置单文件管理页面，管理密钥仅保留在页面内存 |
+| 账户与指标查询 | `GET /v0/management/plugins/cursor/status` | 需 CPA 管理鉴权；返回账号状态、本地估算用量、宿主调度与检查点指标 |
+| 模型禁用更新 | `PUT /v0/management/plugins/cursor/disabled-models` | 需 CPA 管理鉴权；按 `auth_index` 更新并持久化禁用模型列表 |
+
+> **指标透明度说明**：Cursor 未公开稳定的 OAuth 订阅剩余额度接口，管理页不会伪造剩余百分比；仅展示插件进程启动后的本地估算 Token、去重后的最终逻辑请求计数与检查点统计。
+
 ## 安装与使用
+
+要求 CPA `v7.2.46+`（仅支持 schema v2 direct-install registry）。
 
 ### 方式一：通过插件商店一键安装（推荐）
 
-配置 `store-sources` 指向本仓库的 CDN registry：
+配置 `store-sources` 指向本仓库的 CDN registry（或使用 GitHub raw 备用地址 `https://raw.githubusercontent.com/xinghaix/CLIProxyAPI-Plugins-Store/main/registry-v2.json`）：
 
 ```yaml
 plugins:

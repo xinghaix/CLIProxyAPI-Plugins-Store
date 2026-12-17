@@ -9,9 +9,24 @@ Migrated from the community projects [kilolonion/cursor-cpa-plugin](https://gith
 > [!IMPORTANT]
 > This project is an unofficial community plugin and is not affiliated with or endorsed by Cursor, Anysphere, CLIProxyAPI, or CPA Manager Plus. Please read the [Disclaimer](DISCLAIMER.md) before use.
 
+## UI Previews
+
+### 1. Built-in Management Page: Account Status, Local Usage & Host Scheduler (Light Mode)
+
+Served directly by the plugin (CPAMC sidebar **Cursor** entry) without inventing fake subscription percentages; shows local estimated upstream tokens, deduplicated terminal request counts, and CPA host scheduler attempt metrics with memory-only management key handling.
+
+![Cursor management overview in light mode](assets/previews/management-en.png)
+
+### 2. Checkpoint Reuse Metrics & Per-Account Model Controls (Dark Mode)
+
+Aggregates in-process session checkpoint hits, misses, invalidations, replay/suffix bytes, and average TTFT, with per-account OAuth model disable checkboxes and native ZH/EN + light/dark support.
+
+![Cursor checkpoint metrics and disabled model controls in dark mode](assets/previews/management-dark-en.png)
+
 ## Features
 
 - ✅ **OpenAI Chat Completions Compatible**: Standard `/v1/chat/completions` endpoint compatible with any OpenAI client.
+- ✅ **Built-in Management Console**: Inspect local estimated usage, host scheduler stats, and checkpoint metrics, and disable individual OAuth models per account without modifying CPA or CPAMC.
 - ✅ **Real-Time Reasoning Stream**:
   - In streaming mode, pushes thinking steps in real time via the standard `delta.reasoning_content` field.
   - In non-streaming mode, returns complete thinking text in `message.reasoning_content`.
@@ -46,11 +61,25 @@ Stream / Non-Stream Response Processing
     +-- delta.tool_calls (tool calls)
 ```
 
+## Built-in Management UI & Endpoints
+
+Once installed and enabled, the plugin registers a **Cursor** sidebar entry (`/v0/resource/plugins/cursor-oauth/status`) with native English/Chinese switching and light/dark theme support:
+
+| Feature | Path | Notes |
+|---------|------|-------|
+| Management UI | `GET /v0/resource/plugins/cursor-oauth/status` | Embedded single-file page; keeps management key in memory only |
+| Account & Metrics Status | `GET /v0/management/plugins/cursor/status` | CPA management auth required; returns account status, local usage, host scheduler & checkpoint metrics |
+| Update Disabled Models | `PUT /v0/management/plugins/cursor/disabled-models` | CPA management auth required; updates per-`auth_index` disabled OAuth models |
+
+> **Transparency note**: Cursor does not expose a stable OAuth API for remaining subscription quota, so this page never invents a percentage — it reports only in-process estimated tokens, deduplicated terminal request counts, and checkpoint metrics since startup.
+
 ## Installation
+
+Requires CPA `v7.2.46+` (schema v2 direct-install registry only).
 
 ### Method 1: CPA Plugin Store Direct Install (Recommended)
 
-Configure `store-sources` pointing to this repository's CDN registry:
+Configure `store-sources` pointing to this repository's CDN registry (or use the GitHub raw fallback `https://raw.githubusercontent.com/xinghaix/CLIProxyAPI-Plugins-Store/main/registry-v2.json`):
 
 ```yaml
 plugins:

@@ -2,9 +2,19 @@
 
 中文 | [English](README.en.md)
 
-`developer-role-normalizer` 是一个 CPA request normalizer 插件，用于兼容不支持 `developer` 消息角色的 OpenAI-compatible 上游。插件会在 CPA 转发请求前，把命中的 `messages[*].role == "developer"` 改写为 `system`。
+`developer-role-normalizer`（当前版本 `v0.3.9`）是一个 CPA request normalizer 插件，用于兼容不支持 `developer` 消息角色的 OpenAI-compatible 上游。插件会在 CPA 转发请求前，把命中的 `messages[*].role == "developer"` 改写为 `system`。
 
 默认策略是保守的：只处理目标格式为 `openai` / `codex`，且模型名包含 `deepseek` 的请求。
+
+## 架构与配置预览
+
+### 1. Developer 角色规范化流水线
+
+![Developer 角色规范化流水线示意图](assets/previews/architecture-zh.png)
+
+### 2. CPA 配置字段与请求体改写前后对比
+
+![CPA 配置字段与请求体改写前后对比](assets/previews/config-preview-zh.png)
 
 ## 解决的问题
 
@@ -56,6 +66,8 @@ upstream OpenAI-compatible provider
 7. 未命中或 body 不符合预期时，原样返回。
 
 ## 配置
+
+插件在注册时声明了 `normalize_enabled`、`target_formats`、`model_match`、`strategy` 4 个 `ConfigFields`，可在 CPA 管理台的 **插件管理 → 编辑配置** 面板中直接修改，也可以直接编辑 `config.yaml`。
 
 ### 最小配置
 
@@ -212,7 +224,7 @@ nm developer-role-normalizer.dylib | grep cliproxy_plugin_init
 将动态库放入 CPA 插件目录，例如：
 
 ```text
-plugins/linux/amd64/developer-role-normalizer-v0.3.8.so
+plugins/linux/amd64/developer-role-normalizer-v0.3.9.so
 ```
 
 安装或升级后需要重启 CPA 进程，已加载的动态库不会热替换。

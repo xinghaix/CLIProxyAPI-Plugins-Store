@@ -2,9 +2,47 @@
 
 [中文](README.md) | English
 
-`cpa-manager-plus` adds a sidebar menu item named "CPA Manager Plus" to the CPA management UI. The page uses tabs for dashboard, usage analytics, request monitoring, account inspection, settings, and health checks.
+`cpa-manager-plus` (`v0.5.51`) adds a sidebar menu item named **CPA Manager Plus** to the CPA management UI, organizing **Dashboard, Request Monitoring, OAuth Credentials, Model Prices, Quota Windows (Window Keeper), and Configuration / Runtime Health** in a single tabbed workspace (plus config-gated Account Actions and Account Inspection).
 
-Starting with **0.4.0**, the plugin runs an in-process **local Runtime** (SQLite + workers) inside CPA. It **no longer depends on an external Manager Server or reverse proxy to `:18317`**.
+Starting with **0.4.0**, the plugin runs an in-process **local Runtime** (SQLite + workers) inside CPA. It **no longer depends on an external Manager Server or reverse proxy to `:18317`**, and natively supports **English, Simplified Chinese, Traditional Chinese, and Russian** with CPAMC light/dark theme bridging.
+
+## UI Previews
+
+### 1. Dashboard & Usage Analytics
+
+Unified KPI matrix with rolling 30-minute RPM/TPM, total requests, success rate, estimated spend, token mix & cache hit rate, hourly/daily timeline charts, model/credential rankings, and channel health alerts.
+
+![Dashboard and usage analytics](assets/previews/dashboard-en.png)
+
+### 2. Request Monitoring & Event Stream
+
+Tracks per-request source/masked account, protocol (HTTP / WebSocket), requested/billed/upstream response model mapping, reasoning effort & service tier, TTFT/total latency, TPS, token breakdown, cache hit rate, and tiered cost estimates, with filtering and CSV export.
+
+![Request monitoring and event stream](assets/previews/monitoring-en.png)
+
+### 3. OAuth Credentials & Live Quota
+
+Centralized view of Codex, Claude, Antigravity, and xAI OAuth accounts with plan badges, priority, recent-call health bars, multi-window quota progress bars (5h / weekly / multi-bucket), batch probing, and low-quota risk alerts.
+
+![OAuth credentials and live quota](assets/previews/credentials-en.png)
+
+### 4. Model Prices & Multi-Source Sync
+
+Synchronizes pricing across 5 prioritized sources (`models.dev` / `litellm` / `openrouter`) with automatic manual-override protection, per-model source lookup, and inline editing.
+
+![Model prices and multi-source sync](assets/previews/model-prices-en.png)
+
+### 5. Codex Quota Window Keeper
+
+Tracks each Codex account's 5-hour primary, weekly, and Code Review window bounds and anchor states, featuring a global policy drawer, per-account overrides, and activation attempt history.
+
+![Codex quota window keeper](assets/previews/window-keeper-en.png)
+
+### 6. Configuration & Dark Theme
+
+Manages session CPA credentials and local Runtime health checks, 4-language selection, usage collection toggle, Account Actions / Inspection master switches, account-action authorization, and Runtime metadata — seamlessly inheriting CPAMC's dark theme.
+
+![Configuration page in dark theme](assets/previews/config-dark-en.png)
 
 ## Current architecture decision
 
@@ -14,8 +52,8 @@ Correct boundary:
 
 1. The frontend belongs to the plugin
    - The plugin resource page is a CPA-style single-page app.
-   - Tabs: overview, usage analytics, request monitoring, auth exceptions, account inspection, settings, and health.
-   - Styling uses CPA Management Center CSS variables.
+   - Default tabs: Dashboard, Request Monitoring, OAuth Credentials, Model Prices, Quota Windows, and Configuration (including Runtime health check); enabling config master switches reveals Account Actions (Auto-Ban) and Account Inspection.
+   - Styling inherits CPA Management Center CSS variables via `themeBridge.js` (Parchment / Pure White / Dark themes).
 
 2. Backend capabilities live in the plugin local Runtime
    - SQLite, usage ingest, rollups, Codex inspection, and account-action handling run in-process.
@@ -124,11 +162,22 @@ API request body (still sent by frontend `proxyCall`):
 - `/health`, `/status`
 - `/usage-service/config`
 - `/v0/management/dashboard/summary`
-- `/v0/management/model-prices`
 - `/v0/management/monitoring/analytics`
+- `/v0/management/monitoring/oauth-credentials`, `/v0/management/monitoring/account-window-usage`, `/v0/management/account-quota-probe`
+- `/v0/management/model-prices` and `.../usage-summary|source-lookup|sync|sync-status|sync-settings`
+- `/v0/management/window-keeper/settings|accounts|attempts|...`
+- `/v0/management/legacy-account-ops/masters`
 - `/v0/management/codex-inspection/run|runs|...`
 - `/v0/management/account-action-candidates` and `.../enable|ignore|resolve|auth-file`
 - `/v0/management/auto-ban/settings|rules|accounts|...`
+
+## OAuth Credentials & Quota View
+
+The dedicated **OAuth Credentials** tab consolidates multi-provider OAuth accounts (Codex, Claude, Antigravity, xAI):
+
+- Filter by provider or status bucket (Enabled / Disabled / All / Available / Needs Attention / Quota Risk) and sort by remaining quota, cost, request count, or recent activity.
+- Displays masked emails, plan tiers, priorities, recent-request health sparklines, and multi-window remaining quota bars (including Antigravity multi-bucket views), with single-card refresh and batch quota probing.
+- Clicking any card opens a detail drawer correlating each quota window with local token and cost usage.
 
 ## Local credential health inspection
 
@@ -169,14 +218,14 @@ As of this branch, **Account Actions** (Auto-Ban) and **Account Inspection** are
 
 | Tab | Primary endpoint |
 |-----|------------------|
-| Dashboard | `GET /v0/management/dashboard/summary` |
-| Monitoring / usage | `POST /v0/management/monitoring/analytics` |
-| Model prices | `GET/PUT /v0/management/model-prices`, `GET /v0/management/model-prices/source-lookup` |
-| Auth exceptions / Account actions (masters off by default) | `GET/POST/DELETE .../account-action-candidates...`, `.../auto-ban/...` |
-| Account inspection (masters off by default) | `GET/POST .../codex-inspection/...` |
-| Quota windows | `GET/PUT /v0/management/window-keeper/...` |
-| Settings | `GET/PUT /usage-service/config` |
-| Health | `GET /v0/management/cpa-manager-plus/health` |
+| Dashboard | `GET /v0/management/dashboard/summary`, `POST /v0/management/monitoring/analytics` |
+| Request Monitoring | `POST /v0/management/monitoring/analytics` |
+| OAuth Credentials | `GET /v0/management/monitoring/oauth-credentials`, `POST /v0/management/account-quota-probe`, `POST /v0/management/monitoring/account-window-usage` |
+| Model Prices | `GET/PUT /v0/management/model-prices`, `GET /v0/management/model-prices/source-lookup`, `POST /v0/management/model-prices/sync` |
+| Quota Windows | `GET/PUT /v0/management/window-keeper/...` |
+| Account Actions (master off by default) | `GET/POST/DELETE .../account-action-candidates...`, `.../auto-ban/...` |
+| Account Inspection (master off by default) | `GET/POST .../codex-inspection/...` |
+| Configuration (incl. Runtime health) | `GET/PUT /usage-service/config`, `GET/PUT /v0/management/legacy-account-ops/masters`, `GET /v0/management/cpa-manager-plus/health` |
 
 
 ## Codex Quota Window Keeper
@@ -278,15 +327,15 @@ cd web && npm test
 cd ../go
 go test ./...
 go vet ./...
-nm ../cpa-manager-plus-v0.4.0.dylib | grep cliproxy_plugin_init
+nm ../cpa-manager-plus-v0.5.51.dylib | grep cliproxy_plugin_init
 ```
 
 Also check:
 
-- `go/web-dist/index.html` references `./assets/app.js` and `./assets/app.css`.
+- `go/web-dist/index.html` is bundled as a single HTML file with inlined JS/CSS by `vite-plugin-singlefile`.
 - Exported symbols include `cliproxy_plugin_init`, `cliproxyPluginCall`, and `cliproxyPluginFree`.
 - String scan has no hard dependency on `127.0.0.1:18317`.
-- The zip contains only the platform dynamic library.
+- The zip contains only the platform dynamic library (and `NOTICE`).
 
 ## Releasing
 

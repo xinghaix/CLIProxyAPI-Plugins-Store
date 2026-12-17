@@ -2,7 +2,17 @@
 
 中文 | [English](README.en.md)
 
-`codex-oauth-base-url` 是一个 CPA 认证提供者插件，用于改写 **Codex OAuth（ChatGPT 订阅账号）** 凭据的上游 base URL，让 Codex 账号可以指向自建或第三方上游，而无需修改 CPA 源码。
+`codex-oauth-base-url`（当前版本 `v0.1.1`）是一个 CPA 认证提供者插件，用于改写 **Codex OAuth（ChatGPT 订阅账号）** 凭据的上游 base URL，让 Codex 账号可以指向自建或第三方上游，而无需修改 CPA 源码。
+
+## 架构与配置预览
+
+### 1. 上游改写与无损回落架构
+
+![Codex OAuth 上游改写与无损回落架构](assets/previews/architecture-zh.png)
+
+### 2. CPA 插件管理配置表单与端点范围对照
+
+![CPA 插件管理表单与端点改写范围对照](assets/previews/config-preview-zh.png)
 
 ## 解决的问题
 
@@ -245,7 +255,7 @@ plugins:
 把动态库放入 CPA 插件目录，例如：
 
 ```text
-plugins/darwin/arm64/codex-oauth-base-url-v0.1.0.dylib
+plugins/darwin/arm64/codex-oauth-base-url-v0.1.1.dylib
 ```
 
 ## 兼容性说明
