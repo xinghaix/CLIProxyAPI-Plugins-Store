@@ -49,7 +49,22 @@ export function estimateWindowUsage(input) {
       return forecast;
     }
   }
-  if (isUsableMetrics(input?.previous)) {
+  if (isUsableMetrics(input?.previous) && hasUsage(input.previous)) {
+    if (hasCurrentUsage) {
+      const incomplete = input.previous.costComplete === false
+        || input.current.costComplete === false
+        || Number(input.previous.unpricedCalls) > 0
+        || Number(input.current.unpricedCalls) > 0;
+      const result = {
+        ...input.previous,
+        requests: Math.max(input.current.requests, input.previous.requests),
+        tokens: Math.max(input.current.tokens, input.previous.tokens),
+        cost: Math.max(input.current.cost, input.previous.cost),
+        basis: 'previous',
+      };
+      if (incomplete) result.costComplete = false;
+      return result;
+    }
     return {...input.previous, basis: 'previous'};
   }
   return null;

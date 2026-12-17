@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { setI18nLocale } from '../i18n/index.js';
 import {
+  buildConfigOverviewItems,
   createConfigFromDraft,
   formatActionLabel,
   formatActionStatusLabel,
@@ -129,5 +130,14 @@ describe('inspection labels and schedule formatting', () => {
     });
     expect(errors.targetTypes).toMatch(/provider/i);
     expect(errors.workers).toMatch(/integer/i);
+  });
+
+  it('formats all 7 providers accurately in config overview instead of labeling non-xAI as Codex', () => {
+    setI18nLocale('en');
+    const allItems = buildConfigOverviewItems({ targetTypes: ['codex', 'xai', 'claude', 'kimi', 'antigravity', 'gemini-cli', 'vertex'] }, 'Every 60m');
+    expect(allItems.find((i) => i.key === 'providers')?.value).toBe('All');
+
+    const subsetItems = buildConfigOverviewItems({ targetTypes: ['claude', 'kimi', 'vertex'] }, 'Every 60m');
+    expect(subsetItems.find((i) => i.key === 'providers')?.value).toBe('Claude + Kimi + Vertex');
   });
 });

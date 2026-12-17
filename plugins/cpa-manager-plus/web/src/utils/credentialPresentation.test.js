@@ -155,4 +155,10 @@ describe('credentialPresentation', () => {
     expect(localizeAuthStatus('expired', t)).toBe('Expired');
     expect(localizeAuthStatus('weird_code', t)).toBe('Needs attention');
   });
+
+  it('never formats sub-1% positive remaining quota as bare 0%', () => {
+    expect(formatRemainingPercent(0.4, 'Depleted')).toBe('<1%');
+    expect(formatRemainingPercent(0, 'Depleted')).toBe('Depleted');
+    expect(formatRemainingPercent(12.6, 'Depleted')).toBe('13%');
+  });
 });

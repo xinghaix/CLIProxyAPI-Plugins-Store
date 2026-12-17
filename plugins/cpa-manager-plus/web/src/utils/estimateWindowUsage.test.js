@@ -53,4 +53,21 @@ describe('estimateWindowUsage', () => {
       })
     ).toBeNull();
   });
+
+  it('does not forecast zero from idle previous window or lower than current spend', () => {
+    expect(
+      estimateWindowUsage({
+        usedPercent: 0,
+        current: { requests: 0, tokens: 0, cost: 0 },
+        previous: { requests: 0, tokens: 0, cost: 0 },
+      })
+    ).toBeNull();
+    expect(
+      estimateWindowUsage({
+        usedPercent: 0,
+        current: { requests: 20, tokens: 200000, cost: 5 },
+        previous: { requests: 4, tokens: 40000, cost: 1 },
+      })
+    ).toEqual({ requests: 20, tokens: 200000, cost: 5, basis: 'previous' });
+  });
 });

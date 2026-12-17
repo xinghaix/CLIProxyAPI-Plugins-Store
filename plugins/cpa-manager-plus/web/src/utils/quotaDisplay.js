@@ -108,7 +108,7 @@ export function normalizeQuotaWindows(result) {
     const rawUsedPercent = window?.usedPercent;
     const parsedUsedPercent = rawUsedPercent == null ? NaN : Number(rawUsedPercent);
     const parsedRemaining = Number(window?.remaining);
-    return {
+    const item = {
       id: window?.id || `window-${index}`,
       label: window?.label || window?.id || '',
       hasUsedPercent: Number.isFinite(parsedUsedPercent),
@@ -117,5 +117,7 @@ export function normalizeQuotaWindows(result) {
       remainingText: typeof window?.remaining === 'string' ? window.remaining.trim() : '',
       resetText: window?.resetAt ? String(window.resetAt) : '',
     };
+    Object.defineProperty(item, 'raw', { value: window, enumerable: false });
+    return item;
   }).filter(window => window.hasUsedPercent || window.remaining !== null || window.remainingText || window.resetText);
 }

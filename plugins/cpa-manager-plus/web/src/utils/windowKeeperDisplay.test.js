@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { formatAttemptText, formatWindowRemainingText, remainingPercentFromUsed } from './windowKeeperDisplay.js';
 
 describe('remainingPercentFromUsed', () => {
-  it('converts used to remaining', () => {
+  it('converts used to remaining without rounding sum > 100%', () => {
     expect(remainingPercentFromUsed(2)).toBe(98);
     expect(remainingPercentFromUsed(67)).toBe(33);
+    expect(remainingPercentFromUsed(50.5)).toBe(49);
     expect(remainingPercentFromUsed(0)).toBe(100);
     expect(remainingPercentFromUsed(100)).toBe(0);
   });

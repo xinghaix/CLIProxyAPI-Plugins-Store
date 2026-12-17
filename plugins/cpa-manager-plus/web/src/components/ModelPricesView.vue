@@ -21,6 +21,7 @@
           <button
             type="button"
             :class="['btn', 'dash-filter-toggle', { active: showSyncSettings }]"
+            :aria-expanded="showSyncSettings"
             @click="showSyncSettings = !showSyncSettings"
           >
             {{ t('modelPrices.settingsTitle') }}
@@ -44,6 +45,8 @@
             <span class="config-field-label">{{ t('modelPrices.enableAutoSync') }}</span>
             <button
               type="button"
+              role="switch"
+              :aria-checked="settingsDraft.enabled"
               :class="['toggle-switch', { on: settingsDraft.enabled }]"
               :disabled="!ready || settingsSaving || !syncApiAvailable.settings"
               @click="settingsDraft.enabled = !settingsDraft.enabled"
@@ -84,12 +87,12 @@
         </div>
 
         <div v-if="sourceResults.length" class="model-prices-sources">
-          <div v-for="src in sourceResults" :key="src.source" class="source-pill">
+          <div v-for="src in sourceResults" :key="src.source" :class="['source-pill', src.ok ? 'ok' : 'err']">
             <span :class="['status-badge', src.ok ? 'good' : 'bad']">
               <i aria-hidden="true"></i>{{ formatSourceLabel(src.source) }}
             </span>
             <span v-if="src.ok" class="muted small-text">
-              {{ t('modelPrices.sourceOk', { models: src.models || 0, matched: src.matched || 0, applied: src.applied || 0 }) }}
+              {{ t('modelPrices.sourceOk', { models: src.modelCount ?? src.models ?? 0, matched: src.matched || 0, applied: src.applied || 0 }) }}
             </span>
             <span v-else class="bad-text small-text">
               {{ src.error ? t('modelPrices.sourceFailedWithError', { error: src.error }) : t('modelPrices.sourceFailed') }}
@@ -115,7 +118,7 @@
 
     <!-- ====== 4-Card High-Density KPI Strip ====== -->
     <section class="dash-kpi-strip">
-      <article class="dash-kpi-card clickable" @click="rowFilter = 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="rowFilter = 'all'" @keydown.enter.prevent="rowFilter = 'all'" @keydown.space.prevent="rowFilter = 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('modelPrices.summary.syncTargets') }}</span>
           <span class="dash-kpi-chip">{{ t('modelPrices.filters.saved') }} {{ savedRowCount }}</span>
@@ -128,7 +131,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="rowFilter = missingRowCount > 0 ? 'missing' : 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="rowFilter = missingRowCount > 0 ? 'missing' : 'all'" @keydown.enter.prevent="rowFilter = missingRowCount > 0 ? 'missing' : 'all'" @keydown.space.prevent="rowFilter = missingRowCount > 0 ? 'missing' : 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('modelPrices.filters.missing') }}</span>
           <span class="dash-kpi-chip">{{ t('modelPrices.summary.unmatched') }} {{ summary.unmatched }}</span>
@@ -141,7 +144,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="rowFilter = pendingCandidates.length > 0 ? 'candidates' : 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="rowFilter = pendingCandidates.length > 0 ? 'candidates' : 'all'" @keydown.enter.prevent="rowFilter = pendingCandidates.length > 0 ? 'candidates' : 'all'" @keydown.space.prevent="rowFilter = pendingCandidates.length > 0 ? 'candidates' : 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('modelPrices.summary.pendingCandidates') }}</span>
           <span class="dash-kpi-chip">{{ t('windowKeeper.ext.modelsUnit', { count: groupedCandidates.length }) }}</span>
@@ -154,7 +157,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="rowFilter = 'saved'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="rowFilter = 'saved'" @keydown.enter.prevent="rowFilter = 'saved'" @keydown.space.prevent="rowFilter = 'saved'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('modelPrices.summary.autoUpdated') }}</span>
           <span class="dash-kpi-chip">{{ t('modelPrices.summary.protectedSkipped') }} {{ summary.protectedSkipped }}</span>
@@ -178,7 +181,7 @@
             <div class="mp-candidate-title">
               <strong>{{ group.localModel }}</strong>
               <span v-if="group.usage?.calls" class="dash-kpi-chip">
-                {{ fmtCompact(group.usage.calls) }} 请求 · {{ fmtCompact(group.usage.total_tokens) }} tok
+                {{ fmtCompact(group.usage.calls) }} {{ t('windowKeeper.ext.callsLabel') }} · {{ fmtCompact(group.usage.total_tokens) }} tok
               </span>
             </div>
             <button
@@ -204,21 +207,21 @@
               </label>
 
               <div class="mp-candidate-rates mono-cell">
-                <span>入 <b>{{ fmtPrice(item.cand.prompt ?? item.cand.price?.prompt) }}</b></span>
+                <span>{{ t('windowKeeper.ext.rateIn') }} <b>{{ fmtPrice(item.cand.prompt ?? item.cand.price?.prompt) }}</b></span>
                 <span>·</span>
-                <span>出 <b>{{ fmtPrice(item.cand.completion ?? item.cand.price?.completion) }}</b></span>
+                <span>{{ t('windowKeeper.ext.rateOut') }} <b>{{ fmtPrice(item.cand.completion ?? item.cand.price?.completion) }}</b></span>
                 <template v-if="Number(item.cand.cacheRead ?? item.cand.cache ?? item.cand.price?.cacheRead ?? item.cand.price?.cache ?? 0) > 0">
                   <span>·</span>
-                  <span>缓 <b>{{ fmtPrice(item.cand.cacheRead ?? item.cand.cache ?? item.cand.price?.cacheRead ?? item.cand.price?.cache) }}</b></span>
+                  <span>{{ t('windowKeeper.ext.rateCache') }} <b>{{ fmtPrice(item.cand.cacheRead ?? item.cand.cache ?? item.cand.price?.cacheRead ?? item.cand.price?.cache) }}</b></span>
                 </template>
               </div>
 
               <div class="mp-candidate-actions">
-                <span class="muted small-text">{{ item.cand.reason || '模糊匹配' }}</span>
+                <span class="muted small-text">{{ item.cand.reason || t('windowKeeper.ext.fuzzyMatch') }}</span>
                 <button
                   class="btn btn-xs primary"
                   type="button"
-                  :disabled="confirmingCandidate"
+                  :disabled="confirmingCandidate || dismissingCandidates"
                   @click="confirmSingleCandidate(item.cand)"
                 >
                   {{ t('modelPrices.confirm') }}
@@ -240,7 +243,7 @@
         <button
           class="btn primary"
           type="button"
-          :disabled="!selectedCandidateList.length || confirmingCandidate"
+          :disabled="!selectedCandidateList.length || confirmingCandidate || dismissingCandidates"
           @click="confirmSelectedCandidates"
         >
           {{ confirmingCandidate ? t('modelPrices.confirming') : t('modelPrices.confirmSelected', { count: selectedCandidateList.length }) }}
@@ -264,6 +267,8 @@
             v-for="f in ['all', 'saved', 'official', 'missing', 'candidates']"
             :key="f"
             type="button"
+            role="tab"
+            :aria-selected="rowFilter === f"
             :class="['segment-btn', { active: rowFilter === f }]"
             @click="rowFilter = f"
           >
@@ -305,8 +310,10 @@
             <tr
               v-for="row in visibleRows"
               :key="row.model"
-              :class="['mp-list-row', 'clickable', { 'is-missing': row.missing, 'is-official': !!row.officialSchedule, selected: editingModel?.model === row.model }]"
+              :class="['mp-list-row', 'clickable', { 'is-missing': row.missing, 'is-official': !!row.officialSchedule, 'selected-row': editingModel?.model === row.model }]"
+              tabindex="0"
               @click="startEdit(row)"
+              @keydown.enter.self="startEdit(row)"
             >
               <td>
                 <div class="mp-list-model-cell">
@@ -316,7 +323,7 @@
               </td>
               <td>
                 <div class="mp-card-badges">
-                  <span v-if="row.officialSchedule" class="source-tag source-official">
+                  <span v-if="row.officialSchedule" class="source-tag source-official" :title="row.hasSavedFlat ? t('modelPrices.officialActiveHint') : undefined">
                     {{ t('windowKeeper.ext.officialTier') }}
                   </span>
                   <span v-if="row.source" :class="['source-tag', row.source === 'manual' ? 'source-manual' : '']">
@@ -340,7 +347,7 @@
                 {{ displayRowCacheRead(row) }}
               </td>
               <td class="mono-cell">
-                {{ row.hasSavedFlat && Number(row.cacheCreation || 0) > 0 ? fmtPrice(row.cacheCreation) : EMPTY_VALUE }}
+                {{ displayRowCacheCreation(row) }}
               </td>
               <td>
                 <div class="mp-card-meta muted small-text">
@@ -383,14 +390,23 @@
 
     <!-- ====== Edit / Add Price Drawer ====== -->
     <div v-if="editingModel" class="drawer-backdrop" @click.self="closeEditDrawer">
-      <aside class="drawer">
+      <aside
+        ref="editDrawerRef"
+        class="drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mp-edit-drawer-title"
+        tabindex="-1"
+      >
         <div class="drawer-header">
           <div>
-            <h3>{{ editingModel.isNew ? t('modelPrices.drawerNew') : t('modelPrices.drawerEdit') }}</h3>
+            <h3 id="mp-edit-drawer-title">{{ editingModel.isNew ? t('modelPrices.drawerNew') : t('modelPrices.drawerEdit') }}</h3>
             <p class="muted small-text">{{ t('modelPrices.drawerSub', { model: editingModel.model || t('modelPrices.newModel') }) }}</p>
           </div>
-          <button class="btn" type="button" @click="closeEditDrawer">{{ t('common.close') }}</button>
+          <button class="btn mp-drawer-close" type="button" @click="closeEditDrawer">{{ t('common.close') }}</button>
         </div>
+
+        <div v-if="drawerError" class="notice error" role="alert">{{ drawerError }}</div>
 
         <div class="form-grid">
           <label class="field-span-2">
@@ -507,7 +523,7 @@
 
         <div class="config-actions-bar">
           <button
-            v-if="!editingModel.isNew"
+            v-if="!editingModel.isNew && editingModel.hasSavedFlat"
             class="btn danger"
             type="button"
             :disabled="saving || deleting"
@@ -543,6 +559,7 @@ import ConfirmModal from './ConfirmModal.vue';
 import DataCard from './DataCard.vue';
 import { localeRef } from '../localeBridge.js';
 import { EMPTY_VALUE } from '../utils/localeFormat.js';
+import { focusInitialIn, trapTabKeydown } from '../utils/focusTrap.js';
 import {
   DEFAULT_SYNC_SETTINGS,
   MAX_INTERVAL_HOURS,
@@ -586,7 +603,9 @@ const confirmingCandidate = ref(false);
 const dismissingCandidates = ref(false);
 const showSyncSettings = ref(false);
 const error = ref('');
+const drawerError = ref('');
 const syncNotice = ref('');
+const editDrawerRef = ref(null);
 const prices = ref({});
 const usageModels = ref([]);
 const modelUsageMap = ref({});
@@ -621,6 +640,9 @@ const syncApiAvailable = reactive({
 });
 
 let pollTimer = null;
+let unmounted = false;
+let refreshSeq = 0;
+let sourceLookupSeq = 0;
 
 const lastResult = computed(() => status.value?.lastResult || null);
 
@@ -796,12 +818,38 @@ watch(
   },
 );
 
+function onEditDrawerKeydown(event) {
+  if (!editingModel.value || confirmOpen.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeEditDrawer();
+    return;
+  }
+  if (event.key === 'Tab') {
+    trapTabKeydown(event, editDrawerRef.value);
+  }
+}
+
+watch(editingModel, (val) => {
+  if (val && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => focusInitialIn(editDrawerRef.value, '.mp-drawer-close'));
+  }
+});
+
 onMounted(() => {
+  if (typeof window !== 'undefined') window.addEventListener('keydown', onEditDrawerKeydown);
   if (props.ready) refresh(true);
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   stopPolling();
+  if (typeof window !== 'undefined') window.removeEventListener('keydown', onEditDrawerKeydown);
+  if (confirmResolve) {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve(false);
+  }
 });
 
 function showConfirm({
@@ -811,6 +859,11 @@ function showConfirm({
   cancelLabel,
   variant = 'primary',
 } = {}) {
+  if (confirmResolve) {
+    const prev = confirmResolve;
+    confirmResolve = null;
+    prev(false);
+  }
   confirmTitle.value = title || t('common.confirm');
   confirmMessage.value = message;
   confirmOkLabel.value = confirmLabel || t('common.confirm');
@@ -889,25 +942,35 @@ function effectiveCacheRead(row) {
 }
 
 function displayRowPrompt(row) {
-  if (row?.hasSavedFlat) return fmtPrice(row.prompt);
   if (row?.officialSchedule?.standard?.Short?.Input != null) {
     return fmtRate(row.officialSchedule.standard.Short.Input);
   }
+  if (row?.hasSavedFlat) return fmtPrice(row.prompt);
   return EMPTY_VALUE;
 }
 
 function displayRowCompletion(row) {
-  if (row?.hasSavedFlat) return fmtPrice(row.completion);
   if (row?.officialSchedule?.standard?.Short?.Output != null) {
     return fmtRate(row.officialSchedule.standard.Short.Output);
   }
+  if (row?.hasSavedFlat) return fmtPrice(row.completion);
   return EMPTY_VALUE;
 }
 
 function displayRowCacheRead(row) {
-  if (row?.hasSavedFlat) return fmtPrice(effectiveCacheRead(row));
   if (row?.officialSchedule?.standard?.Short?.CachedInput != null) {
     return fmtRate(row.officialSchedule.standard.Short.CachedInput);
+  }
+  if (row?.hasSavedFlat) return fmtPrice(effectiveCacheRead(row));
+  return EMPTY_VALUE;
+}
+
+function displayRowCacheCreation(row) {
+  if (row?.officialSchedule?.standard?.Short?.HasCacheWrite && row.officialSchedule.standard.Short.CacheWrite != null) {
+    return fmtRate(row.officialSchedule.standard.Short.CacheWrite);
+  }
+  if (row?.hasSavedFlat && Number(row.cacheCreation || 0) > 0) {
+    return fmtPrice(row.cacheCreation);
   }
   return EMPTY_VALUE;
 }
@@ -920,6 +983,7 @@ const editingOfficialSchedule = computed(() => {
 async function refresh(force = false) {
   if (!props.ready) return;
   if (loading.value && !force) return;
+  const seq = ++refreshSeq;
   loading.value = true;
   error.value = '';
   try {
@@ -929,6 +993,7 @@ async function refresh(force = false) {
       softProxyCall(props.proxyCall, { method: 'GET', path: '/v0/management/model-prices/sync-status' }),
       softProxyCall(props.proxyCall, { method: 'GET', path: '/v0/management/model-prices/sync-settings' }),
     ]);
+    if (unmounted || seq !== refreshSeq) return;
 
     if (pricesRes.ok) {
       prices.value = extractPricesMap(pricesRes.data);
@@ -964,13 +1029,14 @@ async function refresh(force = false) {
       syncApiAvailable.settings = false;
     }
   } finally {
-    loading.value = false;
+    if (seq === refreshSeq) loading.value = false;
   }
 }
 
 defineExpose({ refresh });
 
-function applyStatus(raw, pricesOverride = prices.value) {
+function applyStatus(raw, pricesOverride = prices.value, options = {}) {
+  const fromPoll = Boolean(options?.fromPoll);
   const normalized = normalizeSyncStatus(raw);
   const filteredCandidates = filterCandidatesWithExistingPrices(
     normalized.lastResult?.candidates || [],
@@ -981,11 +1047,16 @@ function applyStatus(raw, pricesOverride = prices.value) {
   }
   status.value = normalized;
   pendingCandidates.value = filteredCandidates;
-  selectedCandidateKeys.value = new Set();
-  if (normalized.settings) {
+  if (fromPoll && selectedCandidateKeys.value.size > 0) {
+    const validKeys = new Set(filteredCandidates.map((c, idx) => candidateKey(c, idx)));
+    selectedCandidateKeys.value = new Set([...selectedCandidateKeys.value].filter((k) => validKeys.has(k)));
+  } else {
+    selectedCandidateKeys.value = new Set();
+  }
+  if (normalized.settings && !(fromPoll && settingsDirty.value)) {
     applySettings(normalized.settings);
   }
-  if (normalized.running) {
+  if (!unmounted && normalized.running) {
     startPolling();
   } else {
     stopPolling();
@@ -1001,26 +1072,27 @@ function applySettings(raw) {
 }
 
 function startPolling() {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
+  if (pollTimer || unmounted) return;
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    if (unmounted) return;
     const res = await softProxyCall(props.proxyCall, {
       method: 'GET',
       path: '/v0/management/model-prices/sync-status',
     });
-    if (!res.ok) {
+    if (unmounted || !res.ok) {
       stopPolling();
       return;
     }
-    applyStatus(res.data);
-    if (!status.value.running) {
-      stopPolling();
+    applyStatus(res.data, prices.value, { fromPoll: true });
+    if (!unmounted && !status.value.running) {
       const pricesRes = await softProxyCall(props.proxyCall, {
         method: 'GET',
         path: '/v0/management/model-prices',
       });
-      if (pricesRes.ok) {
+      if (!unmounted && pricesRes.ok) {
         prices.value = extractPricesMap(pricesRes.data);
-        applyStatus(res.data, prices.value);
+        applyStatus(res.data, prices.value, { fromPoll: true });
       }
     }
   }, 2000);
@@ -1028,7 +1100,7 @@ function startPolling() {
 
 function stopPolling() {
   if (pollTimer) {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
 }
@@ -1093,8 +1165,8 @@ async function saveSettings() {
   error.value = '';
   syncNotice.value = '';
   const check = validateIntervalHours(settingsDraft.intervalHours);
-  if (!check.valid) {
-    error.value = t('modelPrices.intervalInvalid', { min: MIN_INTERVAL_HOURS, max: MAX_INTERVAL_HOURS });
+  if (!check.ok) {
+    error.value = check.error;
     return;
   }
   settingsSaving.value = true;
@@ -1104,8 +1176,8 @@ async function saveSettings() {
       path: '/v0/management/model-prices/sync-settings',
       body: {
         enabled: Boolean(settingsDraft.enabled),
-        intervalHours: check.hours,
-        interval_hours: check.hours,
+        intervalHours: check.value,
+        interval_hours: check.value,
         protectManual: true,
         protect_manual: true,
       },
@@ -1119,7 +1191,7 @@ async function saveSettings() {
       }
       return;
     }
-    applySettings(res.data?.settings || res.data || { enabled: Boolean(settingsDraft.enabled), intervalHours: check.hours });
+    applySettings(res.data?.settings || res.data || { enabled: Boolean(settingsDraft.enabled), intervalHours: check.value });
     syncNotice.value = t('modelPrices.settingsSaved');
   } finally {
     settingsSaving.value = false;
@@ -1128,8 +1200,10 @@ async function saveSettings() {
 
 function addManualPrice() {
   resetSourceLookup();
+  drawerError.value = '';
   editingModel.value = {
     isNew: true,
+    hasSavedFlat: false,
     model: '',
     prompt: 0,
     completion: 0,
@@ -1147,8 +1221,10 @@ function cleanRateValue(v) {
 
 function startEdit(row) {
   resetSourceLookup();
+  drawerError.value = '';
   editingModel.value = {
     isNew: false,
+    hasSavedFlat: Boolean(row.hasSavedFlat),
     model: row.model,
     prompt: cleanRateValue(row.prompt),
     completion: cleanRateValue(row.completion),
@@ -1163,8 +1239,10 @@ function startEdit(row) {
 
 function editFromCandidate(c) {
   resetSourceLookup();
+  drawerError.value = '';
   editingModel.value = {
     isNew: false,
+    hasSavedFlat: Boolean(prices.value?.[c.localModel]),
     model: c.localModel,
     prompt: cleanRateValue(c.prompt ?? c.price?.prompt),
     completion: cleanRateValue(c.completion ?? c.price?.completion),
@@ -1177,10 +1255,12 @@ function editFromCandidate(c) {
 
 function closeEditDrawer() {
   resetSourceLookup();
+  drawerError.value = '';
   editingModel.value = null;
 }
 
 function resetSourceLookup() {
+  sourceLookupSeq += 1;
   sourceLookupLoading.value = false;
   sourceLookupLoaded.value = false;
   sourceLookupError.value = '';
@@ -1189,6 +1269,8 @@ function resetSourceLookup() {
 }
 
 function onEditingModelInput() {
+  sourceLookupSeq += 1;
+  sourceLookupLoading.value = false;
   sourceLookupLoaded.value = false;
   sourceLookupError.value = '';
   sourceLookupOptions.value = [];
@@ -1201,12 +1283,14 @@ const selectedSourceOption = computed(() =>
 
 function formatSourcePriceSummary(opt) {
   if (!opt) return '';
-  return `in ${fmtPrice(opt.prompt)} · out ${fmtPrice(opt.completion)}`;
+  return `${t('windowKeeper.ext.rateIn')} ${fmtPrice(opt.prompt)} · ${t('windowKeeper.ext.rateOut')} ${fmtPrice(opt.completion)}`;
 }
 
 async function lookupModelPriceSources(model) {
   const req = buildPriceSourceLookupRequest(model);
   if (!props.ready || !req) return;
+  const seq = ++sourceLookupSeq;
+  const targetModel = String(model || '').trim();
   sourceLookupLoading.value = true;
   sourceLookupLoaded.value = false;
   sourceLookupError.value = '';
@@ -1214,6 +1298,9 @@ async function lookupModelPriceSources(model) {
   selectedSourceKey.value = '';
   try {
     const res = await softProxyCall(props.proxyCall, req);
+    if (unmounted || seq !== sourceLookupSeq || !editingModel.value || String(editingModel.value.model || '').trim() !== targetModel) {
+      return;
+    }
     if (!res.ok) {
       sourceLookupError.value = res.missing
         ? t('modelPrices.sourcePicker.apiMissing')
@@ -1229,7 +1316,7 @@ async function lookupModelPriceSources(model) {
     selectedSourceKey.value = options[0]?.key || '';
     sourceLookupLoaded.value = true;
   } finally {
-    sourceLookupLoading.value = false;
+    if (seq === sourceLookupSeq) sourceLookupLoading.value = false;
   }
 }
 
@@ -1251,11 +1338,12 @@ async function savePrice() {
   const putBody = buildManualPutBody(editingModel.value);
   const entry = buildManualPriceEntry(editingModel.value);
   if (!putBody || !entry) {
-    error.value = t('modelPrices.modelNameRequired');
+    drawerError.value = t('modelPrices.modelNameRequired');
     return;
   }
   saving.value = true;
   error.value = '';
+  drawerError.value = '';
   try {
     await props.proxyCall({
       method: 'PUT',
@@ -1282,7 +1370,7 @@ async function savePrice() {
       prices.value = { ...prices.value, [entry.model]: entry.price };
     }
   } catch (e) {
-    error.value = e.message || String(e);
+    drawerError.value = e.message || String(e);
   } finally {
     saving.value = false;
   }
@@ -1373,12 +1461,12 @@ async function confirmSelectedCandidates() {
 }
 
 async function applyCandidates(candidates) {
+  if (confirmingCandidate.value || dismissingCandidates.value) return;
   confirmingCandidate.value = true;
   error.value = '';
+  let appliedCount = 0;
+  const confirmedModels = new Set();
   try {
-    let appliedCount = 0;
-    const confirmedModels = new Set();
-
     for (const c of candidates) {
       const confirmBody = buildConfirmBody(c);
       if (!confirmBody) {
@@ -1402,28 +1490,30 @@ async function applyCandidates(candidates) {
         applyStatus(confirmRes.data.status);
       }
     }
-
-    const pricesRes = await softProxyCall(props.proxyCall, {
-      method: 'GET',
-      path: '/v0/management/model-prices',
-    });
-    if (pricesRes.ok) prices.value = extractPricesMap(pricesRes.data);
-
-    pendingCandidates.value = pendingCandidates.value.filter(
-      (c) => !confirmedModels.has(c.localModel),
-    );
-    selectedCandidateKeys.value = new Set();
-    syncNotice.value = t('modelPrices.confirmed', { count: appliedCount });
   } catch (e) {
     error.value = e.message || String(e);
   } finally {
+    if (appliedCount > 0) {
+      const pricesRes = await softProxyCall(props.proxyCall, {
+        method: 'GET',
+        path: '/v0/management/model-prices',
+      });
+      if (pricesRes.ok) prices.value = extractPricesMap(pricesRes.data);
+      pendingCandidates.value = pendingCandidates.value.filter(
+        (c) => !confirmedModels.has(c.localModel),
+      );
+      selectedCandidateKeys.value = new Set();
+      if (!error.value) {
+        syncNotice.value = t('modelPrices.confirmed', { count: appliedCount });
+      }
+    }
     confirmingCandidate.value = false;
   }
 }
 
 async function dismissSingleModelCandidate(localModel) {
   const target = String(localModel || '').trim();
-  if (!target) return;
+  if (!target || dismissingCandidates.value || confirmingCandidate.value) return;
   dismissingCandidates.value = true;
   error.value = '';
   try {
@@ -1434,8 +1524,10 @@ async function dismissSingleModelCandidate(localModel) {
     });
     if (res.ok && res.data?.status) {
       applyStatus(res.data.status);
-    } else {
+    } else if (res.ok || res.missing) {
       pendingCandidates.value = pendingCandidates.value.filter(c => c.localModel !== target);
+    } else {
+      error.value = t('modelPrices.dismissNotPersisted', { error: res.error });
     }
   } finally {
     dismissingCandidates.value = false;

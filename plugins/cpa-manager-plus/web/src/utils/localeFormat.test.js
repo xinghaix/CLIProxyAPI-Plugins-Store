@@ -36,4 +36,12 @@ describe('locale formatters', () => {
     expect(shanghai).toMatch(/14:30/);
     expect(formatDateTime(ms, 'en', 'UTC')).toMatch(/2026/);
   });
+
+  it('safely returns empty placeholder for malformed dates instead of throwing RangeError', () => {
+    expect(formatDateTime('not-a-date', 'en')).toBe('—');
+    expect(formatCompactDateTime('invalid', 'en', 'UTC')).toBe('—');
+    expect(formatShortTime(NaN, 'en')).toBe('—');
+    expect(formatBucketDateTime('bad', 'en')).toBe('—');
+    expect(formatWeekday('bad', 'en')).toBe('—');
+  });
 });

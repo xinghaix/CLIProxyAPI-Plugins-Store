@@ -1,3 +1,13 @@
+function isIndependentCacheProvider(row) {
+  const provider = String(row?.provider || row?.auth_provider_snapshot || '').trim().toLowerCase();
+  const executor = String(row?.executor_type || '').trim().toLowerCase();
+  if (executor === 'openaicompatexecutor' || provider === 'openai-compatibility' || provider.startsWith('openai-compatible-')) {
+    return false;
+  }
+  const combined = `${provider} ${executor}`;
+  return combined.includes('claude') || combined.includes('anthropic');
+}
+
 export function computeCacheHitRate(row) {
   const totalTokens = Math.max(Number(row?.total_tokens ?? 0), 0);
   const inputTokens = Math.max(Number(row?.input_tokens ?? 0), 0);
@@ -9,13 +19,22 @@ export function computeCacheHitRate(row) {
     || cachedTokens > 0 || cacheReadTokens > 0 || cacheCreationTokens > 0;
   if (!hasUsage) return null;
 
+  if (row?.cache_hit_input_tokens != null && Number(row.cache_hit_input_tokens) <= 0) {
+    return null;
+  }
+
   const explicitRaw = row?.cache_hit_rate;
   const explicit = Number(explicitRaw);
   if (explicitRaw != null && explicitRaw !== '' && Number.isFinite(explicit)) {
     return Math.min(Math.max(explicit, 0), 1);
   }
-  const denominator = Math.max(inputTokens, cachedTokens) + cacheReadTokens + cacheCreationTokens;
-  return denominator > 0 ? Math.min((cachedTokens + cacheReadTokens) / denominator, 1) : null;
+  if (isIndependentCacheProvider(row)) {
+    const denominator = inputTokens + cacheReadTokens + cacheCreationTokens;
+    return denominator > 0 ? Math.min(cacheReadTokens / denominator, 1) : null;
+  }
+  const hit = Math.max(cachedTokens, cacheReadTokens);
+  const denominator = Math.max(inputTokens, hit + cacheCreationTokens);
+  return denominator > 0 ? Math.min(hit / denominator, 1) : null;
 }
 
 export function formatCacheHitRate(value, formatPercent, emptyValue = '—') {

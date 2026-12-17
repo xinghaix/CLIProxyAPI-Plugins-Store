@@ -18,7 +18,7 @@
         <div class="dash-command-right">
           <div class="dash-live-pill" :title="t('dashboard.trafficTitle')">
             <span class="dash-live-dot"></span>
-            <span>RPM <b>{{ fmtCompact(rolling.rpm) }}</b></span>
+            <span>RPM <b>{{ fmtRate(rolling.rpm) }}</b></span>
             <span class="dash-live-sep">·</span>
             <span>TPM <b>{{ fmtCompact(rolling.tpm) }}</b></span>
           </div>
@@ -26,6 +26,7 @@
           <button
             type="button"
             :class="['btn', 'dash-filter-toggle', { active: showAdvancedFilters || activeFilterCount > 0 }]"
+            :aria-expanded="showAdvancedFilters"
             @click="showAdvancedFilters = !showAdvancedFilters"
           >
             {{ t('monitoring.labels.filter') }}
@@ -118,8 +119,8 @@
           <span class="dash-kpi-label">{{ t('dashboard.analyticsKpi.successRate') }}</span>
           <span class="dash-kpi-chip">{{ fmtDuration(aSummary.average_latency_ms ?? dSummary.average_latency_ms) }}</span>
         </div>
-        <div :class="['dash-kpi-value', rateToneClass(aSummary.success_rate)]">
-          {{ fmtPct(aSummary.success_rate) }}
+        <div :class="['dash-kpi-value', Number(aSummary.total_calls || 0) > 0 ? rateToneClass(aSummary.success_rate) : '']">
+          {{ Number(aSummary.total_calls || 0) > 0 ? fmtPct(aSummary.success_rate) : EMPTY_VALUE }}
         </div>
         <div class="dash-kpi-foot">
           <span>{{ t('dashboard.analyticsKpi.riskWindowsSub', { count: anomalyRows.length }) }}</span>
@@ -132,11 +133,11 @@
       <article class="dash-kpi-card">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('dashboard.analyticsKpi.spend') }}</span>
-          <span class="dash-kpi-chip">{{ t('dashboard.analyticsKpi.avgCostSub', { value: fmtMoney(aSummary.average_cost_per_call) }) }}</span>
+          <span class="dash-kpi-chip">{{ t('dashboard.analyticsKpi.avgCostSub', { value: formatRowAvgCost(aSummary) }) }}</span>
         </div>
-        <div class="dash-kpi-value dash-kpi-money">{{ fmtMoney(aSummary.total_cost) }}</div>
+        <div class="dash-kpi-value dash-kpi-money">{{ formatRowCost(aSummary) }}</div>
         <div class="dash-kpi-foot">
-          <span>{{ t('dashboard.kpi.todaySpend') }} <b>{{ fmtMoney(dSummary.total_cost) }}</b></span>
+          <span>{{ t('dashboard.kpi.todaySpend') }} <b>{{ formatRowCost(dSummary) }}</b></span>
           <span class="dash-kpi-sep">·</span>
           <span>{{ t('dashboard.kpi.callsSub', { count: fmtCompact(rolling.total_calls) }) }}</span>
         </div>
@@ -154,7 +155,7 @@
             <span
               v-for="seg in unifiedTokenMix"
               :key="seg.key"
-              :style="{ width: seg.widthPct, background: seg.color }"
+              :style="{ flex: `${seg.tokens} 0 0`, minWidth: '3px', background: seg.color }"
               :title="seg.tooltip"
             ></span>
           </div>
@@ -219,7 +220,7 @@
         </div>
 
         <div v-if="chartTimelineRows.length" class="dash-vchart-wrap">
-          <div class="dash-vchart" role="list">
+          <div class="dash-vchart">
             <button
               v-for="point in chartTimelineRows"
               :key="point.bucket_ms"
@@ -245,14 +246,14 @@
             <button type="button" class="btn btn-xs" @click="selectedBucketMs = null">{{ t('common.close') }}</button>
           </div>
           <div class="dash-compact-list">
-            <div v-for="(d, idx) in drilldownRows" :key="idx" class="dash-compact-item">
+            <div v-for="(d, idx) in drilldownRows" :key="d.event_hash || d.id || idx" class="dash-compact-item">
               <div class="dash-compact-main">
-                <strong>{{ d.model || EMPTY_VALUE }}</strong>
-                <span class="muted small-text">{{ d.provider || EMPTY_VALUE }} · {{ shortHash(d.api_key_hash) }}</span>
+                <strong :title="d.model || ''">{{ d.model || EMPTY_VALUE }}</strong>
+                <span class="muted small-text">{{ d.provider || EMPTY_VALUE }} · <span :title="d.api_key_hash || ''">{{ shortHash(d.api_key_hash) }}</span></span>
               </div>
               <div class="dash-compact-metrics">
                 <span>{{ fmtCompact(d.total_tokens) }} tok</span>
-                <strong>{{ fmtMoney(d.cost) }}</strong>
+                <strong>{{ d.cost != null ? fmtMoney(d.cost) : EMPTY_VALUE }}</strong>
               </div>
             </div>
           </div>
@@ -266,7 +267,7 @@
           <div class="dash-card-head">
             <div class="dash-card-head-title">
               <h3>{{ t('dashboard.cards.modelRank') }}</h3>
-              <span class="muted small-text">{{ t('dashboard.cards.topN', { n: topModels.length || 6 }) }}</span>
+              <span class="muted small-text">{{ t('dashboard.cards.topN', { n: Math.min(topModels.length, 6) || 6 }) }}</span>
             </div>
             <button v-if="modelRows.length > 6" type="button" class="btn btn-xs" @click="analyticsTab = 'models'">
               {{ t('common.all') }} ({{ modelRows.length }})
@@ -278,13 +279,17 @@
               v-for="(m, idx) in topModels.slice(0, 6)"
               :key="m.model || idx"
               class="dash-rank-row clickable"
+              role="button"
+              tabindex="0"
               @click="openMonitoringForModel(m)"
+              @keydown.enter.prevent="openMonitoringForModel(m)"
+              @keydown.space.prevent="openMonitoringForModel(m)"
             >
               <span class="dash-rank-idx">{{ idx + 1 }}</span>
               <div class="dash-rank-body">
                 <div class="dash-rank-top">
                   <strong class="dash-rank-name" :title="m.model">{{ m.model || EMPTY_VALUE }}</strong>
-                  <span class="dash-rank-cost">{{ fmtMoney(m.cost) }}</span>
+                  <span class="dash-rank-cost">{{ formatRowCost(m) }}</span>
                 </div>
                 <div class="dash-rank-bar-track">
                   <i :style="{ width: modelShareWidth(m) }"></i>
@@ -332,7 +337,11 @@
               v-for="(c, idx) in topCredentials.slice(0, 6)"
               :key="c.id || c.auth_file || idx"
               class="dash-rank-row clickable"
+              role="button"
+              tabindex="0"
               @click="openMonitoringForCredential(c)"
+              @keydown.enter.prevent="openMonitoringForCredential(c)"
+              @keydown.space.prevent="openMonitoringForCredential(c)"
             >
               <span class="dash-rank-idx">{{ idx + 1 }}</span>
               <div class="dash-rank-body">
@@ -340,7 +349,7 @@
                   <strong class="dash-rank-name" :title="c.auth_file || c.authFile || c.id">
                     {{ c.auth_file || c.authFile || c.account_snapshot || c.id || EMPTY_VALUE }}
                   </strong>
-                  <span class="dash-rank-cost">{{ fmtMoney(c.cost) }}</span>
+                  <span class="dash-rank-cost">{{ formatRowCost(c) }}</span>
                 </div>
                 <div class="dash-rank-bar-track">
                   <i :style="{ width: credShareWidth(c) }"></i>
@@ -361,13 +370,17 @@
               v-for="(k, idx) in topApiKeys.slice(0, 6)"
               :key="k.api_key_hash || k.id || idx"
               class="dash-rank-row clickable"
+              role="button"
+              tabindex="0"
               @click="openMonitoringForApiKey(k)"
+              @keydown.enter.prevent="openMonitoringForApiKey(k)"
+              @keydown.space.prevent="openMonitoringForApiKey(k)"
             >
               <span class="dash-rank-idx">{{ idx + 1 }}</span>
               <div class="dash-rank-body">
                 <div class="dash-rank-top">
-                  <strong class="dash-rank-name">{{ shortHash(k.api_key_hash || k.id) }}</strong>
-                  <span class="dash-rank-cost">{{ fmtMoney(k.cost) }}</span>
+                  <strong class="dash-rank-name" :title="k.api_key_hash || k.id || ''">{{ shortHash(k.api_key_hash || k.id) }}</strong>
+                  <span class="dash-rank-cost">{{ formatRowCost(k) }}</span>
                 </div>
                 <div class="dash-rank-bar-track">
                   <i :style="{ width: apiKeyShareWidth(k) }"></i>
@@ -412,20 +425,20 @@
               <span :class="['failure-severity', fail.severity || 'bad']">{{ fail.fail_status_code || 'ERR' }}</span>
               <div class="dash-alert-body">
                 <div class="dash-alert-top">
-                  <strong>{{ fail.model || EMPTY_VALUE }}</strong>
+                  <strong :title="fail.model || ''">{{ fail.model || EMPTY_VALUE }}</strong>
                   <span class="muted small-text">{{ formatTime(fail.timestamp_ms) }}</span>
                 </div>
-                <div class="dash-alert-msg muted small-text">{{ maskSummary(fail.fail_summary) }}</div>
+                <div class="dash-alert-msg muted small-text" :title="decodeHtmlEntities(fail.fail_summary || '')">{{ maskSummary(fail.fail_summary) }}</div>
               </div>
             </div>
           </div>
           <!-- Risk Windows if no recentFailures -->
           <div v-else-if="anomalyRows.length" class="dash-alert-list">
-            <div v-for="(anom, idx) in anomalyRows.slice(0, 4)" :key="idx" class="dash-alert-item">
+            <div v-for="(anom, idx) in anomalyRows.slice(0, 4)" :key="anom.bucket_ms || idx" class="dash-alert-item">
               <span class="failure-severity warn">{{ anom.severity || 'RISK' }}</span>
               <div class="dash-alert-body">
                 <div class="dash-alert-top">
-                  <strong>{{ anom.label }}</strong>
+                  <strong :title="anom.label">{{ anom.label }}</strong>
                   <span class="bad-text small-text">{{ t('dashboard.columns.failureRate') }} {{ fmtPct(anom.failure_rate) }}</span>
                 </div>
                 <div class="dash-alert-msg muted small-text">
@@ -448,7 +461,9 @@
           v-for="(row, idx) in modelRows"
           :key="row.id || row.model || idx"
           :class="['card', 'dash-entity-card', 'clickable', { 'selected-row': (row.id || row.model) === (selectedModel?.id || selectedModel?.model) }]"
+          tabindex="0"
           @click="selectedModelId = row.id || row.model"
+          @keydown.enter.self="selectedModelId = row.id || row.model"
         >
           <div class="dash-entity-head">
             <div class="dash-entity-title-wrap">
@@ -479,10 +494,10 @@
             </div>
             <div>
               <span>{{ t('dashboard.columns.cost') }}</span>
-              <strong>{{ fmtMoney(row.cost) }}</strong>
+              <strong>{{ formatRowCost(row) }}</strong>
             </div>
           </div>
-          <div class="muted small-text dash-entity-sub">
+          <div class="muted small-text dash-entity-sub" :title="buildUsageIOC(row, fmtCompact)">
             {{ buildUsageIOC(row, fmtCompact) }}
           </div>
         </article>
@@ -504,7 +519,7 @@
         </div>
         <div class="dash-vchart-wrap">
           <div class="dash-vchart">
-            <div v-for="point in selectedCredentialTimelineRows.slice().reverse()" :key="point.bucket_ms" class="dash-vbar-col">
+            <div v-for="point in selectedCredentialTimelineRows.slice().reverse()" :key="point.bucket_ms" class="dash-vbar-col is-static">
               <span class="dash-vbar-val">{{ fmtCompact(point.calls) }}</span>
               <span class="dash-vbar-track">
                 <i class="dash-vbar-fill" :style="{ height: credentialTrendBarWidth(point) }"></i>
@@ -518,9 +533,11 @@
       <div v-if="credentialRows.length" class="dash-entity-grid">
         <article
           v-for="(row, idx) in credentialRows"
-          :key="row.id || row.auth_file || idx"
-          :class="['card', 'dash-entity-card', 'clickable', { 'selected-row': (row.id || row.auth_file) === (selectedCredential?.id || selectedCredential?.auth_file) }]"
-          @click="selectedCredentialId = row.id || row.auth_file || row.authFile"
+          :key="row.id || row.auth_file || row.authFile || idx"
+          :class="['card', 'dash-entity-card', 'clickable', { 'selected-row': credentialRowKey(row) === credentialRowKey(selectedCredential) }]"
+          tabindex="0"
+          @click="selectedCredentialId = credentialRowKey(row)"
+          @keydown.enter.self="selectedCredentialId = credentialRowKey(row)"
         >
           <div class="dash-entity-head">
             <div class="dash-entity-title-wrap">
@@ -548,10 +565,10 @@
             </div>
             <div>
               <span>{{ t('dashboard.columns.cost') }}</span>
-              <strong>{{ fmtMoney(row.cost) }}</strong>
+              <strong>{{ formatRowCost(row) }}</strong>
             </div>
           </div>
-          <div v-if="row.account_snapshot || row.last_seen_ms" class="muted small-text dash-entity-sub">
+          <div v-if="row.account_snapshot || row.last_seen_ms" class="muted small-text dash-entity-sub" :title="[row.account_snapshot, row.last_seen_ms ? formatDateTime(row.last_seen_ms, localeRef) : ''].filter(Boolean).join(' · ')">
             <span v-if="row.account_snapshot">{{ row.account_snapshot }}</span>
             <span v-if="row.account_snapshot && row.last_seen_ms"> · </span>
             <span v-if="row.last_seen_ms">{{ formatDateTime(row.last_seen_ms, localeRef) }}</span>
@@ -567,7 +584,7 @@
         <div class="dash-card-head">
           <div class="dash-card-head-title">
             <h3>{{ t('dashboard.cards.apiKeyTrend') }}</h3>
-            <span class="muted small-text">{{ shortHash(selectedApiKey.api_key_hash || selectedApiKey.id) }}</span>
+            <span class="muted small-text" :title="selectedApiKey.api_key_hash || selectedApiKey.id || ''">{{ shortHash(selectedApiKey.api_key_hash || selectedApiKey.id) }}</span>
           </div>
           <button type="button" class="btn btn-xs" @click="openMonitoringForApiKey(selectedApiKey)">
             {{ t('dashboard.actions.viewRequestDetail') }}
@@ -575,10 +592,10 @@
         </div>
         <div class="dash-vchart-wrap">
           <div class="dash-vchart">
-            <div v-for="point in selectedApiKeyTimeline.slice().reverse()" :key="point.bucket_ms" class="dash-vbar-col">
+            <div v-for="point in selectedApiKeyTimeline.slice().reverse()" :key="point.bucket_ms" class="dash-vbar-col is-static">
               <span class="dash-vbar-val">{{ formatTrendValue(point) }}</span>
               <span class="dash-vbar-track">
-                <i class="dash-vbar-fill" :style="{ height: trendBarWidth(point) }"></i>
+                <i class="dash-vbar-fill" :style="{ height: apiKeyTrendBarWidth(point) }"></i>
               </span>
               <span class="dash-vbar-label">{{ shortBucketLabel(point.label || formatTimelineLabel(point)) }}</span>
             </div>
@@ -591,11 +608,13 @@
           v-for="(row, idx) in apiKeyRows"
           :key="row.api_key_hash || row.id || idx"
           :class="['card', 'dash-entity-card', 'clickable', { 'selected-row': (row.api_key_hash || row.id) === (selectedApiKey?.api_key_hash || selectedApiKey?.id) }]"
+          tabindex="0"
           @click="selectedApiKeyHash = row.api_key_hash || row.id; loadSelectedApiKeyTimeline()"
+          @keydown.enter.self="selectedApiKeyHash = row.api_key_hash || row.id; loadSelectedApiKeyTimeline()"
         >
           <div class="dash-entity-head">
             <div class="dash-entity-title-wrap">
-              <strong class="dash-entity-title">{{ shortHash(row.api_key_hash || row.id) }}</strong>
+              <strong class="dash-entity-title" :title="row.api_key_hash || row.id || ''">{{ shortHash(row.api_key_hash || row.id) }}</strong>
               <span v-if="row.provider" class="dash-kpi-chip">{{ row.provider }}</span>
             </div>
             <button type="button" class="btn btn-xs" @click.stop="openMonitoringForApiKey(row)">
@@ -617,10 +636,10 @@
             </div>
             <div>
               <span>{{ t('dashboard.columns.cost') }}</span>
-              <strong>{{ fmtMoney(row.cost) }}</strong>
+              <strong>{{ formatRowCost(row) }}</strong>
             </div>
           </div>
-          <div v-if="row.account_snapshot || row.last_seen_ms" class="muted small-text dash-entity-sub">
+          <div v-if="row.account_snapshot || row.last_seen_ms" class="muted small-text dash-entity-sub" :title="[row.account_snapshot, row.last_seen_ms ? formatDateTime(row.last_seen_ms, localeRef) : ''].filter(Boolean).join(' · ')">
             <span v-if="row.account_snapshot">{{ row.account_snapshot }}</span>
             <span v-if="row.account_snapshot && row.last_seen_ms"> · </span>
             <span v-if="row.last_seen_ms">{{ formatDateTime(row.last_seen_ms, localeRef) }}</span>
@@ -652,21 +671,21 @@
             <tbody>
               <tr v-for="(row, wi) in heatmapRows" :key="wi">
                 <td class="heatmap-day-label">{{ weekdayLabel(wi) }}</td>
-                <td v-for="(cell, hi) in row" :key="hi" class="heatmap-cell" :style="heatmapCellStyle(cell)" :title="heatmapCellTitle(wi, hi, cell)" @click="selectHeatmapCell(wi, hi, cell)"></td>
+                <td v-for="(cell, hi) in row" :key="hi" :class="['heatmap-cell', { 'is-empty': !cell }]" :style="heatmapCellStyle(wi, hi, cell)" :title="heatmapCellTitle(wi, hi, cell)" :tabindex="cell ? 0 : undefined" @click="selectHeatmapCell(wi, hi, cell)" @keydown.enter.prevent="selectHeatmapCell(wi, hi, cell)"></td>
               </tr>
             </tbody>
           </table>
         </div>
         <div v-else class="empty">{{ t('dashboard.empty.heatmap') }}</div>
       </DataCard>
-      <DataCard v-if="selectedHeatmapCell && selectedHeatmapCell.cell" :title="t('dashboard.cards.heatmapDetail')" :subtitle="weekdayLabel(selectedHeatmapCell.weekday) + ' ' + selectedHeatmapCell.hour + ':00'">
+      <DataCard v-if="selectedHeatmapCell && selectedHeatmapCell.cell" :title="t('dashboard.cards.heatmapDetail')" :subtitle="weekdayLabel(selectedHeatmapCell.weekday) + ' ' + String(selectedHeatmapCell.hour).padStart(2, '0') + ':00'">
         <DetailGrid :items="buildHeatmapDetail(selectedHeatmapCell.cell)" />
         <div class="split" style="margin-top:12px">
-          <DataCard v-if="selectedHeatmapCell.cell.model_contributors?.length" :title="t('dashboard.cards.modelContributors')" :subtitle="t('dashboard.cards.top')">
-            <SimpleTable :rows="selectedHeatmapCell.cell.model_contributors" :columns="heatContributorColumns" />
+          <DataCard v-if="(selectedHeatmapCell.cell.model_contributors || selectedHeatmapCell.cell.top_models)?.length" :title="t('dashboard.cards.modelContributors')" :subtitle="t('dashboard.cards.top')">
+            <SimpleTable :rows="selectedHeatmapCell.cell.model_contributors || selectedHeatmapCell.cell.top_models" :columns="heatContributorColumns" />
           </DataCard>
-          <DataCard v-if="selectedHeatmapCell.cell.api_key_contributors?.length" :title="t('dashboard.cards.apiKeyContributors')" :subtitle="t('dashboard.cards.top')">
-            <SimpleTable :rows="selectedHeatmapCell.cell.api_key_contributors" :columns="heatContributorColumns" />
+          <DataCard v-if="(selectedHeatmapCell.cell.api_key_contributors || selectedHeatmapCell.cell.top_credentials)?.length" :title="t('dashboard.cards.apiKeyContributors')" :subtitle="t('dashboard.cards.top')">
+            <SimpleTable :rows="selectedHeatmapCell.cell.api_key_contributors || selectedHeatmapCell.cell.top_credentials" :columns="heatContributorColumns" />
           </DataCard>
         </div>
         <DataCard v-if="selectedHeatmapCell.cell.provider_contributors?.length" :title="t('dashboard.cards.providerContributors')" :subtitle="t('dashboard.cards.top')">
@@ -683,6 +702,7 @@ import { useI18n } from 'vue-i18n';
 import DataCard from './DataCard.vue';
 import { computeCacheHitRate, formatCacheHitRate } from '../utils/cacheHitRate.js';
 import { buildUsageIOC, cacheTokenCount } from '../utils/usageBreakdown.js';
+import { decodeHtmlEntities } from '../utils/quotaDisplay.js';
 import { localeRef } from '../localeBridge.js';
 import {
   EMPTY_VALUE,
@@ -733,6 +753,7 @@ const trendMetric = ref('requestCount');
 const heatmapMetric = ref('requestCount');
 const heatmapScaleMode = ref('absolute');
 const selectedApiKeyTimeline = ref([]);
+let apiKeyTimelineSequence = 0;
 const customStartInput = ref('');
 const customEndInput = ref('');
 const filters = ref(defaultFilters());
@@ -795,15 +816,23 @@ const unifiedTokenMix = computed(() => {
   const s = aSummary.value;
   const total = Math.max(Number(s.total_tokens || 0), 0);
   if (!total) return [];
-  const input = Math.max(Number(s.input_tokens || 0), 0);
+  const hasDisjoint = s.uncached_input_tokens != null && Number.isFinite(Number(s.uncached_input_tokens));
+  const input = Math.max(Number(hasDisjoint ? s.uncached_input_tokens : (s.input_tokens || 0)), 0);
   const output = Math.max(Number(s.output_tokens || 0), 0);
+  const reasoning = hasDisjoint ? Math.max(Number(s.separate_reasoning_tokens || 0), 0) : 0;
   const cache = Math.max(summaryCacheTokens.value, 0);
-  const sumParts = Math.max(input + output + cache, 1);
-  return [
-    { key: 'in', label: t('dashboard.analyticsKpi.inputTokens'), tokens: input, share: input / sumParts, widthPct: Math.max(3, Math.round((input / sumParts) * 100)) + '%', color: '#2563eb', tooltip: t('dashboard.analyticsKpi.inputTokens') + ': ' + fmtCompact(input) },
-    { key: 'cache', label: t('dashboard.analyticsKpi.cacheTokens'), tokens: cache, share: cache / sumParts, widthPct: Math.max(3, Math.round((cache / sumParts) * 100)) + '%', color: '#0d9488', tooltip: t('dashboard.analyticsKpi.cacheTokens') + ': ' + fmtCompact(cache) },
-    { key: 'out', label: t('dashboard.analyticsKpi.outputTokens'), tokens: output, share: output / sumParts, widthPct: Math.max(3, Math.round((output / sumParts) * 100)) + '%', color: '#d97706', tooltip: t('dashboard.analyticsKpi.outputTokens') + ': ' + fmtCompact(output) },
+  const rawParts = [
+    { key: 'in', label: t('dashboard.analyticsKpi.inputTokens'), tokens: input, color: '#2563eb' },
+    { key: 'cache', label: t('dashboard.analyticsKpi.cacheTokens'), tokens: cache, color: '#0d9488' },
+    { key: 'out', label: t('dashboard.analyticsKpi.outputTokens'), tokens: output + reasoning, color: '#d97706' },
   ].filter(seg => seg.tokens > 0);
+  const sumParts = Math.max(rawParts.reduce((acc, p) => acc + p.tokens, 0), 1);
+  return rawParts.map((seg) => ({
+    ...seg,
+    share: seg.tokens / sumParts,
+    widthPct: ((seg.tokens / sumParts) * 100).toFixed(2) + '%',
+    tooltip: `${seg.label}: ${fmtCompact(seg.tokens)}`,
+  }));
 });
 
 const timelineRows = computed(() => [...(analyticsData.value?.timeline || [])]
@@ -860,44 +889,88 @@ const activeAnalyticsNote = computed(() => {
   return '';
 });
 
+function compareRankRows(a, b) {
+  const costDiff = Number(b?.cost || 0) - Number(a?.cost || 0);
+  if (costDiff !== 0) return costDiff;
+  return Number(b?.calls || 0) - Number(a?.calls || 0);
+}
+
 const topModels = computed(() => {
   if (modelRows.value.length) {
-    return [...modelRows.value].sort((a, b) => Number(b.cost ?? b.calls ?? 0) - Number(a.cost ?? a.calls ?? 0)).slice(0, 8);
+    return [...modelRows.value].sort(compareRankRows).slice(0, 8);
   }
   return modelCostRank.value.slice(0, 8);
 });
-const topCredentials = computed(() => [...credentialRows.value].sort((a, b) => Number(b.cost ?? b.calls ?? 0) - Number(a.cost ?? a.calls ?? 0)).slice(0, 8));
-const topApiKeys = computed(() => [...apiKeyRows.value].sort((a, b) => Number(b.cost ?? b.calls ?? 0) - Number(a.cost ?? a.calls ?? 0)).slice(0, 8));
+const topCredentials = computed(() => [...credentialRows.value].sort(compareRankRows).slice(0, 8));
+const topApiKeys = computed(() => [...apiKeyRows.value].sort(compareRankRows).slice(0, 8));
 
-const maxModelCostOrCalls = computed(() => Math.max(1e-6, ...topModels.value.map(m => Number(m.cost || m.calls || 0))));
-const maxCredCostOrCalls = computed(() => Math.max(1e-6, ...topCredentials.value.map(c => Number(c.cost || c.calls || 0))));
-const maxApiKeyCostOrCalls = computed(() => Math.max(1e-6, ...topApiKeys.value.map(k => Number(k.cost || k.calls || 0))));
+const modelRankUseCost = computed(() => modelRows.value.some(m => Number(m?.cost || 0) > 0) || topModels.value.some(m => Number(m?.cost || 0) > 0));
+const credRankUseCost = computed(() => topCredentials.value.some(c => Number(c?.cost || 0) > 0));
+const apiKeyRankUseCost = computed(() => topApiKeys.value.some(k => Number(k?.cost || 0) > 0));
+
+const maxModelRankMetric = computed(() => Math.max(1e-6, ...modelRows.value.map(m => Number(modelRankUseCost.value ? (m?.cost || 0) : (m?.calls || 0))), ...topModels.value.map(m => Number(modelRankUseCost.value ? (m?.cost || 0) : (m?.calls || 0)))));
+const maxCredRankMetric = computed(() => Math.max(1e-6, ...topCredentials.value.map(c => Number(credRankUseCost.value ? (c?.cost || 0) : (c?.calls || 0)))));
+const maxApiKeyRankMetric = computed(() => Math.max(1e-6, ...topApiKeys.value.map(k => Number(apiKeyRankUseCost.value ? (k?.cost || 0) : (k?.calls || 0)))));
 
 function modelShareWidth(row) {
-  if (row?.cost_share != null) return Math.max(3, Math.round(Number(row.cost_share) * 100)) + '%';
-  const v = Number(row?.cost || row?.calls || 0);
-  return Math.max(3, Math.round((v / maxModelCostOrCalls.value) * 100)) + '%';
+  if (modelRankUseCost.value && row?.cost_share != null && Number(row.cost_share) > 0) {
+    return Math.min(100, Math.max(3, Math.round(Number(row.cost_share) * 100))) + '%';
+  }
+  const v = Number(modelRankUseCost.value ? (row?.cost || 0) : (row?.calls || 0));
+  if (v <= 0) return '0%';
+  return Math.min(100, Math.max(3, Math.round((v / maxModelRankMetric.value) * 100))) + '%';
 }
 function credShareWidth(row) {
-  const v = Number(row?.cost || row?.calls || 0);
-  return Math.max(3, Math.round((v / maxCredCostOrCalls.value) * 100)) + '%';
+  const v = Number(credRankUseCost.value ? (row?.cost || 0) : (row?.calls || 0));
+  if (v <= 0) return '0%';
+  return Math.min(100, Math.max(3, Math.round((v / maxCredRankMetric.value) * 100))) + '%';
 }
 function apiKeyShareWidth(row) {
-  const v = Number(row?.cost || row?.calls || 0);
-  return Math.max(3, Math.round((v / maxApiKeyCostOrCalls.value) * 100)) + '%';
+  const v = Number(apiKeyRankUseCost.value ? (row?.cost || 0) : (row?.calls || 0));
+  if (v <= 0) return '0%';
+  return Math.min(100, Math.max(3, Math.round((v / maxApiKeyRankMetric.value) * 100))) + '%';
+}
+
+function credentialRowKey(row) {
+  return row?.id || row?.auth_file || row?.authFile || '';
 }
 
 const selectedModel = computed(() => modelRows.value.find(r => (r.id || r.model) === selectedModelId.value) || modelRows.value[0] || null);
 const selectedApiKey = computed(() => apiKeyRows.value.find(r => (r.api_key_hash || r.id) === selectedApiKeyHash.value) || apiKeyRows.value[0] || null);
-const selectedCredential = computed(() => credentialRows.value.find(r => (r.id || r.auth_file) === selectedCredentialId.value) || credentialRows.value[0] || null);
+const selectedCredential = computed(() => credentialRows.value.find(r => credentialRowKey(r) === selectedCredentialId.value) || credentialRows.value[0] || null);
 
 const maxTrendValue = computed(() => {
-  let max = 1e-6;
+  let max = 0;
   for (const p of chartTimelineRows.value) {
     const v = trendValue(p);
     if (v > max) max = v;
   }
   return max;
+});
+
+const maxApiKeyTrendValue = computed(() => {
+  let max = 0;
+  for (const p of selectedApiKeyTimeline.value) {
+    const v = trendValue(p);
+    if (v > max) max = v;
+  }
+  return max;
+});
+
+const heatmapScaleMax = computed(() => {
+  let globalMax = 0;
+  const weekdayMax = Array(7).fill(0);
+  const hourMax = Array(24).fill(0);
+  for (let wi = 0; wi < heatmapRows.value.length; wi += 1) {
+    const row = heatmapRows.value[wi];
+    for (let hi = 0; hi < row.length; hi += 1) {
+      const v = heatmapCellValue(row[hi]);
+      if (v > globalMax) globalMax = v;
+      if (v > weekdayMax[wi]) weekdayMax[wi] = v;
+      if (v > hourMax[hi]) hourMax[hi] = v;
+    }
+  }
+  return { globalMax, weekdayMax, hourMax };
 });
 
 const heatmapRows = computed(() => {
@@ -942,6 +1015,12 @@ onMounted(() => {
 watch(() => props.ready, (ready) => {
   if (ready && !dashData.value) refreshAll();
 });
+watch([analyticsTab, () => selectedApiKey.value?.api_key_hash || selectedApiKey.value?.id || ''], ([tab, keyHash]) => {
+  if (tab === 'apiKeys' && keyHash && props.ready) {
+    selectedApiKeyHash.value = keyHash;
+    loadSelectedApiKeyTimeline();
+  }
+});
 
 async function refreshAll() {
   await Promise.all([refreshDashboard(true), refreshAnalytics(true)]);
@@ -958,23 +1037,32 @@ async function refreshDashboard(force = false) {
     const now = Date.now();
     const d = new Date();
     d.setHours(0, 0, 0, 0);
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const query = 'today_start_ms=' + d.getTime() + '&now_ms=' + now + '&top_models=5&recent_failures=5'
+      + (tz ? '&time_zone=' + encodeURIComponent(tz) : '');
     const snapshot = await props.proxyCall({
       method: 'GET',
       path: '/v0/management/dashboard/summary',
-      query: 'today_start_ms=' + d.getTime() + '&now_ms=' + now + '&top_models=5&recent_failures=5',
+      query,
     });
     if (sequence === dashSequence) dashData.value = snapshot;
-  } catch {
-    // Keep previous dashboard snapshot on fetch failure.
+  } catch (e) {
+    if (sequence === dashSequence && !analyticsError.value) {
+      analyticsError.value = e?.message || String(e);
+    }
   } finally {
     if (sequence === dashSequence) dashLoading.value = false;
   }
 }
 
 // ===== Analytics fetch =====
-async function refreshAnalytics(force = false) {
+async function refreshAnalytics(force = false, options = {}) {
   if (!props.ready) return;
   if (analyticsLoading.value && !force) return;
+  const keepBucket = Boolean(options?.keepBucket);
+  if (!keepBucket) {
+    selectedBucketMs.value = null;
+  }
   const sequence = ++analyticsSequence;
   analyticsLoading.value = true;
   analyticsError.value = '';
@@ -986,7 +1074,17 @@ async function refreshAnalytics(force = false) {
     });
     if (sequence !== analyticsSequence) return;
     analyticsData.value = snapshot;
-    selectedBucketMs.value = null;
+    if (!keepBucket) {
+      selectedHeatmapCell.value = null;
+      selectedApiKeyTimeline.value = [];
+      if (analyticsTab.value === 'apiKeys') {
+        const keyHash = selectedApiKey.value?.api_key_hash || selectedApiKey.value?.id || '';
+        if (keyHash) {
+          selectedApiKeyHash.value = keyHash;
+          loadSelectedApiKeyTimeline();
+        }
+      }
+    }
   } catch (e) {
     if (sequence === analyticsSequence) analyticsError.value = e.message || String(e);
   } finally {
@@ -1022,6 +1120,7 @@ function buildAnalyticsRequest() {
     ...(selectedBucketMs.value
       ? {
           drilldown_preview: {
+            bucket_ms: selectedBucketMs.value,
             from_ms: selectedBucketMs.value,
             to_ms: selectedBucketMs.value + (granularity === 'day' ? DAY_MS : HOUR_MS),
             limit: 12,
@@ -1056,9 +1155,11 @@ function getRangeBounds(now) {
     return { fromMs: d.getTime(), toMs: now };
   }
   if (tr === 'yesterday') {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return { fromMs: d.getTime() - DAY_MS, toMs: d.getTime() };
+    const end = new Date();
+    end.setHours(0, 0, 0, 0);
+    const start = new Date(end);
+    start.setDate(start.getDate() - 1);
+    return { fromMs: start.getTime(), toMs: Math.max(start.getTime() + 1, end.getTime() - 1) };
   }
   if (tr === '7d') return { fromMs: now - 7 * DAY_MS, toMs: now };
   if (tr === '30d') return { fromMs: now - 30 * DAY_MS, toMs: now };
@@ -1074,7 +1175,9 @@ function resolveGranularity() {
 
 function selectBucket(point) {
   selectedBucketMs.value = selectedBucketMs.value === point?.bucket_ms ? null : point?.bucket_ms ?? null;
-  refreshAnalytics(true);
+  if (selectedBucketMs.value) {
+    refreshAnalytics(true, { keepBucket: true });
+  }
 }
 
 function selectHeatmapCell(wi, hi, cell) {
@@ -1084,7 +1187,8 @@ function selectHeatmapCell(wi, hi, cell) {
 
 async function loadSelectedApiKeyTimeline() {
   const hash = selectedApiKeyHash.value;
-  if (!hash) return;
+  if (!hash || !props.ready) return;
+  const seq = ++apiKeyTimelineSequence;
   try {
     const now = Date.now();
     const bounds = getRangeBounds(now);
@@ -1110,9 +1214,10 @@ async function loadSelectedApiKeyTimeline() {
         include: { timeline: true, granularity: resolveGranularity() },
       },
     });
+    if (seq !== apiKeyTimelineSequence) return;
     selectedApiKeyTimeline.value = [...(resp?.timeline || [])].sort((a, b) => Number(b.bucket_ms || 0) - Number(a.bucket_ms || 0));
   } catch {
-    selectedApiKeyTimeline.value = [];
+    if (seq === apiKeyTimelineSequence) selectedApiKeyTimeline.value = [];
   }
 }
 
@@ -1172,13 +1277,23 @@ function formatPointTooltip(point) {
 }
 
 function trendBarWidth(point) {
-  return Math.max(4, Math.round((trendValue(point) / maxTrendValue.value) * 100)) + '%';
+  const v = trendValue(point);
+  if (v <= 0 || maxTrendValue.value <= 0) return '0%';
+  return Math.min(100, Math.max(4, Math.round((v / maxTrendValue.value) * 100))) + '%';
+}
+
+function apiKeyTrendBarWidth(point) {
+  const v = trendValue(point);
+  if (v <= 0 || maxApiKeyTrendValue.value <= 0) return '0%';
+  return Math.min(100, Math.max(4, Math.round((v / maxApiKeyTrendValue.value) * 100))) + '%';
 }
 
 function credentialTrendBarWidth(point) {
+  const v = Number(point.calls || 0);
+  if (v <= 0) return '0%';
   const rows = selectedCredentialTimelineRows.value;
   const max = Math.max(1, ...rows.map(p => Number(p.calls || 0)));
-  return Math.max(4, Math.round((Number(point.calls || 0) / max) * 100)) + '%';
+  return Math.min(100, Math.max(4, Math.round((v / max) * 100))) + '%';
 }
 
 function shortBucketLabel(label) {
@@ -1204,24 +1319,15 @@ function heatmapCellValue(cell) {
   return 0;
 }
 
-function heatmapMaxValue() {
-  let max = 0;
-  for (const row of heatmapRows.value) {
-    for (const cell of row) {
-      const v = heatmapCellValue(cell);
-      if (v > max) max = v;
-    }
-  }
-  return Math.max(max, 0.001);
-}
-
-function heatmapCellStyle(cell) {
+function heatmapCellStyle(wi, hi, cell) {
   if (!cell) return {};
   const v = heatmapCellValue(cell);
-  const max = heatmapMaxValue();
-  let ratio = v / max;
-  if (heatmapScaleMode.value === 'byWeekday' || heatmapScaleMode.value === 'byHour') ratio = Math.min(ratio, 1);
-  const mix = Math.round(14 + Math.max(0, Math.min(1, ratio)) * 72);
+  const { globalMax, weekdayMax, hourMax } = heatmapScaleMax.value;
+  let denom = globalMax;
+  if (heatmapScaleMode.value === 'byWeekday') denom = weekdayMax[wi] || 0;
+  else if (heatmapScaleMode.value === 'byHour') denom = hourMax[hi] || 0;
+  const ratio = denom > 0 ? Math.max(0, Math.min(1, v / denom)) : 0;
+  const mix = Math.round(14 + ratio * 72);
   return { background: 'color-mix(in srgb, var(--cpa-ink) ' + mix + '%, transparent)' };
 }
 
@@ -1269,17 +1375,38 @@ function formatTimelineLabel(point) {
   return formatShortTime(point.bucket_ms, localeRef.value);
 }
 
-function decodeHtmlEntities(str) {
-  if (!str) return '';
-  const txt = document.createElement('textarea');
-  txt.innerHTML = str;
-  return txt.value;
-}
-
 function maskSummary(s) {
   if (!s) return EMPTY_VALUE;
   const d = decodeHtmlEntities(s);
   return d.length > 80 ? d.slice(0, 80) + '…' : d;
+}
+
+function fmtRate(v) {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n)) return EMPTY_VALUE;
+  if (n === 0) return '0';
+  if (Math.abs(n) >= 1e3) return fmtCompact(n);
+  if (Math.abs(n) < 10) return n.toFixed(2);
+  if (Math.abs(n) < 100) return n.toFixed(1);
+  return String(Math.round(n));
+}
+
+function formatRowCost(row) {
+  if (!row) return EMPTY_VALUE;
+  if (row.priced_calls != null && Number(row.priced_calls) <= 0 && Number(row.unpriced_calls || 0) > 0) {
+    return EMPTY_VALUE;
+  }
+  const value = row.total_cost ?? row.cost;
+  if (value == null) return EMPTY_VALUE;
+  return fmtMoney(value);
+}
+
+function formatRowAvgCost(row) {
+  if (!row) return EMPTY_VALUE;
+  if (row.priced_calls != null && Number(row.priced_calls) <= 0) {
+    return EMPTY_VALUE;
+  }
+  return fmtMoney(row.average_cost_per_call);
 }
 
 function fmtInt(v) {
@@ -1341,17 +1468,17 @@ const SimpleTable = defineComponent({
       const body = h(
         'tbody',
         props.rows.slice(0, 50).map((row, idx) => {
-          const rowId = row.id || row.model || row.api_key_hash || row.auth_file || row.authFile || idx;
+          const rowId = row.id || row.label || row.model || row.api_key_hash || row.auth_file || row.authFile || idx;
           const isSelected = props.selectedId && String(props.selectedId) === String(rowId);
           return h(
             'tr',
             props.selectable
               ? {
-                  key: idx,
+                  key: rowId,
                   class: ['clickable', isSelected ? 'selected-row' : ''].filter(Boolean).join(' '),
                   onClick: () => emit('select', row),
                 }
-              : { key: idx },
+              : { key: rowId },
             props.columns.map(c => h('td', renderCell(row[c[0]], c[2], row))),
           );
         }),

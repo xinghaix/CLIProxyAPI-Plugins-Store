@@ -2,6 +2,7 @@ import { isProbeFailure } from './credentialPresentation.js';
 
 export const QUOTA_PROBE_COOLDOWN_MS = 5 * 60 * 1000;
 export const QUOTA_ERROR_COOLDOWN_MS = 60 * 1000;
+const MAX_QUOTA_CACHE_SIZE = 500;
 
 const cache = new Map();
 const inflight = new Map();
@@ -45,6 +46,19 @@ export function setQuotaCacheEntry(key, result, cooldownMs = QUOTA_PROBE_COOLDOW
     fetchedAt: safeFetchedAt,
     nextRequestAt: safeFetchedAt + safeCooldown,
   };
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_QUOTA_CACHE_SIZE) {
+    // Evict expired entries first, then oldest inserted entry.
+    for (const [k, v] of cache) {
+      if (safeFetchedAt >= v.nextRequestAt) cache.delete(k);
+    }
+    while (cache.size >= MAX_QUOTA_CACHE_SIZE) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
   cache.set(key, entry);
   return entry;
 }

@@ -4,7 +4,8 @@ import { decodeHtmlEntities } from './quotaDisplay.js';
 export function remainingPercentFromUsed(usedPercent) {
   const used = Number(usedPercent);
   if (!Number.isFinite(used)) return null;
-  return Math.max(0, Math.min(100, Math.round(100 - used)));
+  const clampedUsed = Math.max(0, Math.min(100, Math.round(used)));
+  return 100 - clampedUsed;
 }
 
 /**

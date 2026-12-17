@@ -6,20 +6,20 @@ export default {
     credentials: { title: 'Учётные данные доступа', subtitle: 'Только кэш браузера', description: 'CPA management key требуется браузеру для доступа к CPA Manager Plus и API плагина. Он хранится только в sessionStorage этой страницы и отличается от разрешения действий с аккаунтами ниже.', keyPlaceholder: 'CPA management key (временно для этой сессии)', saveAndCheck: 'Сохранить и проверить', checkRuntime: 'Проверить Runtime' },
     collector: { title: 'Локальный сбор использования', subtitle: 'Запись в локальную SQLite', label: 'Записывать использование запросов', description: 'Записи об использовании, полученные CPA Runtime, сохраняются в локальной SQLite для аналитики, цен моделей и проверки аккаунтов. После отключения новые записи не сохраняются.' },
     legacyAccountOps: {
-      title: 'Главные переключатели legacy account ops',
-      subtitle: 'Мастер-переключатели (总控)',
-      description: 'По умолчанию выключены. При выключенном мастере движок не запускается даже если в настройках вкладки enabled=true, а вкладка скрыта. При включении мастер снова показывает вкладку и применяет её настройки.',
-      autoBan: 'Мастер Account Actions (Auto-Ban)',
-      inspection: 'Мастер Account Inspection',
-      saved: 'Мастер-переключатели сохранены',
+      title: 'Главные переключатели операций с аккаунтами',
+      subtitle: 'Главные переключатели',
+      description: 'По умолчанию выключены. При выключенном переключателе движок не запускается, даже если в настройках вкладки включено enabled=true, а вкладка скрыта. При включении вкладка снова отображается и применяет свои настройки.',
+      autoBan: 'Переключатель действий с аккаунтами (Auto-Ban)',
+      inspection: 'Переключатель проверки аккаунтов',
+      saved: 'Главные переключатели сохранены',
     },
     accountAuthorization: { title: 'Разрешение действий с аккаунтами', subtitle: 'Только для включения, отключения или удаления файлов аутентификации', baseUrl: 'URL API управления CPA', currentBinding: 'Текущая привязка: {value}', managementKey: 'Ключ управления CPA', keyPlaceholder: 'Оставьте пустым, чтобы не изменять', bound: 'Ключ управления привязан (оставьте пустым, чтобы не изменять)', unbound: 'Ключ управления не привязан', description: 'Нужны и URL API управления, и ключ управления. Проверка provider при инспекции аккаунтов и действия с файлами аутентификации используют эту зашифрованную локальную настройку SQLite. Привязанный ключ при пустом URL всё ещё считается не привязанным. Локальный мониторинг запросов и синхронизация цен моделей её не используют.' },
     runtime: { title: 'Информация Runtime', subtitle: 'Только чтение', source: 'Источник конфигурации', dataDir: 'Каталог данных', queueCapacity: 'Размер очереди', batchSize: 'Пакет записи', description: 'Размер очереди и пакет записи считываются при запуске плагина. Для изменения обновите YAML плагина и перезапустите CPA.', localRuntime: 'Локальный Runtime', environment: 'Переменная окружения', database: 'База данных', notLoaded: 'Не загружено' },
     save: { loading: 'Загрузка конфигурации плагина…', clean: 'Настройки браузера совпадают с конфигурацией локального Runtime. Сохраните изменения после настройки сбора использования или разрешения действий с аккаунтами.', saved: 'Конфигурация плагина сохранена и применена.', savePlugin: 'Сохранить конфигурацию плагина', reload: 'Перезагрузить', notLoaded: 'Конфигурация ещё не загружена. Повторите позже или перезагрузите её.' },
   },
-  auth: { notice: 'Не найден пригодный CPA management key. Войдите в CPA Management Center и включите «Запомнить пароль» или временно укажите CPA remote-management.secret-key на вкладке Configuration. Он хранится только в sessionStorage этой страницы.', missingKey: 'Отсутствует CPA management key', checkFailed: 'Проверка не удалась', notChecked: 'Runtime не проверен' },
+  auth: { notice: 'Не найден пригодный CPA management key. Войдите в CPA Management Center и включите «Запомнить пароль» или временно укажите CPA remote-management.secret-key на вкладке «Настройки». Он хранится только в sessionStorage этой страницы.', missingKey: 'Отсутствует CPA management key', checkFailed: 'Проверка не удалась', notChecked: 'Runtime не проверен' },
   health: { normal: 'Локальный Runtime исправен', unhealthy: 'Локальный Runtime неисправен', unknown: 'Статус локального Runtime неизвестен', databaseError: 'Ошибка базы данных' },
-  errors: { authentication: 'Ошибка аутентификации управления CPA: {message}', forbidden: 'API плагина отклонил запрос: {message}', conflict: 'Конфликт конфигурации: {message}', authenticationHint: 'Ошибка аутентификации управления CPA. Войдите в Management Center или укажите CPA remote-management.secret-key в Configuration.', forbiddenHint: 'API плагина отклонил запрос: путь или метод не разрешён.', http: 'HTTP {status}', missingManagementKey: 'Отсутствует CPA management key' },
+  errors: { authentication: 'Ошибка аутентификации управления CPA: {message}', forbidden: 'API плагина отклонил запрос: {message}', conflict: 'Конфликт конфигурации: {message}', authenticationHint: 'Ошибка аутентификации управления CPA. Войдите в Management Center или укажите CPA remote-management.secret-key в разделе «Настройки».', forbiddenHint: 'API плагина отклонил запрос: путь или метод не разрешён.', http: 'HTTP {status}', missingManagementKey: 'Отсутствует CPA management key' },
   inspection: {
     actions: { delete: 'Удалить', disable: 'Отключить', enable: 'Включить', reauth: 'Повторный вход', review: 'Ручная проверка', keep: 'Оставить' },
     autoAction: { none: 'Без автодействий', enable: 'Авто-включение', disable: 'Авто-отключение', delete: 'Авто-удаление' },
@@ -170,6 +170,7 @@ export default {
       autoRecover: 'Автовосстановление учётных данных, отключённых проверкой',
       advanced: 'Расширенные параметры',
       targetTypes: 'Провайдеры проверки',
+      allAuthFiles: 'Все файлы авторизации',
       workers: 'Параллелизм опроса',
       deleteWorkers: 'Параллелизм удаления',
       timeout: 'Таймаут (мс)',
@@ -359,6 +360,7 @@ export default {
     deleteFailed: 'Не удалось удалить цену модели',
     deleteAlreadyGone: 'Цены для «{model}» уже нет',
     deleteSuccess: 'Цена для «{model}» удалена',
+    officialActiveHint: 'При расчёте стоимости приоритет у официального тарифа',
     dismissNotPersisted: 'Отклонение кандидатов не сохранено: {error}',
     candidateMissing: 'У кандидата нет source / sourceModelId — подтвердить нельзя',
     confirmFailed: 'Не удалось подтвердить кандидата',
@@ -407,7 +409,7 @@ export default {
     },
   },
   autoBan: {
-    title: 'Auto-Ban: действия с аккаунтами', subtitle: 'Управление локальными учётными данными по кодам статуса, порогам и cooldown-правилам', settings: 'Настройки выполнения', rules: 'Правила', accounts: 'Состояния аккаунтов', history: 'История действий', enabled: 'Включить Auto-Ban', dryRun: 'Режим проверки (только запись)', sourceUsage: 'Отслеживать ошибки использования', sourceInspection: 'Отслеживать результаты проверки', codexCooldownHours: 'Cooldown Codex по умолчанию (часы)', schedulerSeconds: 'Интервал проверки (секунды)', saveSettings: 'Сохранить настройки', addRule: 'Добавить правило', editRule: 'Изменить правило', noRules: 'Правил пока нет', noAccounts: 'Нет состояний Auto-Ban', refresh: 'Обновить', provider: 'Провайдер', accountKind: 'Тип учётных данных', statusCodes: 'Коды статуса', errorKinds: 'Типы ошибок', threshold: 'Порог', thresholdMode: 'Режим попаданий', consecutive: 'Последовательные', total: 'Всего в окне', windowMinutes: 'Окно (минуты)', action: 'Действие', cooldownHours: 'Cooldown (часы)', cooldownSource: 'Источник cooldown', headerOrDefault: 'Заголовок ответа или значение по умолчанию', fixed: 'Фиксированная длительность', headerOnly: 'Только заголовок ответа', respectHostCooldown: 'Учитывать cooldown хоста', dailyCap: 'Дневной лимит действий', saveRule: 'Сохранить правило', deleteRule: 'Удалить правило', ruleDeleteConfirm: 'Удалить это правило? История аккаунтов сохранится.', deleteNeedsCap: 'Для автоматического удаления нужен дневной лимит', matchRequired: 'Введите хотя бы один код статуса или тип ошибки', state: 'Состояние', lastCode: 'Последний код', hits: 'Попадания', cooldown: 'Осталось cooldown', detail: 'Подробности', manual: 'Ручные действия', unban: 'Разблокировать', disable: 'Отключить', enable: 'Включить', delete: 'Удалить', hold: 'Приостановить автоматику', release: 'Возобновить автоматику', resetCounters: 'Сбросить счётчики', reason: 'Примечание оператора (необязательно)', confirmDelete: 'Удалить эти учётные данные? Операцию нельзя отменить.', confirmAction: 'Подтвердить действие', stateLabels: { idle: 'Норма', flagged: 'Нужна проверка', pending_action: 'Ожидание', disabled: 'Отключён', cooling: 'Cooldown', enabling: 'Включение', held: 'Ручная пауза', deleted: 'Удалён' }, actionLabels: { review: 'Проверка', disable: 'Автоотключение', delete: 'Автоудаление', cooldown_enable: 'Cooldown и включение' }, sourceLabels: { usage: 'Событие использования', inspection: 'Проверка', manual: 'Ручное действие', scheduler: 'Планировщик', lazy: 'Ленивое восстановление' }, capability: { oauth_auth_file: 'OAuth файл', custom_provider: 'Пользовательский провайдер', unavailable: 'Только наблюдение; автоматическое действие недоступно' }, warnings: { hostCooldown: 'Правило учитывает cooldown хоста. xAI 429/401 по умолчанию только наблюдаются, чтобы избежать двойного отключения.', delete: 'Автоматическое удаление навсегда удаляет учётные данные; установите дневной лимит.' },
+    title: 'Auto-Ban: действия с аккаунтами', subtitle: 'Управление локальными учётными данными по кодам статуса, порогам и cooldown-правилам', settings: 'Настройки выполнения', rules: 'Правила', accounts: 'Состояния аккаунтов', history: 'История действий', enabled: 'Включить Auto-Ban', dryRun: 'Режим проверки (только запись)', sourceUsage: 'Отслеживать ошибки использования', sourceInspection: 'Отслеживать результаты проверки', codexCooldownHours: 'Cooldown Codex по умолчанию (часы)', schedulerSeconds: 'Интервал проверки (секунды)', saveSettings: 'Сохранить настройки', addRule: 'Добавить правило', editRule: 'Изменить правило', ruleName: 'Название правила', providerCustom: 'Пользовательский', noRules: 'Правил пока нет', noAccounts: 'Нет состояний Auto-Ban', refresh: 'Обновить', provider: 'Провайдер', accountKind: 'Тип учётных данных', statusCodes: 'Коды статуса', errorKinds: 'Типы ошибок', threshold: 'Порог', thresholdMode: 'Режим попаданий', consecutive: 'Последовательные', total: 'Всего в окне', windowMinutes: 'Окно (минуты)', action: 'Действие', cooldownHours: 'Cooldown (часы)', cooldownSource: 'Источник cooldown', headerOrDefault: 'Заголовок ответа или значение по умолчанию', fixed: 'Фиксированная длительность', headerOnly: 'Только заголовок ответа', respectHostCooldown: 'Учитывать cooldown хоста', dailyCap: 'Дневной лимит действий', saveRule: 'Сохранить правило', deleteRule: 'Удалить правило', ruleDeleteConfirm: 'Удалить это правило? История аккаунтов сохранится.', deleteNeedsCap: 'Для автоматического удаления нужен дневной лимит', matchRequired: 'Введите хотя бы один код статуса или тип ошибки', state: 'Состояние', lastCode: 'Последний код', hits: 'Попадания', cooldown: 'Осталось cooldown', detail: 'Подробности', manual: 'Ручные действия', unban: 'Разблокировать', disable: 'Отключить', enable: 'Включить', delete: 'Удалить', hold: 'Приостановить автоматику', release: 'Возобновить автоматику', resetCounters: 'Сбросить счётчики', reason: 'Примечание оператора (необязательно)', confirmDelete: 'Удалить эти учётные данные? Операцию нельзя отменить.', confirmAction: 'Подтвердить действие', stateLabels: { idle: 'Норма', flagged: 'Нужна проверка', pending_action: 'Ожидание', disabled: 'Отключён', cooling: 'Cooldown', enabling: 'Включение', held: 'Ручная пауза', deleted: 'Удалён' }, actionLabels: { review: 'Проверка', disable: 'Автоотключение', delete: 'Автоудаление', cooldown_enable: 'Cooldown и включение' }, sourceLabels: { usage: 'Событие использования', inspection: 'Проверка', manual: 'Ручное действие', scheduler: 'Планировщик', lazy: 'Ленивое восстановление' }, capability: { oauth_auth_file: 'OAuth файл', custom_provider: 'Пользовательский провайдер', unavailable: 'Только наблюдение; автоматическое действие недоступно' }, warnings: { hostCooldown: 'Правило учитывает cooldown хоста. xAI 429/401 по умолчанию только наблюдаются, чтобы избежать двойного отключения.', delete: 'Автоматическое удаление навсегда удаляет учётные данные; установите дневной лимит.' },
   },
   monitoring: {
     title: 'Мониторинг запросов',
@@ -588,6 +590,7 @@ export default {
     empty: {
       timeline: 'Нет данных временной шкалы',
       accounts: 'Нет сводки по аккаунтам / API Key',
+      events: 'Нет событий запросов по текущим фильтрам',
     },
     kpi: {
       totalCalls: 'Всего вызовов',
@@ -693,6 +696,7 @@ export default {
       tpsHeader: 'Скорость выходных токенов · tok/s',
       timeHeader: 'Время',
       usageHeader: 'Использование · ввод / вывод / кэш',
+      cacheHeader: 'Попадание в кэш (чтение из кэша / входные токены)',
       costHeader: 'Стоимость · попадание в кэш',
       model: 'Модель {model} · интенсивность {intensity} · уровень {tier}',
       modelMapped: 'Запрос {model} · сопоставлено {mapped} · интенсивность {intensity} · уровень {tier}',
@@ -947,7 +951,7 @@ export default {
   windowKeeper: {
     title: 'Окна квот Codex',
     subtitle: 'Динамическое отслеживание квот и поддержание активности',
-    missingKey: 'Ключ управления не обнаружен. Невозможно прочитать использование квот. Настройте авторизацию на вкладке «Конфигурация».',
+    missingKey: 'Ключ управления не обнаружен. Невозможно прочитать использование квот. Настройте авторизацию на вкладке «Настройки».',
     noAccounts: 'Учетные записи Codex OAuth не найдены.',
     selectAccount: 'Выберите учетную запись для просмотра окон и истории.',
     policy: {
@@ -1014,6 +1018,7 @@ export default {
       reqBody: 'Тело запроса',
       respHeaders: 'Заголовки ответа',
       respBody: 'Тело ответа',
+      statuses: { succeeded: 'Успешно', failed: 'Ошибка', started: 'Выполняется', interrupted: 'Прервано' },
     },
     ext: {
       officialTier: 'Офиц. тарифы',

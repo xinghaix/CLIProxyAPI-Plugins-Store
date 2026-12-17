@@ -9,6 +9,8 @@
           </span>
           <button
             type="button"
+            role="switch"
+            :aria-checked="settings.enabled"
             :class="['toggle-switch', { on: settings.enabled }]"
             :disabled="saving || loading || !ready"
             :aria-label="t('common.enabled')"
@@ -36,6 +38,7 @@
           <button
             type="button"
             :class="['btn', 'dash-filter-toggle', { active: policyOpen }]"
+            :aria-expanded="policyOpen"
             @click="policyOpen = !policyOpen"
           >
             {{ policyOpen ? t('windowKeeper.policy.collapse') : t('windowKeeper.policy.title') }}
@@ -109,7 +112,7 @@
 
     <!-- ====== 4-Card High-Density KPI Strip ====== -->
     <section class="dash-kpi-strip">
-      <article class="dash-kpi-card clickable" @click="accountFilter = 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="accountFilter = 'all'" @keydown.enter.prevent="accountFilter = 'all'" @keydown.space.prevent="accountFilter = 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('windowKeeper.table.account') }}</span>
           <span class="dash-kpi-chip">{{ t('windowKeeper.ext.healthySub', { count: healthyAccountCount }) }}</span>
@@ -122,7 +125,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="accountFilter = 'active'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="accountFilter = 'active'" @keydown.enter.prevent="accountFilter = 'active'" @keydown.space.prevent="accountFilter = 'active'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('windowKeeper.ext.anchoredCardTitle') }}</span>
           <span class="dash-kpi-chip">{{ t('windowKeeper.ext.anchoredSub', { count: anchoredWindowCount }) }}</span>
@@ -133,7 +136,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="accountFilter = blockedOrDueAccountCount > 0 ? 'blocked' : 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="accountFilter = blockedOrDueAccountCount > 0 ? 'blocked' : 'all'" @keydown.enter.prevent="accountFilter = blockedOrDueAccountCount > 0 ? 'blocked' : 'all'" @keydown.space.prevent="accountFilter = blockedOrDueAccountCount > 0 ? 'blocked' : 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('windowKeeper.ext.blockedCardTitle') }}</span>
           <span class="dash-kpi-chip">{{ t('windowKeeper.ext.dueSub', { count: dueWindowCount }) }}</span>
@@ -146,7 +149,7 @@
         </div>
       </article>
 
-      <article class="dash-kpi-card clickable" @click="accountFilter = pausedAccountCount > 0 ? 'paused' : 'all'">
+      <article class="dash-kpi-card clickable" role="button" tabindex="0" @click="accountFilter = pausedAccountCount > 0 ? 'paused' : 'all'" @keydown.enter.prevent="accountFilter = pausedAccountCount > 0 ? 'paused' : 'all'" @keydown.space.prevent="accountFilter = pausedAccountCount > 0 ? 'paused' : 'all'">
         <div class="dash-kpi-head">
           <span class="dash-kpi-label">{{ t('windowKeeper.attempts.title') }}</span>
           <span class="dash-kpi-chip">{{ t('windowKeeper.ext.pausedSub', { count: pausedAccountCount }) }}</span>
@@ -193,7 +196,9 @@
             v-for="acc in filteredAccounts"
             :key="acc.auth_id"
             :class="['wk-account-card', 'clickable', { selected: selectedAuthId === acc.auth_id }]"
+            tabindex="0"
             @click="selectAccount(acc)"
+            @keydown.enter.self="selectAccount(acc)"
           >
             <div class="wk-acc-top">
               <div class="wk-acc-identity">
@@ -248,31 +253,31 @@
                     <span :class="['wk-phase-tag', phaseClass(w.phase)]">{{ formatPhaseLabel(w.phase) }}</span>
                   </div>
                   <div class="wk-win-meta mono-cell">
-                    <span>已用 <b>{{ Math.round(Number(w.used_percent || 0)) }}%</b> ({{ formatWindowRemaining(w) }})</span>
-                    <span v-if="w.ends_at" class="muted"> · 重置 {{ formatShortReset(w.ends_at) }}</span>
+                    <span>{{ t('windowKeeper.ext.usedPct') }} <b>{{ roundedUsedPercent(w.used_percent) }}%</b> ({{ formatWindowRemaining(w) }})</span>
+                    <span v-if="w.ends_at" class="muted"> · {{ t('windowKeeper.ext.resetAt') }} {{ formatShortReset(w.ends_at) }}</span>
                   </div>
                 </div>
                 <div class="wk-progress-track">
                   <i
                     :class="['wk-progress-fill', progressColorClass(w.used_percent, w.phase)]"
-                    :style="{ width: Math.min(100, Math.max(2, Math.round(Number(w.used_percent || 0)))) + '%' }"
+                    :style="{ width: progressBarWidth(w.used_percent) }"
                   ></i>
                 </div>
               </div>
             </div>
             <div v-else class="wk-no-win muted small-text">
-              尚未读取窗口快照 — 点击右侧「{{ t('windowKeeper.actions.probe') }}」立即获取 5h / 周限额窗口
+              {{ t('windowKeeper.ext.noWindowSnapshot', { action: t('windowKeeper.actions.probe') }) }}
             </div>
 
             <div class="wk-acc-foot muted small-text">
               <span>
-                策略: <b>{{ formatOverrideSummary(acc) }}</b>
+                {{ t('windowKeeper.ext.policyLabel') }}: <b>{{ formatOverrideSummary(acc) }}</b>
               </span>
               <span v-if="acc.not_before && !isZeroTime(acc.not_before)">
-                · 下次检查: {{ formatTimeOnly(acc.not_before) }}
+                · {{ t('windowKeeper.ext.nextCheck') }}: {{ formatTimeOnly(acc.not_before) }}
               </span>
               <span v-if="acc.shape_mismatch" class="warn-text">
-                · 窗口形态提示: {{ acc.shape_mismatch }}
+                · {{ t('windowKeeper.ext.shapeMismatch') }}: {{ acc.shape_mismatch }}
               </span>
             </div>
           </article>
@@ -413,7 +418,7 @@
             <div v-for="att in displayedAttempts" :key="att.id" class="attempt-item">
               <div class="attempt-main">
                 <span :class="['status-badge', att.status === 'succeeded' ? 'good' : att.status === 'failed' ? 'bad' : 'warn']">
-                  <i aria-hidden="true"></i>{{ att.status }}
+                  <i aria-hidden="true"></i>{{ formatAttemptStatus(att.status) }}
                 </span>
                 <strong class="attempt-account">{{ findEmail(att.account_id) }}</strong>
                 <span class="muted small-text mono-cell">{{ formatTime(att.started_at) }}</span>
@@ -452,9 +457,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import DataCard from './DataCard.vue';
+import { localeRef } from '../localeBridge.js';
 import { formatPlanType } from '../utils/credentialPresentation.js';
 import { formatAttemptText, formatWindowRemainingText } from '../utils/windowKeeperDisplay.js';
 
@@ -473,6 +479,8 @@ const policyOpen = ref(false);
 const noticeMessage = ref('');
 const error = ref('');
 const hasManagementKey = ref(true);
+let unmounted = false;
+let refreshSeq = 0;
 
 const settings = reactive({
   enabled: false,
@@ -520,8 +528,8 @@ const selectedAccount = computed(() => {
   return accounts.value.find(a => a.auth_id === selectedAuthId.value) || null;
 });
 
-watch(selectedAccount, (acc) => {
-  const ov = parseAccountOverride(acc);
+watch(selectedAuthId, () => {
+  const ov = parseAccountOverride(selectedAccount.value);
   overrideDraft.enabled = ov.enabled;
   overrideDraft.model = ov.model;
 }, { immediate: true });
@@ -550,7 +558,7 @@ const disabledOverrideCount = computed(() => accounts.value.filter(a => parseAcc
 const pausedAccountCount = computed(() => accounts.value.filter(a => Boolean(a.pause_reason) || a.disabled || a.unavailable).length);
 const blockedOrDueAccountCount = computed(() => accounts.value.filter(isAccountBlockedOrDue).length);
 const clearOrAnchoredAccountCount = computed(() =>
-  accounts.value.filter(a => visibleWindows(a.windows).some(w => w.phase === 'anchored' || w.phase === 'clear' || w.phase === 'baseline')).length,
+  accounts.value.filter(a => !isAccountBlockedOrDue(a) && visibleWindows(a.windows).some(w => w.phase === 'anchored' || w.phase === 'clear' || w.phase === 'baseline')).length,
 );
 const anchoredWindowCount = computed(() =>
   accounts.value.reduce((sum, a) => sum + visibleWindows(a.windows).filter(w => w.phase === 'anchored').length, 0),
@@ -603,9 +611,10 @@ async function callApi(method, path, body) {
 
 async function loadSettings() {
   const res = await callApi('GET', '/v0/management/window-keeper/settings');
+  if (unmounted) return;
   if (res && res.settings) {
     Object.assign(settings, res.settings);
-    Object.assign(form, res.settings);
+    if (!policyOpen.value) Object.assign(form, res.settings);
   }
   if (res && typeof res.management_key_set === 'boolean') {
     hasManagementKey.value = res.management_key_set;
@@ -614,28 +623,38 @@ async function loadSettings() {
 
 async function loadAccounts() {
   const res = await callApi('GET', '/v0/management/window-keeper/accounts');
+  if (unmounted) return;
+  const prevId = selectedAuthId.value;
   accounts.value = (res && Array.isArray(res.accounts)) ? res.accounts : [];
   if (!selectedAuthId.value && accounts.value.length > 0) {
     selectedAuthId.value = accounts.value[0].auth_id;
   } else if (selectedAuthId.value && !accounts.value.some(a => a.auth_id === selectedAuthId.value)) {
     selectedAuthId.value = accounts.value[0]?.auth_id || '';
   }
+  if (selectedAuthId.value === prevId && !overrideDirty.value) {
+    const ov = parseAccountOverride(selectedAccount.value);
+    overrideDraft.enabled = ov.enabled;
+    overrideDraft.model = ov.model;
+  }
 }
 
 async function loadAttempts() {
   const res = await callApi('GET', '/v0/management/window-keeper/attempts');
+  if (unmounted) return;
   attempts.value = (res && Array.isArray(res.attempts)) ? res.attempts : [];
 }
 
 async function refreshAll() {
+  if (!props.ready) return;
+  const seq = ++refreshSeq;
   loading.value = true;
   error.value = '';
   try {
     await Promise.all([loadSettings(), loadAccounts(), loadAttempts()]);
   } catch (err) {
-    error.value = err?.message || String(err);
+    if (!unmounted && seq === refreshSeq) error.value = err?.message || String(err);
   } finally {
-    loading.value = false;
+    if (seq === refreshSeq) loading.value = false;
   }
 }
 
@@ -689,7 +708,10 @@ async function saveAccountOverride(authId) {
       model: overrideDraft.model.trim(),
     });
     await loadAccounts();
-    noticeMessage.value = '单账号保活策略已保存';
+    const ov = parseAccountOverride(selectedAccount.value);
+    overrideDraft.enabled = ov.enabled;
+    overrideDraft.model = ov.model;
+    noticeMessage.value = t('windowKeeper.ext.overrideSaved');
   } catch (err) {
     error.value = err?.message || String(err);
   } finally {
@@ -714,7 +736,7 @@ async function probeAccount(authId) {
 
 async function probeAllAccounts() {
   const targets = accounts.value.filter(a => !a.disabled && !a.unavailable);
-  if (!targets.length) return;
+  if (!targets.length || batchProbing.value) return;
   batchProbing.value = true;
   actionPending.value = true;
   error.value = '';
@@ -722,6 +744,7 @@ async function probeAllAccounts() {
   try {
     let okCount = 0;
     for (const acc of targets) {
+      if (unmounted) return;
       try {
         await callApi('POST', `/v0/management/window-keeper/accounts/${encodeURIComponent(acc.auth_id)}/probe`, { auth_id: acc.auth_id });
         okCount += 1;
@@ -729,10 +752,11 @@ async function probeAllAccounts() {
         // continue probing remaining accounts
       }
     }
+    if (unmounted) return;
     await loadAccounts();
-    noticeMessage.value = `已完成批量读取（成功 ${okCount}/${targets.length} 个账号）`;
+    noticeMessage.value = t('windowKeeper.ext.batchProbedNotice', { ok: okCount, total: targets.length });
   } catch (err) {
-    error.value = err?.message || String(err);
+    if (!unmounted) error.value = err?.message || String(err);
   } finally {
     batchProbing.value = false;
     actionPending.value = false;
@@ -749,6 +773,12 @@ async function activateAccount(authId) {
     noticeMessage.value = t('windowKeeper.actions.activated');
   } catch (err) {
     error.value = err?.message || String(err);
+    // Still reload accounts & attempts so any recorded failed attempt details show immediately.
+    try {
+      await Promise.all([loadAccounts(), loadAttempts()]);
+    } catch {
+      /* ignore secondary reload error */
+    }
   } finally {
     actionPending.value = false;
   }
@@ -858,21 +888,42 @@ function accountEffectiveTone(acc) {
   return 'idle';
 }
 
+function roundedUsedPercent(usedPercent) {
+  const n = Number(usedPercent || 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function progressBarWidth(usedPercent) {
+  const pct = roundedUsedPercent(usedPercent);
+  return pct <= 0 ? '0%' : `${Math.max(2, pct)}%`;
+}
+
+function formatAttemptStatus(status) {
+  const key = `windowKeeper.attempts.statuses.${status}`;
+  const label = t(key);
+  return label && label !== key ? label : (status || '—');
+}
+
 function accountEffectiveLabel(acc) {
   if (acc.disabled) return t('common.disabled');
-  if (acc.unavailable) return '不可用';
-  if (acc.pause_reason === 'reauth') return '需重新授权';
-  if (acc.pause_reason === 'plan') return '套餐受限暂停';
+  if (acc.unavailable) return t('windowKeeper.ext.statusUnavailable');
+  if (acc.pause_reason === 'reauth') return t('windowKeeper.ext.statusReauth');
+  if (acc.pause_reason === 'plan') return t('windowKeeper.ext.statusPlan');
   if (acc.pause_reason) return acc.pause_reason;
   const ov = parseAccountOverride(acc);
-  if (ov.enabled === 'on') return '单账号开启';
-  if (ov.enabled === 'off') return '单独关闭';
-  return settings.enabled ? '保活监控中' : '待机';
+  if (ov.enabled === 'on') return t('windowKeeper.ext.statusOverrideOn');
+  if (ov.enabled === 'off') return t('windowKeeper.ext.statusOverrideOff');
+  return settings.enabled ? t('windowKeeper.ext.statusActive') : t('windowKeeper.ext.statusIdle');
 }
 
 function formatOverrideSummary(acc) {
   const ov = parseAccountOverride(acc);
-  const modeLabel = ov.enabled === 'on' ? '强制开启' : ov.enabled === 'off' ? '单独关闭' : '跟随全局';
+  const modeLabel = ov.enabled === 'on'
+    ? t('windowKeeper.ext.overrideOn')
+    : ov.enabled === 'off'
+      ? t('windowKeeper.ext.overrideOff')
+      : t('windowKeeper.ext.overrideInherit');
   const modelLabel = ov.model || settings.model || 'gpt-5.4';
   return `${modeLabel} · ${modelLabel}`;
 }
@@ -887,7 +938,7 @@ function formatTime(isoStr) {
   try {
     const d = new Date(isoStr);
     if (isNaN(d.getTime())) return '—';
-    return d.toLocaleString();
+    return d.toLocaleString(localeRef.value || undefined);
   } catch {
     return String(isoStr);
   }
@@ -898,7 +949,7 @@ function formatTimeOnly(isoStr) {
   try {
     const d = new Date(isoStr);
     if (isNaN(d.getTime())) return '—';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return d.toLocaleTimeString(localeRef.value || undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   } catch {
     return String(isoStr);
   }
@@ -913,9 +964,10 @@ function formatShortReset(isoStr) {
     if (diffMs > 0 && diffMs < 86400000) {
       const h = Math.floor(diffMs / 3600000);
       const m = Math.floor((diffMs % 3600000) / 60000);
-      return h > 0 ? `${h}h ${m}m 后` : `${m}m 后`;
+      const dur = h > 0 ? `${h}h ${m}m` : `${m}m`;
+      return t('windowKeeper.ext.afterTime', { time: dur });
     }
-    return d.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleString(localeRef.value || undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   } catch {
     return String(isoStr);
   }
@@ -937,6 +989,10 @@ onMounted(() => {
   if (props.ready) {
     refreshAll();
   }
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
 });
 
 defineExpose({ refresh: refreshAll });

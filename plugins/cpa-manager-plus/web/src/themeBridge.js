@@ -29,6 +29,9 @@ const THEME_VARS = [
   '--glass-bg', '--glass-bg-secondary', '--glass-border',
 ];
 
+let themeObserver = null;
+let themeBridgeInitialized = false;
+
 function syncThemeFromParent() {
   try {
     const parentRoot = window.parent.document.documentElement;
@@ -38,6 +41,8 @@ function syncThemeFromParent() {
       const value = computed.getPropertyValue(varName).trim();
       if (value) {
         ourRoot.style.setProperty(varName, value);
+      } else {
+        ourRoot.style.removeProperty(varName);
       }
     }
     // Sync data-theme attribute
@@ -54,20 +59,33 @@ function syncThemeFromParent() {
 
 function initThemeBridge() {
   syncThemeFromParent();
+  if (themeBridgeInitialized) return;
+  themeBridgeInitialized = true;
 
   // Watch for theme changes in parent (data-theme attribute mutations)
   try {
     const parentRoot = window.parent.document.documentElement;
-    const observer = new MutationObserver(() => syncThemeFromParent());
-    observer.observe(parentRoot, {
+    themeObserver = new MutationObserver(() => syncThemeFromParent());
+    themeObserver.observe(parentRoot, {
       attributes: true,
       attributeFilter: ['data-theme', 'style', 'class'],
     });
-    // Also re-sync on our own load and on window resize (some vars are responsive)
+    // Also re-sync on our own load
     window.addEventListener('load', syncThemeFromParent);
   } catch {
     // Cross-origin: fallback only
   }
 }
 
-export { initThemeBridge, syncThemeFromParent };
+function destroyThemeBridge() {
+  if (themeObserver) {
+    themeObserver.disconnect();
+    themeObserver = null;
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('load', syncThemeFromParent);
+  }
+  themeBridgeInitialized = false;
+}
+
+export { initThemeBridge, destroyThemeBridge, syncThemeFromParent };

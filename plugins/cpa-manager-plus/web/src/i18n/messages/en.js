@@ -58,7 +58,7 @@ export default {
     },
     legacyAccountOps: {
       title: 'Legacy account ops masters',
-      subtitle: 'Master switches (总控)',
+      subtitle: 'Master switches',
       description: 'Off by default. Master OFF keeps the engine stopped even if tab-level settings say enabled, and hides that Tab. Master ON shows the Tab again and falls through to tab-level settings.',
       autoBan: 'Account Actions (Auto-Ban) master',
       inspection: 'Account Inspection master',
@@ -293,6 +293,7 @@ export default {
       autoRecover: 'Auto-recover credentials disabled by inspection',
       advanced: 'Advanced parameters',
       targetTypes: 'Inspection providers',
+      allAuthFiles: 'All auth files',
       workers: 'Probe concurrency',
       deleteWorkers: 'Delete concurrency',
       timeout: 'Timeout (ms)',
@@ -484,6 +485,7 @@ export default {
     deleteFailed: 'Failed to delete model unit price',
     deleteAlreadyGone: 'Unit price for “{model}” no longer exists',
     deleteSuccess: 'Deleted unit price for “{model}”',
+    officialActiveHint: 'Official tiered schedule takes priority for cost calculation',
     dismissNotPersisted: 'Dismiss candidates was not persisted: {error}',
     candidateMissing: 'Candidate is missing source / sourceModelId and cannot be confirmed',
     confirmFailed: 'Failed to confirm candidate',
@@ -532,7 +534,7 @@ export default {
     },
   },
   autoBan: {
-    title: 'Auto-Ban Account Actions', subtitle: 'Manage local credentials by status-code thresholds and cooldown rules', settings: 'Runtime settings', rules: 'Rules', accounts: 'Account states', history: 'Action history', enabled: 'Enable Auto-Ban', dryRun: 'Dry-run mode (record only)', sourceUsage: 'Watch usage failures', sourceInspection: 'Watch inspection results', codexCooldownHours: 'Default Codex cooldown (hours)', schedulerSeconds: 'Check interval (seconds)', saveSettings: 'Save settings', addRule: 'Add rule', editRule: 'Edit rule', noRules: 'No rules yet', noAccounts: 'No Auto-Ban account states', refresh: 'Refresh', provider: 'Provider', accountKind: 'Credential kind', statusCodes: 'Status codes', errorKinds: 'Error kinds', threshold: 'Threshold', thresholdMode: 'Hit mode', consecutive: 'Consecutive', total: 'Window total', windowMinutes: 'Window (minutes)', action: 'Action', cooldownHours: 'Cooldown (hours)', cooldownSource: 'Cooldown source', headerOrDefault: 'Response header or default', fixed: 'Fixed duration', headerOnly: 'Response header only', respectHostCooldown: 'Respect host cooldown', dailyCap: 'Daily action cap', saveRule: 'Save rule', deleteRule: 'Delete rule', ruleDeleteConfirm: 'Delete this rule? Existing account history is preserved.', deleteNeedsCap: 'Automatic delete rules require a daily action cap', matchRequired: 'Enter at least one status code or error kind', state: 'State', lastCode: 'Last code', hits: 'Hits', cooldown: 'Cooldown left', detail: 'Detail', manual: 'Manual actions', unban: 'Unban now', disable: 'Disable', enable: 'Enable', delete: 'Delete', hold: 'Pause automation', release: 'Resume automation', resetCounters: 'Reset counters', reason: 'Operator note (optional)', confirmDelete: 'Delete this credential? This cannot be undone.', confirmAction: 'Confirm action', stateLabels: { idle: 'Normal', flagged: 'Needs review', pending_action: 'Pending', disabled: 'Disabled', cooling: 'Cooling', enabling: 'Enabling', held: 'Manual hold', deleted: 'Deleted' }, actionLabels: { review: 'Review', disable: 'Auto disable', delete: 'Auto delete', cooldown_enable: 'Cooldown then enable' }, sourceLabels: { usage: 'Usage event', inspection: 'Inspection', manual: 'Manual action', scheduler: 'Scheduler', lazy: 'Lazy recovery' }, capability: { oauth_auth_file: 'OAuth auth-file', custom_provider: 'Custom provider', unavailable: 'Observe only; cannot act automatically' }, warnings: { hostCooldown: 'This rule respects host cooldown. xAI 429/401 observes by default to avoid duplicate disable.', delete: 'Automatic deletion permanently removes credentials; set a daily cap.' },
+    title: 'Auto-Ban Account Actions', subtitle: 'Manage local credentials by status-code thresholds and cooldown rules', settings: 'Runtime settings', rules: 'Rules', accounts: 'Account states', history: 'Action history', enabled: 'Enable Auto-Ban', dryRun: 'Dry-run mode (record only)', sourceUsage: 'Watch usage failures', sourceInspection: 'Watch inspection results', codexCooldownHours: 'Default Codex cooldown (hours)', schedulerSeconds: 'Check interval (seconds)', saveSettings: 'Save settings', addRule: 'Add rule', editRule: 'Edit rule', ruleName: 'Rule name', providerCustom: 'Custom', noRules: 'No rules yet', noAccounts: 'No Auto-Ban account states', refresh: 'Refresh', provider: 'Provider', accountKind: 'Credential kind', statusCodes: 'Status codes', errorKinds: 'Error kinds', threshold: 'Threshold', thresholdMode: 'Hit mode', consecutive: 'Consecutive', total: 'Window total', windowMinutes: 'Window (minutes)', action: 'Action', cooldownHours: 'Cooldown (hours)', cooldownSource: 'Cooldown source', headerOrDefault: 'Response header or default', fixed: 'Fixed duration', headerOnly: 'Response header only', respectHostCooldown: 'Respect host cooldown', dailyCap: 'Daily action cap', saveRule: 'Save rule', deleteRule: 'Delete rule', ruleDeleteConfirm: 'Delete this rule? Existing account history is preserved.', deleteNeedsCap: 'Automatic delete rules require a daily action cap', matchRequired: 'Enter at least one status code or error kind', state: 'State', lastCode: 'Last code', hits: 'Hits', cooldown: 'Cooldown left', detail: 'Detail', manual: 'Manual actions', unban: 'Unban now', disable: 'Disable', enable: 'Enable', delete: 'Delete', hold: 'Pause automation', release: 'Resume automation', resetCounters: 'Reset counters', reason: 'Operator note (optional)', confirmDelete: 'Delete this credential? This cannot be undone.', confirmAction: 'Confirm action', stateLabels: { idle: 'Normal', flagged: 'Needs review', pending_action: 'Pending', disabled: 'Disabled', cooling: 'Cooling', enabling: 'Enabling', held: 'Manual hold', deleted: 'Deleted' }, actionLabels: { review: 'Review', disable: 'Auto disable', delete: 'Auto delete', cooldown_enable: 'Cooldown then enable' }, sourceLabels: { usage: 'Usage event', inspection: 'Inspection', manual: 'Manual action', scheduler: 'Scheduler', lazy: 'Lazy recovery' }, capability: { oauth_auth_file: 'OAuth auth-file', custom_provider: 'Custom provider', unavailable: 'Observe only; cannot act automatically' }, warnings: { hostCooldown: 'This rule respects host cooldown. xAI 429/401 observes by default to avoid duplicate disable.', delete: 'Automatic deletion permanently removes credentials; set a daily cap.' },
   },
   monitoring: {
     title: 'Request Monitoring',
@@ -713,6 +715,7 @@ export default {
     empty: {
       timeline: 'No timeline data',
       accounts: 'No account / API key summary data',
+      events: 'No request events match the current filters',
     },
     kpi: {
       totalCalls: 'Total calls',
@@ -818,6 +821,7 @@ export default {
       tpsHeader: 'Output token rate · tok/s',
       timeHeader: 'Time',
       usageHeader: 'This usage · input / output / cache',
+      cacheHeader: 'Cache hit rate (cache read / effective input tokens)',
       costHeader: 'This cost · cache hit rate',
       model: 'Model {model} · intensity {intensity} · tier {tier}',
       modelMapped: 'Requested {model} · mapped {mapped} · intensity {intensity} · tier {tier}',
@@ -1139,6 +1143,7 @@ export default {
       reqBody: 'Request body',
       respHeaders: 'Response headers',
       respBody: 'Response body',
+      statuses: { succeeded: 'Succeeded', failed: 'Failed', started: 'Running', interrupted: 'Interrupted' },
     },
     ext: {
       officialTier: 'Official Tiered',

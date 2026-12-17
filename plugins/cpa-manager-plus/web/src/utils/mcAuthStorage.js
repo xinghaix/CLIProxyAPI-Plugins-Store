@@ -17,7 +17,7 @@ function encodeText(text) {
 }
 
 function decodeText(bytes) {
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 function getKeyBytes(legacy = false) {
@@ -139,6 +139,9 @@ function normalizeManagementKeyValue(value) {
     key = deobfuscateData(key).trim();
   }
   if (!key || isObfuscated(key)) return '';
+  // Reject corrupt XOR decryptions containing control chars or non-ISO-8859-1 bytes
+  // that would throw TypeError inside fetch() Authorization headers.
+  if (/[\x00-\x1F\x7F\uFFFD]|[^\x20-\xFF]/.test(key)) return '';
   return key;
 }
 

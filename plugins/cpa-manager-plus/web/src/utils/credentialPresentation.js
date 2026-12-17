@@ -363,5 +363,6 @@ export function formatRemainingPercent(remaining, depletedLabel = 'Exhausted') {
   const n = Number(remaining);
   if (!Number.isFinite(n)) return EMPTY_VALUE;
   if (n <= 0) return depletedLabel;
+  if (n < 1) return '<1%';
   return `${Math.round(n)}%`;
 }

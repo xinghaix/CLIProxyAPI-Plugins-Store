@@ -1,7 +1,7 @@
 <template>
   <main class="page">
     <section class="toolbar">
-      <nav class="tabs" aria-label="CPA Manager Plus tabs">
+      <nav class="tabs" :aria-label="$t('tabs.dashboard')">
         <button v-for="tab in tabs" :key="tab.key"
                 :class="['tab', 'top-tab', {active: activeTab === tab.key}]"
                 :aria-current="activeTab === tab.key ? 'page' : undefined"
@@ -64,7 +64,8 @@
         <div class="config-form-grid">
           <label class="config-field config-field-toggle">
             <span class="config-field-label">{{ $t('config.collector.label') }}</span>
-            <button :class="['toggle-switch', {on: mgrMonitoringEnabled}]"
+            <button type="button" role="switch" :aria-checked="mgrMonitoringEnabled"
+                    :class="['toggle-switch', {on: mgrMonitoringEnabled}]"
                     @click="mgrMonitoringEnabled = !mgrMonitoringEnabled"
                     :disabled="mgrSaving || !mgrConfigLoaded">
               <span class="toggle-knob"></span>
@@ -80,7 +81,8 @@
         <div class="config-form-grid" style="margin-top:8px">
           <label class="config-field config-field-toggle">
             <span class="config-field-label">{{ $t('config.legacyAccountOps.autoBan') }}</span>
-            <button :class="['toggle-switch', {on: mastersAutoBan}]"
+            <button type="button" role="switch" :aria-checked="mastersAutoBan"
+                    :class="['toggle-switch', {on: mastersAutoBan}]"
                     @click="toggleMaster('autoBan')"
                     :disabled="mastersSaving || !resolvedCPAKey">
               <span class="toggle-knob"></span>
@@ -89,7 +91,8 @@
           </label>
           <label class="config-field config-field-toggle">
             <span class="config-field-label">{{ $t('config.legacyAccountOps.inspection') }}</span>
-            <button :class="['toggle-switch', {on: mastersInspection}]"
+            <button type="button" role="switch" :aria-checked="mastersInspection"
+                    :class="['toggle-switch', {on: mastersInspection}]"
                     @click="toggleMaster('inspection')"
                     :disabled="mastersSaving || !resolvedCPAKey">
               <span class="toggle-knob"></span>
@@ -98,7 +101,7 @@
           </label>
         </div>
         <p v-if="mastersMessage" class="notice config-save-ok" style="margin-top:8px">{{ mastersMessage }}</p>
-        <p v-if="mastersError" class="notice" style="margin-top:8px;color:var(--cpa-danger, #c0392b)">{{ mastersError }}</p>
+        <p v-if="mastersError" class="notice error" style="margin-top:8px">{{ mastersError }}</p>
       </DataCard>
 
       <DataCard :title="$t('config.accountAuthorization.title')" :subtitle="$t('config.accountAuthorization.subtitle')">
@@ -109,22 +112,22 @@
                    :disabled="mgrSaving || !mgrConfigLoaded"/>
             <small class="muted">{{ $t('config.accountAuthorization.currentBinding', {value: mgrBoundCPABase || $t('config.accountAuthorization.unbound')}) }}</small>
           </label>
-          <label class="config-field">
-            <span class="config-field-label">{{ $t('config.accountAuthorization.managementKey') }}</span>
+          <div class="config-field">
+            <label for="mgr-cpa-key-input" class="config-field-label">{{ $t('config.accountAuthorization.managementKey') }}</label>
             <div class="keybar">
-              <input v-model.trim="mgrCPAKeyInput" :type="mgrCPAKeyVisible ? 'text' : 'password'"
+              <input id="mgr-cpa-key-input" v-model.trim="mgrCPAKeyInput" :type="mgrCPAKeyVisible ? 'text' : 'password'"
                      autocomplete="new-password" :placeholder="$t('config.accountAuthorization.keyPlaceholder')"
                      :disabled="mgrSaving || !mgrConfigLoaded"/>
-              <button class="btn" @click="mgrCPAKeyVisible = !mgrCPAKeyVisible"
+              <button type="button" class="btn" @click="mgrCPAKeyVisible = !mgrCPAKeyVisible"
                       :disabled="mgrSaving || !mgrConfigLoaded">
                 {{ mgrCPAKeyVisible ? $t('common.hide') : $t('common.show') }}
               </button>
-              <button class="btn" @click="mgrCPAKeyInput = ''; mgrCPAKeyVisible = false"
+              <button type="button" class="btn" @click="mgrCPAKeyInput = ''; mgrCPAKeyVisible = false"
                       :disabled="mgrSaving || !mgrCPAKeyInput">{{ $t('common.clear') }}
               </button>
             </div>
             <small class="muted">{{ (mgrHasBoundKey && mgrBoundCPABase) ? $t('config.accountAuthorization.bound') : $t('config.accountAuthorization.unbound') }}</small>
-          </label>
+          </div>
         </div>
         <p class="muted small-text" style="margin-top:8px">{{ $t('config.accountAuthorization.description') }}</p>
       </DataCard>
@@ -179,7 +182,7 @@ import {isAccountOpsTabVisible} from './features.js';
 
 import {formatHealthText, HEALTH, LEGACY_SESSION_KEY, PROXY, readCPAAuthStoreKey, SESSION_KEY} from './utils/data.js';
 import {DEFAULT_CPA_MANAGEMENT_BASE_URL, buildManagerConfigSaveBody} from './utils/managerConfigSave.js';
-import {initThemeBridge} from './themeBridge.js';
+import {destroyThemeBridge, initThemeBridge} from './themeBridge.js';
 import {
   clearManualLocaleOverride,
   destroyLocaleBridge,
@@ -229,7 +232,13 @@ const languageStatus = computed(() => localeModeRef.value === 'follow'
   : t('language.effective', {language: currentLanguageLabel.value}));
 const loading = ref(false);
 const health = reactive({state: '', text: t('auth.notChecked'), messageKey: 'auth.notChecked', response: null});
-const cpaKeyInput = ref((sessionStorage.getItem(SESSION_KEY) || '').trim());
+const initialStoredKey = (sessionStorage.getItem(SESSION_KEY) || '').trim();
+const cpaKeyInput = ref(initialStoredKey);
+const savedCPAKey = ref(initialStoredKey);
+const authVersion = ref(0);
+let healthSeq = 0;
+let configSeq = 0;
+let refreshSeq = 0;
 const errors = reactive({});
 const configData = ref(null);
 const dashboardView = ref(null);
@@ -271,8 +280,9 @@ const mgrDirty = computed(() => {
 });
 
 const resolvedCPAKey = computed(() => {
-  const input = (cpaKeyInput.value || '').trim();
-  if (input) return input;
+  void authVersion.value;
+  const saved = (savedCPAKey.value || '').trim();
+  if (saved) return saved;
   const session = (sessionStorage.getItem(SESSION_KEY) || '').trim();
   if (session) return session;
   const store = readCPAAuthStoreKey();
@@ -343,6 +353,7 @@ async function proxyCall(payloadOrMethod, maybePath, maybeQuery, maybeBody) {
 }
 
 async function checkHealth() {
+  const seq = ++healthSeq;
   if (!resolvedCPAKey.value) {
     health.state = 'err';
     health.response = null;
@@ -357,6 +368,7 @@ async function checkHealth() {
   try {
     const res = await fetch(HEALTH, {headers: authHeaders(false)});
     const body = await readJSONResponse(res);
+    if (seq !== healthSeq) return;
     health.response = {status: res.status, body, ok: Boolean(res.ok && body?.ok)};
     health.messageKey = '';
     if (health.response.ok) {
@@ -367,6 +379,7 @@ async function checkHealth() {
       health.text = formatError(res.status, body) || formatHealthText(body);
     }
   } catch (e) {
+    if (seq !== healthSeq) return;
     health.state = 'err';
     health.response = null;
     health.messageKey = 'auth.checkFailed';
@@ -379,13 +392,15 @@ function fallbackVisibleTab() {
 }
 
 async function selectTab(tab) {
-  if (!isAccountOpsTabVisible(tab, accountOpsMasters.value)) {
-    activeTab.value = fallbackVisibleTab();
-  } else {
-    activeTab.value = tab;
-  }
+  const target = isAccountOpsTabVisible(tab, accountOpsMasters.value) ? tab : fallbackVisibleTab();
+  const wasSame = activeTab.value === target;
+  activeTab.value = target;
   await nextTick();
-  refreshActive();
+  // Newly mounted tabs fetch in their own onMounted(); only trigger explicit
+  // refresh when re-selecting the already active tab or entering Config.
+  if (wasSame || target === 'config') {
+    refreshActive();
+  }
 }
 
 function openInspectionTab() {
@@ -396,6 +411,7 @@ function openInspectionTab() {
 async function refreshActive() {
   await nextTick();
   const targetTab = activeTab.value;
+  const seq = ++refreshSeq;
   loading.value = true;
   errors[targetTab] = '';
   try {
@@ -406,10 +422,11 @@ async function refreshActive() {
     if (targetTab === 'config') await loadConfig();
     if (targetTab === 'model-prices') await (modelPricesView.value ? modelPricesView.value.refresh(true) : Promise.resolve());
     if (targetTab === 'account-actions') await (accountActionsView.value ? accountActionsView.value.refresh(true) : Promise.resolve());
+    if (targetTab === 'window-keeper') await (windowKeeperView.value ? windowKeeperView.value.refresh(true) : Promise.resolve());
   } catch (e) {
-    errors[targetTab] = e.message || String(e);
+    if (seq === refreshSeq) errors[targetTab] = e.message || String(e);
   } finally {
-    if (activeTab.value === targetTab) {
+    if (seq === refreshSeq && activeTab.value === targetTab) {
       loading.value = false;
     }
   }
@@ -417,9 +434,11 @@ async function refreshActive() {
 
 async function loadConfig() {
   if (!resolvedCPAKey.value) return;
+  const seq = ++configSeq;
   mgrConfigLoaded.value = false;
   configSaveMessageKey.value = '';
   const resp = await proxyCall({method: 'GET', path: '/usage-service/config'});
+  if (seq !== configSeq) return;
   configData.value = resp;
   const cfg = resp?.config || resp || {};
   mgrLoadedConfig.value = cfg;
@@ -518,16 +537,25 @@ async function saveManagerConfig() {
 
 function saveCPAKey() {
   const key = (cpaKeyInput.value || '').trim().replace(/^Bearer\s+/i, '');
-  if (key) sessionStorage.setItem(SESSION_KEY, key);
+  if (key) {
+    sessionStorage.setItem(SESSION_KEY, key);
+  } else {
+    sessionStorage.removeItem(SESSION_KEY);
+  }
   cpaKeyInput.value = key;
+  savedCPAKey.value = key;
+  authVersion.value += 1;
   checkHealth();
+  loadMasters();
   refreshActive();
 }
 
 function clearCPAKey() {
   cpaKeyInput.value = '';
+  savedCPAKey.value = '';
   sessionStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(LEGACY_SESSION_KEY);
+  authVersion.value += 1;
   health.state = '';
   health.response = null;
   health.messageKey = 'auth.notChecked';
@@ -539,11 +567,8 @@ async function handleOpenMonitoring(event) {
   const wasMonitoring = activeTab.value === 'monitoring';
   activeTab.value = 'monitoring';
   await nextTick();
-  if (monitoringView.value?.consumePendingMonitoringFilter) {
+  if (wasMonitoring && monitoringView.value?.consumePendingMonitoringFilter) {
     monitoringView.value.consumePendingMonitoringFilter(payload);
-  }
-  if (wasMonitoring) {
-    refreshActive();
   }
 }
 
@@ -555,6 +580,7 @@ function handleOpenTab(event) {
 
 function passVerticalWheelToPage(event) {
   if (event.ctrlKey || event.defaultPrevented) return;
+  if (event.target?.closest?.('.modal-dialog, .drawer')) return;
   const scroller = event.target?.closest?.('.table-wrap, .heatmap-grid-wrap, .run-history-list, .log-list, .history-list, .failure-list');
   if (!scroller) return;
   const dy = event.deltaY;
@@ -565,8 +591,15 @@ function passVerticalWheelToPage(event) {
   const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
   if (canScrollY && ((dy < 0 && !atTop) || (dy > 0 && !atBottom))) return;
   const page = document.scrollingElement || document.documentElement;
+  const pageAtTop = page.scrollTop <= 0;
+  const pageAtBottom = page.scrollTop + page.clientHeight >= page.scrollHeight - 1;
+  if ((dy < 0 && pageAtTop) || (dy > 0 && pageAtBottom)) return;
   page.scrollTop += dy;
   event.preventDefault();
+}
+
+function handleStorageAuthSync() {
+  authVersion.value += 1;
 }
 
 watch(localeRef, () => {
@@ -582,15 +615,18 @@ watch(localeRef, () => {
 onMounted(() => {
   checkHealth();
   loadMasters();
-  refreshActive();
+  if (activeTab.value === 'config') refreshActive();
   window.addEventListener('cpa-manager-plus:open-monitoring', handleOpenMonitoring);
   window.addEventListener('cpa-manager-plus:open-tab', handleOpenTab);
+  window.addEventListener('storage', handleStorageAuthSync);
   document.addEventListener('wheel', passVerticalWheelToPage, {passive: false, capture: true});
 });
 onBeforeUnmount(() => {
   window.removeEventListener('cpa-manager-plus:open-monitoring', handleOpenMonitoring);
   window.removeEventListener('cpa-manager-plus:open-tab', handleOpenTab);
+  window.removeEventListener('storage', handleStorageAuthSync);
   document.removeEventListener('wheel', passVerticalWheelToPage, {capture: true});
+  destroyThemeBridge();
   destroyLocaleBridge();
 });
 </script>

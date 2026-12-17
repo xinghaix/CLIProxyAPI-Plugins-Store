@@ -43,11 +43,13 @@
         <button class="btn cred-drawer-close" type="button" @click="$emit('close')">{{ t('common.close') }}</button>
       </div>
 
-      <div class="monitor-tabs-list cred-drawer-tabs">
+      <div class="monitor-tabs-list cred-drawer-tabs" role="tablist">
         <button
           v-for="tab in tabs"
           :key="tab.key"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.key"
           :class="['tab', { active: activeTab === tab.key }]"
           @click="activeTab = tab.key"
         >{{ tab.label }}</button>
@@ -120,7 +122,7 @@
                 <span class="cred-window-icon" :data-kind="card.kind || 'unknown'" aria-hidden="true"></span>
                 <div class="cred-window-title-row">
                   <strong>{{ group.groupLabel ? (card.bucketLabel || card.label) : card.label }}</strong>
-                  <span v-if="card.resetLabel" class="cred-reset-badge">{{ t('monitoring.credentials.drawer.resetAt', { time: card.resetLabel }) }}</span>
+                  <span v-if="card.resetLabel" class="cred-reset-badge" :title="t('monitoring.credentials.drawer.resetAt', { time: card.resetLabel })">{{ t('monitoring.credentials.drawer.resetAt', { time: card.resetLabel }) }}</span>
                 </div>
               </div>
               <div class="cred-window-bar-inline">
@@ -233,6 +235,7 @@ const sheetOffsetY = ref(0);
 const sheetDragging = ref(false);
 let copyTimer = null;
 let sheetDragCleanup = null;
+let focusRafId = 0;
 
 const sheetStyle = computed(() => {
   if (!sheetOffsetY.value) return undefined;
@@ -261,11 +264,18 @@ function applyInitialTab() {
 watch(() => props.open, (isOpen) => {
   sheetOffsetY.value = 0;
   sheetDragging.value = false;
+  if (focusRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(focusRafId);
+    focusRafId = 0;
+  }
   if (isOpen) {
     applyInitialTab();
     // Accessible default: focus Close first so Esc/close is one Tab away from entry;
     // Tab/Shift+Tab then cycle only inside the panel (see trapTabKeydown).
-    requestAnimationFrame(() => focusInitialIn(panelRef.value, '.cred-drawer-close'));
+    focusRafId = requestAnimationFrame(() => {
+      focusRafId = 0;
+      focusInitialIn(panelRef.value, '.cred-drawer-close');
+    });
   }
 });
 
@@ -286,6 +296,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
+  if (focusRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(focusRafId);
   if (copyTimer) clearTimeout(copyTimer);
   if (sheetDragCleanup) sheetDragCleanup();
 });

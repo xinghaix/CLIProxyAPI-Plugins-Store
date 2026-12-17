@@ -425,6 +425,24 @@ export function buildPagination(items, page, pageSize) {
   };
 }
 
+const INSPECTION_PROVIDER_LABELS = {
+  codex: 'Codex',
+  xai: 'xAI',
+  claude: 'Claude',
+  kimi: 'Kimi',
+  antigravity: 'Antigravity',
+  'gemini-cli': 'Gemini CLI',
+  vertex: 'Vertex',
+};
+
+function formatInspectionTargetTypes(targetTypes) {
+  const list = Array.isArray(targetTypes) ? targetTypes : [];
+  if (list.length >= INSPECTION_PROVIDERS.length && INSPECTION_PROVIDERS.every((p) => list.includes(p))) {
+    return translate('common.all');
+  }
+  return list.map((item) => INSPECTION_PROVIDER_LABELS[item] || item).join(' + ');
+}
+
 export function buildConfigOverviewItems(config, scheduleLabel) {
   const c = resolveServerCodexConfig(config);
   const sample =
@@ -440,7 +458,7 @@ export function buildConfigOverviewItems(config, scheduleLabel) {
     {
       key: 'providers',
       label: translate('inspection.overview.providers'),
-      value: c.targetTypes.map((item) => (item === 'xai' ? 'xAI' : 'Codex')).join(' + '),
+      value: formatInspectionTargetTypes(c.targetTypes),
       field: 'targetTypes',
     },
     {

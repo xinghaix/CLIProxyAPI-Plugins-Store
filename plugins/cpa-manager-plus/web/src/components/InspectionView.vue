@@ -30,9 +30,9 @@
       <details class="inspection-info-note">
         <summary>{{ t('inspection.info.title') }}</summary>
         <ul class="inspection-info-list">
-          <li><strong>{{ t('inspection.info.runtimeLabel') }}</strong>：{{ t('inspection.info.runtimeBody') }}</li>
-          <li><strong>{{ t('inspection.info.timezoneLabel') }}</strong>：{{ t('inspection.info.timezoneBody') }}</li>
-          <li><strong>{{ t('inspection.info.autoRefreshLabel') }}</strong>：{{ t('inspection.info.autoRefreshBody') }}</li>
+          <li><strong>{{ t('inspection.info.runtimeLabel') }}</strong>: {{ t('inspection.info.runtimeBody') }}</li>
+          <li><strong>{{ t('inspection.info.timezoneLabel') }}</strong>: {{ t('inspection.info.timezoneBody') }}</li>
+          <li><strong>{{ t('inspection.info.autoRefreshLabel') }}</strong>: {{ t('inspection.info.autoRefreshBody') }}</li>
         </ul>
       </details>
 
@@ -57,7 +57,7 @@
 
       <div v-if="autoBanSettings" class="inspection-auto-ban-note">
         <strong>{{ t('autoBan.title') }}</strong>
-        <span :class="['status-badge', autoBanSettings.enabled ? 'good' : 'idle']">{{ autoBanSettings.enabled ? t('common.enabled') : t('common.disabled') }}</span>
+        <span :class="['status-badge', autoBanSettings.enabled ? 'good' : 'idle']"><i aria-hidden="true"></i>{{ autoBanSettings.enabled ? t('common.enabled') : t('common.disabled') }}</span>
         <span class="muted small-text">{{ t('autoBan.subtitle') }}</span>
       </div>
 
@@ -149,7 +149,7 @@
               </div>
             </div>
 
-            <div class="table-wrap monitor-table">
+            <div v-if="filteredResults.length" class="table-wrap monitor-table">
               <table>
                 <thead>
                   <tr>
@@ -176,15 +176,16 @@
                       <div v-if="row.errorKind" class="muted">{{ row.errorKind }}<template v-if="row.statusCode"> · HTTP {{ row.statusCode }}</template></div>
                       <div v-if="formatActionStatusLabel(row)" class="muted">{{ formatActionStatusLabel(row) }}</div>
                     </td>
-                    <td class="small-text">
+                    <td class="small-text mono-cell">
                       <template v-if="row.usedPercent != null">{{ row.usedPercent }}%</template>
                       <template v-else>{{ EMPTY_VALUE }}</template>
                     </td>
                     <td>
                       <button
                         v-if="canonicalIds.has(row.id)"
+                        type="button"
                         :class="['btn', row.action === 'delete' ? 'danger' : '', 'btn-xs']"
-                        :disabled="!canExecuteActions || executingIds.has(row.id)"
+                        :disabled="!canExecuteActions || actionInFlight || executingIds.has(row.id)"
                         @click="confirmExecuteSingle(row)"
                       >
                         {{ executingIds.has(row.id) ? '…' : formatActionLabel(row.action) }}
@@ -192,6 +193,7 @@
                       <template v-else-if="isAcknowledgeableResult(row)">
                         <div v-if="row.action === 'reauth'" class="muted small-text">{{ t('inspection.row.reauthHint') }}</div>
                         <button
+                          type="button"
                           class="btn btn-xs"
                           :disabled="!canExecuteActions || actionInFlight || executingIds.has(row.id)"
                           @click="confirmAcknowledge(row)"
@@ -209,14 +211,14 @@
                 </tbody>
               </table>
             </div>
-            <div v-if="!filteredResults.length" class="empty">{{ resultsEmptyText }}</div>
+            <div v-else class="empty">{{ resultsEmptyText }}</div>
             <div v-if="pagination.count" class="pager">
               <span>{{ pagination.startItem }}–{{ pagination.endItem }} / {{ pagination.count }}</span>
               <select v-model.number="resultPageSize" class="control compact">
                 <option v-for="n in pageSizes" :key="n" :value="n">{{ t('inspection.pager.perPage', { n }) }}</option>
               </select>
-              <button class="btn" :disabled="pagination.currentPage <= 1" @click="resultPage--">{{ t('inspection.pager.prev') }}</button>
-              <button class="btn" :disabled="pagination.currentPage >= pagination.totalPages" @click="resultPage++">{{ t('inspection.pager.next') }}</button>
+              <button type="button" class="btn" :disabled="pagination.currentPage <= 1" @click="resultPage = Math.max(1, pagination.currentPage - 1)">{{ t('inspection.pager.prev') }}</button>
+              <button type="button" class="btn" :disabled="pagination.currentPage >= pagination.totalPages" @click="resultPage = Math.min(pagination.totalPages, pagination.currentPage + 1)">{{ t('inspection.pager.next') }}</button>
             </div>
           </template>
           <div v-else class="empty">{{ t('inspection.results.emptySelect') }}</div>
@@ -256,22 +258,29 @@
     </div>
 
     <div v-if="configDrawerOpen" class="drawer-backdrop" @click.self="closeConfigDrawer">
-      <div class="modal-dialog card drawer inspection-drawer" role="dialog" aria-labelledby="inspection-config-title">
+      <div
+        ref="configDrawerRef"
+        class="modal-dialog card drawer inspection-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inspection-config-title"
+        tabindex="-1"
+      >
         <div class="drawer-head">
           <div>
             <h2 id="inspection-config-title">{{ t('inspection.drawer.title') }}</h2>
             <p class="muted small-text">{{ t('inspection.drawer.subtitle') }}</p>
           </div>
-          <button type="button" class="btn" @click="closeConfigDrawer">{{ t('common.close') }}</button>
+          <button type="button" class="btn inspection-drawer-close" @click="closeConfigDrawer">{{ t('common.close') }}</button>
         </div>
 
-        <div v-if="configFieldErrors._form" class="notice error">{{ configFieldErrors._form }}</div>
+        <div v-if="drawerSaveError || configFieldErrors._form" class="notice error" role="alert">{{ drawerSaveError || configFieldErrors._form }}</div>
 
-        <section class="inspection-config-section">
+        <section class="inspection-config-section" data-config-section="schedule">
           <h3>{{ t('inspection.drawer.schedule') }}</h3>
           <label class="config-field config-field-toggle">
             <span class="config-field-label">{{ t('inspection.drawer.enableSchedule') }}</span>
-            <button type="button" :class="['toggle-switch', { on: draft.enabled }]" @click="draft.enabled = !draft.enabled">
+            <button type="button" role="switch" :aria-checked="draft.enabled" :class="['toggle-switch', { on: draft.enabled }]" @click="draft.enabled = !draft.enabled">
               <span class="toggle-knob"></span>
             </button>
           </label>
@@ -305,15 +314,17 @@
           <div class="config-form-grid">
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.usedPercentThreshold') }}</span>
-              <input v-model="draft.usedPercentThreshold" type="number" min="0" max="100" step="0.1" class="control" />
+              <input v-model="draft.usedPercentThreshold" data-config-field="usedPercentThreshold" type="number" min="0" max="100" step="0.1" class="control" />
+              <small v-if="configFieldErrors.usedPercentThreshold" class="bad-text">{{ configFieldErrors.usedPercentThreshold }}</small>
             </label>
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.sampleSize') }}</span>
-              <input v-model="draft.sampleSize" type="number" min="0" class="control" />
+              <input v-model="draft.sampleSize" data-config-field="sampleSize" type="number" min="0" class="control" />
+              <small v-if="configFieldErrors.sampleSize" class="bad-text">{{ configFieldErrors.sampleSize }}</small>
             </label>
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.autoAction') }}</span>
-              <select v-model="draft.autoActionMode" class="control">
+              <select v-model="draft.autoActionMode" data-config-field="autoActionMode" class="control">
                 <option value="none">{{ t('inspection.autoAction.none') }}</option>
                 <option value="enable">{{ t('inspection.autoAction.enable') }}</option>
                 <option value="disable">{{ t('inspection.autoAction.disable') }}</option>
@@ -322,20 +333,20 @@
             </label>
             <label class="config-field config-field-toggle">
               <span class="config-field-label">{{ t('inspection.drawer.autoRecover') }}</span>
-              <button type="button" :class="['toggle-switch', { on: draft.autoRecoverEnabled }]" @click="draft.autoRecoverEnabled = !draft.autoRecoverEnabled">
+              <button type="button" role="switch" :aria-checked="draft.autoRecoverEnabled" :class="['toggle-switch', { on: draft.autoRecoverEnabled }]" @click="draft.autoRecoverEnabled = !draft.autoRecoverEnabled">
                 <span class="toggle-knob"></span>
               </button>
             </label>
           </div>
         </section>
 
-        <details class="inspection-config-section">
+        <details class="inspection-config-section" :open="advancedDrawerOpen">
           <summary>{{ t('inspection.drawer.advanced') }}</summary>
           <div class="config-form-grid" style="margin-top:12px">
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.targetTypes') }}</span>
-              <select v-model="draft.targetTypes" class="control">
-                <option value="all">全部认证文件</option>
+              <select v-model="draft.targetTypes" data-config-field="targetTypes" class="control">
+                <option value="all">{{ t('inspection.drawer.allAuthFiles') }}</option>
                 <option value="codex">Codex</option>
                 <option value="xai">xAI</option>
                 <option value="claude">Claude</option>
@@ -350,18 +361,22 @@
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.workers') }}</span>
               <input v-model="draft.workers" type="number" min="1" class="control" />
+              <small v-if="configFieldErrors.workers" class="bad-text">{{ configFieldErrors.workers }}</small>
             </label>
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.deleteWorkers') }}</span>
               <input v-model="draft.deleteWorkers" type="number" min="1" class="control" />
+              <small v-if="configFieldErrors.deleteWorkers" class="bad-text">{{ configFieldErrors.deleteWorkers }}</small>
             </label>
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.timeout') }}</span>
               <input v-model="draft.timeout" type="number" min="1" class="control" />
+              <small v-if="configFieldErrors.timeout" class="bad-text">{{ configFieldErrors.timeout }}</small>
             </label>
             <label class="config-field">
               <span class="config-field-label">{{ t('inspection.drawer.retries') }}</span>
               <input v-model="draft.retries" type="number" min="0" class="control" />
+              <small v-if="configFieldErrors.retries" class="bad-text">{{ configFieldErrors.retries }}</small>
             </label>
             <label class="config-field config-field-wide">
               <span class="config-field-label">{{ t('inspection.drawer.userAgent') }}</span>
@@ -370,7 +385,7 @@
             <template v-if="String(draft.targetTypes || '').includes('xai') || draft.targetTypes === 'all'">
               <label class="config-field config-field-toggle config-field-wide">
                 <span class="config-field-label">{{ t('inspection.drawer.xaiInference') }}</span>
-                <button type="button" :class="['toggle-switch', { on: draft.xaiInferenceEnabled }]" @click="draft.xaiInferenceEnabled = !draft.xaiInferenceEnabled">
+                <button type="button" role="switch" :aria-checked="draft.xaiInferenceEnabled" :class="['toggle-switch', { on: draft.xaiInferenceEnabled }]" @click="draft.xaiInferenceEnabled = !draft.xaiInferenceEnabled">
                   <span class="toggle-knob"></span>
                 </button>
               </label>
@@ -395,8 +410,8 @@
         <div class="config-actions-bar">
           <span v-if="configDirty" class="warn-text small-text">{{ t('inspection.drawer.dirty') }}</span>
           <span v-else class="muted small-text">{{ t('inspection.drawer.clean') }}</span>
-          <button class="btn" :disabled="saving || !configDirty" @click="discardConfig">{{ t('inspection.drawer.discard') }}</button>
-          <button class="btn primary" :disabled="saving || !configDirty || !managerConfig" @click="saveConfig">
+          <button type="button" class="btn" :disabled="saving || !configDirty" @click="discardConfig">{{ t('inspection.drawer.discard') }}</button>
+          <button type="button" class="btn primary" :disabled="saving || !configDirty || !managerConfig || hasConfigFieldErrors" @click="saveConfig">
             {{ saving ? t('inspection.drawer.saving') : t('inspection.drawer.saveApply') }}
           </button>
         </div>
@@ -451,6 +466,7 @@ import {
 } from '../utils/codexInspection.js';
 import { buildInspectionConfigSaveBody } from '../utils/inspectionConfigSave.js';
 import { EMPTY_VALUE, formatTime } from '../utils/localeFormat.js';
+import { focusInitialIn, trapTabKeydown } from '../utils/focusTrap.js';
 
 const props = defineProps({
   ready: { type: Boolean, default: false },
@@ -480,8 +496,12 @@ const logsCollapsed = ref(false);
 const executingIds = ref(new Set());
 const executingAll = ref(false);
 const configDrawerOpen = ref(false);
+const configDrawerRef = ref(null);
 const configFocusField = ref(null);
+const advancedDrawerOpen = ref(false);
+const drawerSaveError = ref('');
 const actionInFlight = ref(false);
+let detailSeq = 0;
 
 const confirmOpen = ref(false);
 const confirmTitle = ref('');
@@ -498,6 +518,11 @@ function showConfirm({
   cancelLabel = '',
   variant = 'primary',
 } = {}) {
+  if (confirmResolve) {
+    const prev = confirmResolve;
+    confirmResolve = null;
+    prev(false);
+  }
   confirmTitle.value = title || t('common.confirm');
   confirmMessage.value = message;
   confirmOkLabel.value = confirmLabel || t('common.confirm');
@@ -633,15 +658,22 @@ const normalizedDraftConfig = computed(() => {
   return c ? resolveServerCodexConfig(c) : null;
 });
 
-const configDirty = computed(() => {
-  if (!managerConfig.value?.codexInspection || !normalizedDraftConfig.value) return false;
-  return !configsEquivalent(managerConfig.value.codexInspection, normalizedDraftConfig.value) ||
-    Boolean(draft.enabled) !== Boolean(selectedConfig.value.enabled);
-});
-
 const configFieldErrors = computed(() => {
   void localeTick.value;
   return validateInspectionConfigFields(draft);
+});
+
+const hasConfigFieldErrors = computed(() => Object.keys(configFieldErrors.value).length > 0);
+
+const configDirty = computed(() => {
+  if (!managerConfig.value) return false;
+  const baseline = toDraft(managerConfig.value?.codexInspection);
+  if (normalizedDraftConfig.value) {
+    return !configsEquivalent(selectedConfig.value, normalizedDraftConfig.value) ||
+      Boolean(draft.enabled) !== Boolean(selectedConfig.value.enabled);
+  }
+  // Keep dirty true when user typed invalid edits so Discard stays enabled and closing prompts!
+  return Object.keys(baseline).some((k) => String(draft[k] ?? '') !== String(baseline[k] ?? ''));
 });
 
 const timeZones = computed(() => {
@@ -685,11 +717,15 @@ function logDetailText(detailValue) {
 async function loadManagerConfig() {
   const resp = await props.proxyCall({ method: 'GET', path: '/usage-service/config' });
   managerConfig.value = resp?.config || resp;
-  Object.assign(draft, toDraft(managerConfig.value?.codexInspection));
+  if (!configDrawerOpen.value && !configDirty.value) {
+    Object.assign(draft, toDraft(managerConfig.value?.codexInspection));
+  }
 }
 
 async function loadRunDetail(id) {
+  const seq = ++detailSeq;
   const d = await props.proxyCall({ method: 'GET', path: `/v0/management/codex-inspection/runs/${id}` });
+  if (seq !== detailSeq) return;
   detail.value = d;
   selectedRunId.value = d?.run?.id ?? id;
 }
@@ -756,7 +792,10 @@ async function confirmRunNow() {
 }
 
 async function confirmCancelRun() {
-  if (!activeRun.value?.id) return;
+  const runningRun = runs.value.find((r) => r.status === 'running')
+    || (detail.value?.run?.status === 'running' ? detail.value.run : null)
+    || activeRun.value;
+  if (!runningRun?.id) return;
   const ok = await showConfirm({
     title: t('inspection.confirm.cancelTitle'),
     message: t('inspection.confirm.cancelMessage'),
@@ -766,7 +805,7 @@ async function confirmCancelRun() {
   if (!ok) return;
   running.value = true;
   try {
-    await props.proxyCall({ method: 'POST', path: `/v0/management/codex-inspection/runs/${activeRun.value.id}/cancel` });
+    await props.proxyCall({ method: 'POST', path: `/v0/management/codex-inspection/runs/${runningRun.id}/cancel` });
     await refreshAll(true);
   } catch (e) {
     error.value = e.message || String(e);
@@ -802,7 +841,7 @@ async function confirmAcknowledge(row) {
 }
 
 async function acknowledgeResult(resultID) {
-  if (!detail.value?.run?.id || !resultID) return;
+  if (actionInFlight.value || !detail.value?.run?.id || !resultID) return;
   actionInFlight.value = true;
   executingIds.value = new Set([resultID]);
   try {
@@ -858,7 +897,7 @@ async function confirmExecuteBulk() {
 }
 
 async function executeActions(resultIds, bulk = false) {
-  if (!detail.value?.run?.id || !resultIds.length) return;
+  if (actionInFlight.value || !detail.value?.run?.id || !resultIds.length) return;
   actionInFlight.value = true;
   executingIds.value = new Set(resultIds);
   if (bulk) executingAll.value = true;
@@ -886,7 +925,15 @@ async function executeActions(resultIds, bulk = false) {
 
 function openConfigDrawer(field) {
   configFocusField.value = field || null;
+  drawerSaveError.value = '';
+  advancedDrawerOpen.value = field === 'targetTypes';
   configDrawerOpen.value = true;
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      const selector = field ? `[data-config-field="${field}"]` : '.inspection-drawer-close';
+      focusInitialIn(configDrawerRef.value, selector);
+    });
+  }
 }
 
 async function closeConfigDrawer() {
@@ -898,18 +945,22 @@ async function closeConfigDrawer() {
       variant: 'danger',
     });
     if (!ok) return;
+    discardConfig();
   }
+  drawerSaveError.value = '';
   configDrawerOpen.value = false;
 }
 
 function discardConfig() {
+  drawerSaveError.value = '';
   Object.assign(draft, toDraft(managerConfig.value?.codexInspection));
 }
 
 async function saveConfig() {
+  drawerSaveError.value = '';
   const codexInspection = createConfigFromDraft(draft);
   if (!codexInspection) {
-    error.value = t('inspection.errors.configInvalid');
+    drawerSaveError.value = t('inspection.errors.configInvalid');
     return;
   }
   if (!managerConfig.value) return;
@@ -924,24 +975,38 @@ async function saveConfig() {
     });
     managerConfig.value = resp?.config || { ...managerConfig.value, codexInspection };
     Object.assign(draft, toDraft(managerConfig.value?.codexInspection));
+    drawerSaveError.value = '';
     configDrawerOpen.value = false;
   } catch (e) {
-    error.value = e.message || String(e);
+    drawerSaveError.value = e.message || String(e);
   } finally {
     saving.value = false;
   }
 }
 
 async function copyLogs() {
-  const lines = logs.value.map((e) => {
-    const ts = new Date(e.createdAtMs).toISOString();
-    const det = e.detail ? ` ${logDetailText(e.detail)}` : '';
-    return `[${ts}] [${e.level}] ${e.message}${det}`;
-  });
   try {
+    const lines = logs.value.map((e) => {
+      const date = new Date(Number(e.createdAtMs));
+      const ts = Number.isFinite(date.getTime()) ? date.toISOString() : EMPTY_VALUE;
+      const det = e.detail ? ` ${logDetailText(e.detail)}` : '';
+      return `[${ts}] [${e.level}] ${e.message}${det}`;
+    });
     await navigator.clipboard.writeText(lines.join('\n'));
   } catch {
     error.value = t('inspection.errors.copyLogsFailed');
+  }
+}
+
+function onConfigDrawerKeydown(event) {
+  if (!configDrawerOpen.value || confirmOpen.value) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    void closeConfigDrawer();
+    return;
+  }
+  if (event.key === 'Tab') {
+    trapTabKeydown(event, configDrawerRef.value);
   }
 }
 
@@ -971,6 +1036,7 @@ watch(resultPageSize, () => {
 });
 
 onMounted(() => {
+  if (typeof window !== 'undefined') window.addEventListener('keydown', onConfigDrawerKeydown);
   if (props.ready) void refreshAll(false).then(setupPoll);
 });
 
@@ -982,7 +1048,15 @@ watch(
   }
 );
 
-onBeforeUnmount(clearPoll);
+onBeforeUnmount(() => {
+  clearPoll();
+  if (typeof window !== 'undefined') window.removeEventListener('keydown', onConfigDrawerKeydown);
+  if (confirmResolve) {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve(false);
+  }
+});
 
 defineExpose({ refresh: (force) => refreshAll(!force) });
 </script>

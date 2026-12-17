@@ -12,6 +12,7 @@
       :search="search"
       :selected-row-key="selectedRowKey"
       :enriching-row-key="enrichingRowKey"
+      :enriching-row-keys="enrichingRowKeys"
       :batch-probing="batchProbing"
       :batch-progress="batchProgress"
       :loading="loading"
@@ -107,6 +108,7 @@ const drawerInitialTab = ref('quota');
 const drawerProbing = ref(false);
 const drawerNotice = ref('');
 const enrichingRowKey = ref('');
+const enrichingRowKeys = ref(new Set());
 const batchProbing = ref(false);
 const batchProgress = ref({ done: 0, total: 0 });
 const focusReturnEl = ref(null);
@@ -116,6 +118,16 @@ const nowMs = ref(Date.now());
 const analyticsTimeZone = ref('');
 let loadGeneration = 0;
 let quotaGeneration = 0;
+let focusReturnRafId = 0;
+const rowGenerations = new Map();
+
+function markRowEnriching(rowKey, active) {
+  const next = new Set(enrichingRowKeys.value);
+  if (active) next.add(rowKey);
+  else next.delete(rowKey);
+  enrichingRowKeys.value = next;
+  enrichingRowKey.value = active ? rowKey : ([...next][next.size - 1] || '');
+}
 
 const selectedRow = computed(() => rows.value.find((r) => r.rowKey === selectedRowKey.value) || null);
 
@@ -284,6 +296,7 @@ async function loadCredentials() {
   ++quotaGeneration;
   drawerProbing.value = false;
   enrichingRowKey.value = '';
+  enrichingRowKeys.value = new Set();
   batchProbing.value = false;
   loading.value = true;
   error.value = '';
@@ -326,6 +339,14 @@ async function loadCredentials() {
     });
 
     rows.value = baseRows;
+    if (drawerOpen.value) {
+      const stillExists = baseRows.some((r) => r.rowKey === selectedRowKey.value);
+      if (!stillExists) {
+        drawerOpen.value = false;
+        selectedRowKey.value = '';
+        drawerNotice.value = '';
+      }
+    }
     emit('count', baseRows.length);
   } catch (err) {
     if (generation === loadGeneration) error.value = err?.message || String(err);
@@ -391,13 +412,18 @@ function openDrawer(row, event, preferredTab) {
 function closeDrawer() {
   ++quotaGeneration;
   drawerProbing.value = false;
-  enrichingRowKey.value = '';
+  if (selectedRowKey.value) markRowEnriching(selectedRowKey.value, false);
   drawerOpen.value = false;
   drawerNotice.value = '';
   const el = focusReturnEl.value;
   focusReturnEl.value = null;
   const rowKey = selectedRowKey.value;
-  requestAnimationFrame(() => {
+  if (focusReturnRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(focusReturnRafId);
+    focusReturnRafId = 0;
+  }
+  focusReturnRafId = requestAnimationFrame(() => {
+    focusReturnRafId = 0;
     if (el && typeof el.focus === 'function' && el.isConnected) {
       try { el.focus(); return; } catch { /* ignore */ }
     }
@@ -468,7 +494,7 @@ async function refreshSelectedQuota({ force = true } = {}) {
   const inventoryGeneration = loadGeneration;
   const isCurrent = () => generation === quotaGeneration && inventoryGeneration === loadGeneration && selectedRow.value === row;
   drawerProbing.value = true;
-  enrichingRowKey.value = row.rowKey;
+  markRowEnriching(row.rowKey, true);
   drawerNotice.value = '';
   try {
     const inventoryWindows = !force && !row.probe && Boolean(row.quotaWindows?.length) && row.quotaWindows.every(w => !w.stale && !(w.cycleEndMs != null && w.cycleEndMs <= Date.now()) && w.modelScope && w.modelScope !== 'unknown');
@@ -506,7 +532,7 @@ async function refreshSelectedQuota({ force = true } = {}) {
   } finally {
     if (isCurrent()) {
       drawerProbing.value = false;
-      enrichingRowKey.value = '';
+      markRowEnriching(row.rowKey, false);
     }
   }
 }
@@ -517,10 +543,13 @@ async function refreshRowQuota(row, { force = true } = {}) {
     return refreshSelectedQuota({ force });
   }
   const inventoryGeneration = loadGeneration;
-  enrichingRowKey.value = row.rowKey;
+  const rowGen = (rowGenerations.get(row.rowKey) || 0) + 1;
+  rowGenerations.set(row.rowKey, rowGen);
+  const isRowCurrent = () => inventoryGeneration === loadGeneration && rowGenerations.get(row.rowKey) === rowGen;
+  markRowEnriching(row.rowKey, true);
   try {
     const probe = await probeCredential(row, { force });
-    if (inventoryGeneration !== loadGeneration) return;
+    if (!isRowCurrent()) return;
     nowMs.value = Date.now();
     const { windows, targets } = buildAccountWindowUsageTargets(row, probe || {}, nowMs.value);
     usageByRequestKey.value = new Map([...usageByRequestKey.value].filter(([key]) => !key.startsWith(`${row.rowKey}\0`)));
@@ -533,7 +562,7 @@ async function refreshRowQuota(row, { force = true } = {}) {
           path: '/v0/management/monitoring/account-window-usage',
           body: { windows: payloadTargets },
         });
-        if (inventoryGeneration !== loadGeneration) return;
+        if (!isRowCurrent()) return;
         const next = new Map(usageByRequestKey.value);
         mergeUsageResponseItems(next, payloadTargets, resp?.items);
         usageByRequestKey.value = next;
@@ -543,8 +572,8 @@ async function refreshRowQuota(row, { force = true } = {}) {
       }
     }
   } finally {
-    if (enrichingRowKey.value === row.rowKey) {
-      enrichingRowKey.value = '';
+    if (isRowCurrent()) {
+      markRowEnriching(row.rowKey, false);
     }
   }
 }
@@ -566,17 +595,24 @@ async function probeAllVisible() {
       const idx = cursor++;
       const row = targetRows[idx];
       if (inventoryGeneration !== loadGeneration) return;
-      enrichingRowKey.value = row.rowKey;
-      const probe = await probeCredential(row, { force: true });
-      if (inventoryGeneration !== loadGeneration) return;
-      nowMs.value = Date.now();
-      const { windows, targets } = buildAccountWindowUsageTargets(row, probe || {}, nowMs.value);
-      applyQuotaState(row, probe, windows);
-      for (const { definition, ...target } of targets) {
-        allPayloadTargets.push(target);
+      markRowEnriching(row.rowKey, true);
+      try {
+        const probe = await probeCredential(row, { force: true });
+        if (inventoryGeneration !== loadGeneration) return;
+        nowMs.value = Date.now();
+        const { windows, targets } = buildAccountWindowUsageTargets(row, probe || {}, nowMs.value);
+        usageByRequestKey.value = new Map([...usageByRequestKey.value].filter(([key]) => !key.startsWith(`${row.rowKey}\0`)));
+        applyQuotaState(row, probe, windows);
+        for (const { definition, ...target } of targets) {
+          allPayloadTargets.push(target);
+        }
+        touchedRows.push(row);
+        batchProgress.value = { done: batchProgress.value.done + 1, total: targetRows.length };
+      } finally {
+        if (inventoryGeneration === loadGeneration) {
+          markRowEnriching(row.rowKey, false);
+        }
       }
-      touchedRows.push(row);
-      batchProgress.value = { done: batchProgress.value.done + 1, total: targetRows.length };
     }
   }
 
@@ -608,11 +644,30 @@ async function probeAllVisible() {
     if (inventoryGeneration === loadGeneration) {
       batchProbing.value = false;
       enrichingRowKey.value = '';
+      enrichingRowKeys.value = new Set();
     }
   }
 }
 
-onBeforeUnmount(() => { ++loadGeneration; ++quotaGeneration; });
+watch(locale, () => {
+  nowMs.value = Date.now();
+  for (const row of rows.value) {
+    const lastMs = row.history?.lastSeenMs || null;
+    row.lastRequestLabel = lastMs
+      ? formatCompactDateTime(lastMs, locale.value, analyticsTimeZone.value || undefined)
+      : EMPTY_VALUE;
+    applyQuotaState(row, row.probe, row.quotaWindows || []);
+  }
+});
+
+onBeforeUnmount(() => {
+  ++loadGeneration;
+  ++quotaGeneration;
+  if (focusReturnRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(focusReturnRafId);
+    focusReturnRafId = 0;
+  }
+});
 
 watch(() => props.ready, (ready) => {
   if (ready) loadCredentials();

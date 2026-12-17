@@ -7,9 +7,13 @@ describe('cache hit rate', () => {
     expect(formatCacheHitRate(null, (value) => `${value}%`)).toBe('—');
   });
 
-  it('computes and clamps a populated rate', () => {
-    expect(computeCacheHitRate({ input_tokens: 1000, cached_tokens: 200, cache_read_tokens: 300 })).toBeCloseTo(5 / 13);
+  it('computes deduplicated and provider-aware cache hit rates', () => {
+    expect(computeCacheHitRate({ input_tokens: 1000, cached_tokens: 200, cache_read_tokens: 300 })).toBeCloseTo(0.3);
+    expect(computeCacheHitRate({ input_tokens: 1000, cached_tokens: 600, cache_read_tokens: 600 })).toBeCloseTo(0.6);
+    expect(computeCacheHitRate({ provider: 'claude', input_tokens: 100, cached_tokens: 5000, cache_read_tokens: 0, cache_creation_tokens: 5000 })).toBe(0);
+    expect(computeCacheHitRate({ provider: 'anthropic', input_tokens: 100, cache_read_tokens: 30, cache_creation_tokens: 20 })).toBeCloseTo(0.2);
     expect(computeCacheHitRate({ cache_hit_rate: 1.5, total_tokens: 1 })).toBe(1);
+    expect(computeCacheHitRate({ cache_hit_rate: 0, cache_hit_input_tokens: 0, output_tokens: 100, total_tokens: 100 })).toBeNull();
   });
 
   it('accepts an explicit zero rate when usage exists', () => {

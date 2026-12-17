@@ -44,9 +44,20 @@ export function formatInt(value, locale) {
   return formatNumber(value, { maximumFractionDigits: 0 }, locale);
 }
 
+function toValidDate(value, allowZero = false) {
+  if (value == null || value === '') return null;
+  if (!allowZero && (value === 0 || value === '0')) return null;
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value : null;
+  }
+  const numeric = Number(value);
+  const date = Number.isFinite(numeric) ? new Date(numeric) : new Date(String(value));
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
 export function formatDateTime(value, locale, timeZone) {
-  if (!value) return EMPTY_VALUE;
-  const date = new Date(Number(value));
+  const date = toValidDate(value, false);
+  if (!date) return EMPTY_VALUE;
   const options = { hour12: false };
   if (timeZone) options.timeZone = timeZone;
   try {
@@ -58,8 +69,8 @@ export function formatDateTime(value, locale, timeZone) {
 
 /** Compact month/day hour:minute, optionally in a plugin timezone. */
 export function formatCompactDateTime(value, locale, timeZone) {
-  if (!value && value !== 0) return EMPTY_VALUE;
-  const date = new Date(Number(value));
+  const date = toValidDate(value, true);
+  if (!date) return EMPTY_VALUE;
   const baseOptions = {
     month: '2-digit',
     day: '2-digit',
@@ -76,40 +87,45 @@ export function formatCompactDateTime(value, locale, timeZone) {
 }
 
 export function formatDate(value, locale) {
-  if (!value) return EMPTY_VALUE;
-  return new Date(Number(value)).toLocaleDateString(activeLocale(locale));
+  const date = toValidDate(value, false);
+  if (!date) return EMPTY_VALUE;
+  return date.toLocaleDateString(activeLocale(locale));
 }
 
 export function formatTime(value, locale) {
-  if (!value) return EMPTY_VALUE;
-  return new Date(Number(value)).toLocaleTimeString(activeLocale(locale), { hour12: false });
+  const date = toValidDate(value, false);
+  if (!date) return EMPTY_VALUE;
+  return date.toLocaleTimeString(activeLocale(locale), { hour12: false });
 }
 
 export function formatWeekday(value, locale) {
-  if (!value) return EMPTY_VALUE;
-  return getDateTimeFormatter(locale, { weekday: 'short' }).format(new Date(Number(value)));
+  const date = toValidDate(value, false);
+  if (!date) return EMPTY_VALUE;
+  return getDateTimeFormatter(locale, { weekday: 'short' }).format(date);
 }
 
 /** Short clock time (hour:minute) for timeline labels. */
 export function formatShortTime(value, locale) {
-  if (!value && value !== 0) return EMPTY_VALUE;
+  const date = toValidDate(value, true);
+  if (!date) return EMPTY_VALUE;
   return getDateTimeFormatter(locale, {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date(Number(value)));
+  }).format(date);
 }
 
 /** Compact bucket label: month/day hour:minute. */
 export function formatBucketDateTime(value, locale) {
-  if (!value && value !== 0) return EMPTY_VALUE;
+  const date = toValidDate(value, true);
+  if (!date) return EMPTY_VALUE;
   return getDateTimeFormatter(locale, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date(Number(value)));
+  }).format(date);
 }
 
 /**

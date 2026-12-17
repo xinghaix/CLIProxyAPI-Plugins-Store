@@ -518,5 +518,37 @@ describe('latest refresh snapshots', () => {
     expect(state.activeFilterCount).toBe(2);
     state.resetAnalyticsFilters();
     expect(state.activeFilterCount).toBe(0);
+
+    // Clicking a timeline bucket must preserve selectedBucketMs and send bucket_ms to backend.
+    state.selectBucket({ bucket_ms: 1700003600000 });
+    await nextTick();
+    await nextTick();
+    expect(state.selectedBucketMs).toBe(1700003600000);
+    const lastAnalyticsCall = [...proxyCall.mock.calls].reverse().find(([arg]) => arg?.path === '/v0/management/monitoring/analytics');
+    expect(lastAnalyticsCall?.[0]?.body?.include?.drilldown_preview?.bucket_ms).toBe(1700003600000);
+  });
+
+  it('includes reasoning tokens in TPS for separate-reasoning providers like Gemini/Antigravity', () => {
+    app = renderer.createApp({ ...MonitoringView, render: () => null }, { ready: false, proxyCall: vi.fn() });
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }));
+    app.provide(ssrContextKey, {});
+    const state = app.mount({}).$.setupState;
+    const gemini = state.buildEventTableRow({
+      provider: 'gemini',
+      model: 'gemini-2.5-pro',
+      output_tokens: 1000,
+      reasoning_tokens: 4000,
+      latency_ms: 10000,
+    }, new Map());
+    expect(gemini.tps).toBe(500);
+
+    const openai = state.buildEventTableRow({
+      provider: 'codex',
+      model: 'gpt-5.4',
+      output_tokens: 1000,
+      reasoning_tokens: 800,
+      latency_ms: 10000,
+    }, new Map());
+    expect(openai.tps).toBe(100);
   });
 });

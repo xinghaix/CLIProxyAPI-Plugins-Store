@@ -22,7 +22,7 @@
           <option :value="60000">{{ t('monitoring.autoRefresh.seconds', { n: 60 }) }}</option>
         </select>
         <input v-model.trim="searchQuery" class="control wide"
-               :placeholder="t('monitoring.searchPlaceholder')" @keyup.enter="refresh(true)"/>
+               :placeholder="t('monitoring.searchPlaceholder')" @keyup.enter="eventPage = 1; refresh(true)"/>
       </div>
       <div class="filterbar-actions">
         <button class="btn primary" @click="refresh(true)" :disabled="loading || !ready">{{
@@ -60,7 +60,7 @@
     <div v-if="timeRange === 'custom'" class="card filter-card custom-range-bar">
       <label>{{ t('monitoring.customStart') }} <input v-model="customStart" type="datetime-local" class="control"/></label>
       <label>{{ t('monitoring.customEnd') }} <input v-model="customEnd" type="datetime-local" class="control"/></label>
-      <button class="btn" @click="refresh(true)">{{ t('common.apply') }}</button>
+      <button class="btn" @click="eventPage = 1; refresh(true)">{{ t('common.apply') }}</button>
     </div>
 
     <section v-if="error" class="notice error">{{ error }}</section>
@@ -89,7 +89,7 @@
             <th :title="t('monitoring.eventHints.latencyHeader')">{{ t('monitoring.eventColumns.latency') }}</th>
             <th :title="t('monitoring.eventHints.tpsHeader')">{{ t('monitoring.eventColumns.tps') }}</th>
             <th :title="t('monitoring.eventHints.usageHeader')">{{ t('monitoring.eventColumns.usage') }}</th>
-            <th :title="t('monitoring.eventHints.costHeader')">{{ t('monitoring.eventColumns.cache') }}</th>
+            <th :title="t('monitoring.eventHints.cacheHeader')">{{ t('monitoring.eventColumns.cache') }}</th>
             <th :title="t('monitoring.eventHints.costHeader')">{{ t('monitoring.eventColumns.cost') }}</th>
           </tr>
           </thead>
@@ -151,8 +151,12 @@
                 <span
                   v-if="row.failed"
                   class="event-status-kicker bad-text failure-trigger"
+                  role="button"
                   tabindex="0"
                   @click.stop="toggleFailureTooltip($event, row)"
+                  @keydown.enter.stop.prevent="toggleFailureTooltip($event, row)"
+                  @keydown.space.stop.prevent="toggleFailureTooltip($event, row)"
+                  @keydown.esc.stop="hideFailureTooltip(true)"
                   @mouseenter="showFailureTooltip($event, row)"
                   @mouseleave="hideFailureTooltip"
                 >{{ t('monitoring.labels.failed') }}</span>
@@ -203,12 +207,17 @@
           </tbody>
         </table>
       </div>
-      <PaginationBar :page="eventPage" :page-size="eventPageSize" :total="eventTableRows.length"
+      <div v-if="!pagedEvents.length" class="empty">{{ t('monitoring.empty.events') }}</div>
+      <PaginationBar :page="eventPage" :page-size="eventPageSize" :total="eventRows.length"
                      @page="eventPage = $event"/>
       <Teleport to="body">
         <div v-if="failureTooltip.visible" class="failure-tooltip-popover" :style="failureTooltip.style"
              @mouseenter="keepFailureTooltip" @mouseleave="hideFailureTooltip">
-          <button class="failure-tooltip-copy" @click.stop="copyFailureText" :title="t('monitoring.labels.copy')">⎘</button>
+          <button type="button" class="failure-tooltip-copy" @click.stop="copyFailureText"
+                  :aria-label="t('monitoring.labels.copy')"
+                  :title="failureCopied ? t('monitoring.credentials.drawer.copied') : t('monitoring.labels.copy')">
+            {{ failureCopied ? '✓' : '⎘' }}
+          </button>
           <div v-if="failureTooltip.row?.failStatusCode" class="failure-tooltip-status">HTTP
             {{ failureTooltip.row.failStatusCode }}
           </div>
@@ -424,28 +433,37 @@
       />
     </DataCard>
 
-    <div v-if="selectedEvent" class="modal-backdrop" @click.self="selectedEvent = null">
-      <div class="modal-dialog card">
-        <div class="modal-head">
-          <div><h2>{{ t('monitoring.cards.requestDetail') }}</h2>
-            <p class="muted">{{ formatDateTime(selectedEvent.timestamp_ms) }} ·
-              {{ selectedEvent.event_hash || selectedEvent.request_id || EMPTY_VALUE }}</p></div>
-          <button class="btn" @click="selectedEvent = null">{{ t('common.close') }}</button>
-        </div>
-        <MetricGrid :cards="eventDetailCards"/>
-        <div class="detail-grid">
-          <div><h3>{{ t('monitoring.labels.basic') }}</h3>
-            <pre>{{ pretty(eventBaseDetail) }}</pre>
+    <Teleport to="body">
+      <div v-if="selectedEvent" class="modal-backdrop" @click.self="selectedEvent = null">
+        <div
+          ref="detailModalRef"
+          class="modal-dialog card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="monitoring-event-detail-title"
+          tabindex="-1"
+        >
+          <div class="modal-head">
+            <div><h2 id="monitoring-event-detail-title">{{ t('monitoring.cards.requestDetail') }}</h2>
+              <p class="muted">{{ formatDateTime(selectedEvent.timestamp_ms) }} ·
+                {{ selectedEvent.event_hash || selectedEvent.request_id || EMPTY_VALUE }}</p></div>
+            <button type="button" class="btn detail-modal-close" @click="selectedEvent = null">{{ t('common.close') }}</button>
           </div>
-          <div><h3>{{ t('monitoring.labels.responseMetadata') }}</h3>
-            <pre>{{ pretty(selectedEvent.response_metadata || {}) }}</pre>
-          </div>
-          <div><h3>{{ t('monitoring.labels.errorQuotaTrace') }}</h3>
-            <pre>{{ pretty(eventHeaderDetail) }}</pre>
+          <MetricGrid :cards="eventDetailCards"/>
+          <div class="detail-grid">
+            <div><h3>{{ t('monitoring.labels.basic') }}</h3>
+              <pre>{{ pretty(eventBaseDetail) }}</pre>
+            </div>
+            <div><h3>{{ t('monitoring.labels.responseMetadata') }}</h3>
+              <pre>{{ pretty(selectedEvent.response_metadata || {}) }}</pre>
+            </div>
+            <div><h3>{{ t('monitoring.labels.errorQuotaTrace') }}</h3>
+              <pre>{{ pretty(eventHeaderDetail) }}</pre>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </section>
 </template>
 
@@ -465,10 +483,12 @@ import { aggregateCostCoverage as formatAggregateCostCoverage, aggregateCostText
 import { canApplySelectedFilter, rowIdentity } from '../utils/rowFilter.js';
 import { buildEventHints, buildModelMeta, formatCacheSub, formatCallsSub, formatTpsSub, hasModelRouteDetails, hasResponseModelConflict, hasResponseModelDifference, hasResponseModelMismatch, mappedModelName, requestedModelName, responseModelName, responseModelSource } from '../utils/eventStreamDisplay.js';
 import {
+  decodeHtmlEntities as decodeHtmlEntitiesUtil,
   formatQuotaResetRelative as formatQuotaResetRelativeValue,
   formatQuotaStatusMessage,
   normalizeQuotaWindows,
 } from '../utils/quotaDisplay.js';
+import { focusInitialIn, trapTabKeydown } from '../utils/focusTrap.js';
 import {
   QUOTA_ERROR_COOLDOWN_MS,
   QUOTA_PROBE_COOLDOWN_MS,
@@ -499,6 +519,9 @@ const searchQuery = ref('');
 const autoRefreshMs = ref(5000);
 const activeDataTab = ref('events');
 const selectedEvent = ref(null);
+const detailModalRef = ref(null);
+const failureCopied = ref(false);
+let failureCopyTimer = null;
 const eventPage = ref(1);
 const eventPageSize = ref(50);
 const selectedAccountId = ref('');
@@ -556,9 +579,9 @@ const failedGroupCount = computed(() => {
   }
   return count;
 });
-const accountCount = computed(() => accountRows.value.length);
+const accountCount = computed(() => accountApiKeyRows.value.length || accountRows.value.length);
 const eventTableRows = computed(() => eventRows.value.map(row => buildEventTableRow(row, eventGroupMap.value)));
-const pagedEvents = computed(() => pageRows(eventTableRows.value, eventPage.value, eventPageSize.value));
+const pagedEvents = computed(() => pageRows(eventRows.value, eventPage.value, eventPageSize.value).map(row => buildEventTableRow(row, eventGroupMap.value)));
 const modelRows = computed(() => data.value?.model_stats || data.value?.model_share || []);
 const channelRows = computed(() => data.value?.channel_share || []);
 const accountRows = computed(() => data.value?.account_stats || []);
@@ -686,6 +709,15 @@ watch([activeDataTab, eventPage, eventPageSize], () => {
   keepFailureTooltip();
   failureTooltip.value.visible = false;
 });
+watch([() => eventRows.value.length, eventPageSize], ([total, size]) => {
+  const maxPage = Math.max(1, Math.ceil(total / Math.max(1, size)));
+  if (eventPage.value > maxPage) eventPage.value = maxPage;
+});
+watch(selectedEvent, (ev) => {
+  if (ev && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => focusInitialIn(detailModalRef.value, '.detail-modal-close'));
+  }
+});
 watch(autoRefreshMs, setupTimer);
 watch(() => props.ready, (ready) => {
   if (!ready) {
@@ -747,21 +779,27 @@ function handleExternalOpenMonitoring(event) {
 }
 
 function handleDetailEscape(event) {
-  if (event?.key === 'Escape' && selectedEvent.value) {
+  if (!selectedEvent.value) return;
+  if (event?.key === 'Escape') {
+    event.preventDefault();
     selectedEvent.value = null;
+    return;
+  }
+  if (event?.key === 'Tab') {
+    trapTabKeydown(event, detailModalRef.value);
   }
 }
 
 onMounted(() => {
   window.addEventListener?.('cpa-manager-plus:open-monitoring', handleExternalOpenMonitoring);
   window.addEventListener?.('keydown', handleDetailEscape);
-  consumePendingMonitoringFilter();
+  const appliedPending = consumePendingMonitoringFilter();
   quotaClockTimer = window.setInterval(() => {
     quotaNowMs.value = Date.now();
   }, 30000);
   if (props.ready) {
     setupTimer();
-    refresh(true);
+    if (!appliedPending) refresh(true);
   }
 });
 onBeforeUnmount(() => {
@@ -773,6 +811,7 @@ onBeforeUnmount(() => {
   quotaClockTimer = null;
   if (failureHideTimer) clearTimeout(failureHideTimer);
   if (modelRouteHideTimer) clearTimeout(modelRouteHideTimer);
+  if (failureCopyTimer) clearTimeout(failureCopyTimer);
 });
 
 async function refresh(force = false) {
@@ -1083,7 +1122,7 @@ function quotaGroupsFromResult(result) {
 function formatQuotaAmount(value) {
   const number = numberOrNullValue(value);
   if (number == null) return '';
-  return new Intl.NumberFormat(undefined, {style: 'currency', currency: 'USD'}).format(number / 100);
+  return new Intl.NumberFormat(locale.value || undefined, {style: 'currency', currency: 'USD'}).format(number / 100);
 }
 
 function quotaWindowsFromResult(result) {
@@ -1091,7 +1130,7 @@ function quotaWindowsFromResult(result) {
     ? result.quotaWindows
     : (Array.isArray(result?.quotaMetadata?.windows) ? result.quotaMetadata.windows : []);
   return normalizeQuotaWindows({...(result || {}), quotaWindows: rawWindows}).map((window, index) => {
-    const raw = rawWindows[index] || {};
+    const raw = window.raw || rawWindows.find((w) => w?.id && w.id === window.id) || rawWindows[index] || {};
     const remainingPercent = clampPercent(raw.remainingPercent ?? (window.hasUsedPercent ? 100 - window.usedPercent : null));
     const used = numberOrNullValue(raw.used);
     const limit = numberOrNullValue(raw.limit);
@@ -1143,7 +1182,7 @@ function formatMetadataDate(value) {
     timestamp = Date.parse(String(value));
   }
   if (!Number.isFinite(timestamp)) return String(value);
-  return new Date(timestamp).toLocaleString(undefined, {hour12: false});
+  return new Date(timestamp).toLocaleString(locale.value || undefined, {hour12: false});
 }
 
 function formatQuotaReset(value) {
@@ -1165,14 +1204,14 @@ function formatExtraUsage(extra) {
   const used = numberOrNullValue(extra?.used_credits ?? extra?.usedCredits);
   const limit = numberOrNullValue(extra?.monthly_limit ?? extra?.monthlyLimit);
   if (used == null && limit == null) return EMPTY_VALUE;
-  const format = value => value == null ? EMPTY_VALUE : new Intl.NumberFormat(undefined, {style: 'currency', currency: 'USD'}).format(value / 100);
+  const format = value => value == null ? EMPTY_VALUE : new Intl.NumberFormat(locale.value || undefined, {style: 'currency', currency: 'USD'}).format(value / 100);
   return `${format(used)} / ${format(limit)}`;
 }
 
 function quotaTone(remainingPercent) {
   const remaining = numberOrNullValue(remainingPercent);
-  if (remaining != null && remaining <= 20) return 'bad';
-  if (remaining != null && remaining <= 50) return 'warn';
+  if (remaining != null && remaining < 20) return 'bad';
+  if (remaining != null && remaining < 35) return 'warn';
   return '';
 }
 
@@ -1471,16 +1510,16 @@ function copyFailureText() {
   const text = parts.join('\n');
   if (navigator.clipboard) {
     navigator.clipboard.writeText(text).then(() => {
+      failureCopied.value = true;
+      if (failureCopyTimer) clearTimeout(failureCopyTimer);
+      failureCopyTimer = setTimeout(() => { failureCopied.value = false; }, 1500);
     }).catch(() => {
     });
   }
 }
 
 function decodeHtmlEntities(str) {
-  if (!str) return '';
-  const txt = document.createElement('textarea');
-  txt.innerHTML = str;
-  return txt.value;
+  return decodeHtmlEntitiesUtil(str);
 }
 
 function decodeDetailObject(obj) {
@@ -1501,7 +1540,7 @@ function exportEventsCsv() {
   a.href = url;
   a.download = `monitoring-events-${Date.now()}.csv`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function buildEventGroupMap(events) {
@@ -1541,12 +1580,22 @@ function buildEventGroupMap(events) {
   return map;
 }
 
+function isSeparateReasoningProvider(row) {
+  const provider = String(row?.auth_provider_snapshot || row?.provider || '').trim().toLowerCase();
+  const executor = String(row?.executor_type || '').trim().toLowerCase();
+  if (executor === 'openaicompatexecutor' || provider === 'openai-compatibility' || provider.startsWith('openai-compatible-')) {
+    return false;
+  }
+  const combined = `${provider} ${executor}`;
+  return combined.includes('gemini') || combined.includes('aistudio') || combined.includes('antigravity') || combined.includes('vertex') || combined.includes('interaction');
+}
+
 function buildEventTableRow(row, groupMap) {
   const key = eventGroupKey(row);
   const eventId = row.event_hash || row.request_id || `${row.timestamp_ms}-${row.__id}`;
   const sliding = groupMap._slidingWindow?.get(key)?.get(eventId);
-  const latencyMs = numberOrNull(row.latency_ms);
-  const outputTokens = Number(row.output_tokens || 0);
+  const latencyMs = positiveNumberOrNull(row.latency_ms);
+  const outputTokens = Number(row.output_tokens || 0) + (isSeparateReasoningProvider(row) ? Number(row.reasoning_tokens || 0) : 0);
   const sourceName = String(row.source || '').trim() || EMPTY_VALUE;
   const resolvedIntensity = String(row.reasoning_effort || '').trim();
   const resolvedTier = String(row.response_service_tier || row.service_tier || '').trim();
@@ -1802,17 +1851,17 @@ const SimpleTable = defineComponent({
         const isSelected = canApplySelectedFilter(props.selectedId, {id: rowId});
         return h('tr', {
               class: props.selectable ? ['clickable', isSelected ? 'selected-row' : ''].filter(Boolean).join(' ') : 'clickable',
-              key: idx,
+              key: rowId,
               onClick: () => emit('select', row)
             }, props.columns.map(col => {
               if (col[2] === 'filter') {
                 return h('td', h('button', {
                   type: 'button',
                   class: 'btn btn-xs',
-                  disabled: !isSelected,
                   onClick: (event) => {
                     event.stopPropagation();
-                    if (isSelected) emit('filter', row);
+                    emit('select', row);
+                    emit('filter', row);
                   },
                 }, ti18n('monitoring.labels.filter')));
               }

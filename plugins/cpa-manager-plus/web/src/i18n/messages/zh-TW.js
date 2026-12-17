@@ -170,6 +170,7 @@ export default {
       autoRecover: '自動恢復巡檢停用的憑證',
       advanced: '進階參數',
       targetTypes: '巡檢憑證提供商',
+      allAuthFiles: '全部驗證檔案',
       workers: '探測並發',
       deleteWorkers: '刪除並發',
       timeout: '逾時 (ms)',
@@ -359,6 +360,7 @@ export default {
     deleteFailed: '刪除模型單價失敗',
     deleteAlreadyGone: '「{model}」的單價已不存在',
     deleteSuccess: '已刪除「{model}」的單價',
+    officialActiveHint: '計費以官方階梯價為準',
     dismissNotPersisted: '忽略候選未持久化：{error}',
     candidateMissing: '候選缺少 source / sourceModelId，無法確認',
     confirmFailed: '確認候選失敗',
@@ -407,7 +409,7 @@ export default {
     },
   },
   autoBan: {
-    title: 'Auto-Ban 帳號處置', subtitle: '依狀態碼、閾值與冷卻規則管理本機憑據', settings: '執行設定', rules: '規則', accounts: '帳號狀態', history: '操作歷史', enabled: '啟用 Auto-Ban', dryRun: '演練模式（僅記錄）', sourceUsage: '監聽用量失敗', sourceInspection: '監聽巡檢結果', codexCooldownHours: 'Codex 預設冷卻（小時）', schedulerSeconds: '檢查間隔（秒）', saveSettings: '儲存設定', addRule: '新增規則', editRule: '編輯規則', noRules: '暫無規則', noAccounts: '暫無 Auto-Ban 帳號狀態', refresh: '重新整理', provider: '提供商', accountKind: '憑據類型', statusCodes: '狀態碼', errorKinds: '錯誤類別', threshold: '閾值', thresholdMode: '命中方式', consecutive: '連續命中', total: '視窗累計', windowMinutes: '視窗（分鐘）', action: '動作', cooldownHours: '冷卻（小時）', cooldownSource: '冷卻來源', headerOrDefault: '回應標頭或預設值', fixed: '固定時長', headerOnly: '僅回應標頭', respectHostCooldown: '遵守宿主冷卻', dailyCap: '每日動作上限', saveRule: '儲存規則', deleteRule: '刪除規則', ruleDeleteConfirm: '刪除此規則？既有帳號歷史會保留。', deleteNeedsCap: '自動刪除規則必須設定每日動作上限', matchRequired: '至少填寫一個狀態碼或錯誤類別', state: '狀態', lastCode: '最後狀態碼', hits: '命中次數', cooldown: '剩餘冷卻', detail: '詳情', manual: '手動操作', unban: '立即解禁', disable: '停用', enable: '啟用', delete: '刪除', hold: '暫停自動處置', release: '恢復自動處置', resetCounters: '清零計數', reason: '操作說明（選填）', confirmDelete: '確定刪除憑據？此操作無法復原。', confirmAction: '確認操作', stateLabels: { idle: '正常', flagged: '待人工處理', pending_action: '待執行', disabled: '已停用', cooling: '冷卻中', enabling: '正在啟用', held: '人工暫停', deleted: '已刪除' }, actionLabels: { review: '人工覆核', disable: '自動停用', delete: '自動刪除', cooldown_enable: '冷卻後啟用' }, sourceLabels: { usage: '用量事件', inspection: '巡檢', manual: '人工操作', scheduler: '排程器', lazy: '惰性恢復' }, capability: { oauth_auth_file: 'OAuth 憑據檔', custom_provider: '自訂提供商', unavailable: '僅觀測，無法自動處置' }, warnings: { hostCooldown: '此規則遵守宿主冷卻；xAI 429/401 預設僅觀測，避免重複停用。', delete: '自動刪除會永久移除憑據，請確認每日上限。' },
+    title: 'Auto-Ban 帳號處置', subtitle: '依狀態碼、閾值與冷卻規則管理本機憑據', settings: '執行設定', rules: '規則', accounts: '帳號狀態', history: '操作歷史', enabled: '啟用 Auto-Ban', dryRun: '演練模式（僅記錄）', sourceUsage: '監聽用量失敗', sourceInspection: '監聽巡檢結果', codexCooldownHours: 'Codex 預設冷卻（小時）', schedulerSeconds: '檢查間隔（秒）', saveSettings: '儲存設定', addRule: '新增規則', editRule: '編輯規則', ruleName: '規則名稱', providerCustom: '自訂', noRules: '暫無規則', noAccounts: '暫無 Auto-Ban 帳號狀態', refresh: '重新整理', provider: '提供商', accountKind: '憑據類型', statusCodes: '狀態碼', errorKinds: '錯誤類別', threshold: '閾值', thresholdMode: '命中方式', consecutive: '連續命中', total: '視窗累計', windowMinutes: '視窗（分鐘）', action: '動作', cooldownHours: '冷卻（小時）', cooldownSource: '冷卻來源', headerOrDefault: '回應標頭或預設值', fixed: '固定時長', headerOnly: '僅回應標頭', respectHostCooldown: '遵守宿主冷卻', dailyCap: '每日動作上限', saveRule: '儲存規則', deleteRule: '刪除規則', ruleDeleteConfirm: '刪除此規則？既有帳號歷史會保留。', deleteNeedsCap: '自動刪除規則必須設定每日動作上限', matchRequired: '至少填寫一個狀態碼或錯誤類別', state: '狀態', lastCode: '最後狀態碼', hits: '命中次數', cooldown: '剩餘冷卻', detail: '詳情', manual: '手動操作', unban: '立即解禁', disable: '停用', enable: '啟用', delete: '刪除', hold: '暫停自動處置', release: '恢復自動處置', resetCounters: '清零計數', reason: '操作說明（選填）', confirmDelete: '確定刪除憑據？此操作無法復原。', confirmAction: '確認操作', stateLabels: { idle: '正常', flagged: '待人工處理', pending_action: '待執行', disabled: '已停用', cooling: '冷卻中', enabling: '正在啟用', held: '人工暫停', deleted: '已刪除' }, actionLabels: { review: '人工覆核', disable: '自動停用', delete: '自動刪除', cooldown_enable: '冷卻後啟用' }, sourceLabels: { usage: '用量事件', inspection: '巡檢', manual: '人工操作', scheduler: '排程器', lazy: '惰性恢復' }, capability: { oauth_auth_file: 'OAuth 憑據檔', custom_provider: '自訂提供商', unavailable: '僅觀測，無法自動處置' }, warnings: { hostCooldown: '此規則遵守宿主冷卻；xAI 429/401 預設僅觀測，避免重複停用。', delete: '自動刪除會永久移除憑據，請確認每日上限。' },
   },
   monitoring: {
     title: '請求監控',
@@ -588,6 +590,7 @@ export default {
     empty: {
       timeline: '暫無時間線資料',
       accounts: '暫無帳號 / API Key 彙總資料',
+      events: '目前篩選條件下尚無請求事件',
     },
     kpi: {
       totalCalls: '總呼叫',
@@ -670,7 +673,7 @@ export default {
       tierLabel: '等級',
       mapped: '對應後 {value}',
       requestedModel: '請求模型',
-      billedModel: '實際並計費模型',
+      billedModel: '實際計費模型',
       responseModel: '上游回應模型',
       responseModelSource: '來源',
       observedResponseModel: '流式捕獲模型',
@@ -693,6 +696,7 @@ export default {
       tpsHeader: 'Token 消耗速度 · tok/s',
       timeHeader: '時間',
       usageHeader: '本次用量 · 輸入/輸出/快取',
+      cacheHeader: '快取命中率（快取讀取 / 有效輸入 Token）',
       costHeader: '本次花費 · 快取命中率',
       model: '模型 {model} · 強度 {intensity} · 等級 {tier}',
       modelMapped: '請求 {model} · 對應後 {mapped} · 強度 {intensity} · 等級 {tier}',
@@ -947,7 +951,7 @@ export default {
   windowKeeper: {
     title: 'Codex 額度窗口',
     subtitle: '動態額度恢復與保活',
-    missingKey: '未檢測到管理密鑰，暫時無法讀取帳號額度。請在「配置」Tab 完成帳號處置授權。',
+    missingKey: '未偵測到管理金鑰，暫時無法讀取帳號額度。請在「設定」分頁完成帳號處置授權。',
     noAccounts: '未發現 Codex OAuth 帳號。',
     selectAccount: '請選擇一個帳號查看窗口時間與記錄。',
     policy: {
@@ -1014,6 +1018,7 @@ export default {
       reqBody: '請求體',
       respHeaders: '回應頭',
       respBody: '回應體',
+      statuses: { succeeded: '成功', failed: '失敗', started: '進行中', interrupted: '已中斷' },
     },
     ext: {
       officialTier: '官方階梯價',

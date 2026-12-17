@@ -27,7 +27,7 @@
           <button
             class="btn cred-probe-all-btn"
             type="button"
-            :disabled="loading || batchProbing || !ready || !rows.length"
+            :disabled="loading || batchProbing || !ready || !hasProbeableRows"
             @click="$emit('probe-all')"
           >
             <span v-if="batchProbing" class="cred-enriching-spinner" aria-hidden="true"></span>
@@ -48,31 +48,43 @@
         <div class="segmented-control cred-scope-pills" role="tablist" :aria-label="t('monitoring.credentials.columns.availability')">
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'enabled'"
             :class="['segment-btn', { active: statusFilter === 'enabled' }]"
             @click="$emit('update:statusFilter', 'enabled')"
           >{{ t('monitoring.credentials.filters.enabledOnly') }}</button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'disabled'"
             :class="['segment-btn', { active: statusFilter === 'disabled' }]"
             @click="$emit('update:statusFilter', 'disabled')"
           >{{ t('monitoring.credentials.filters.disabled') }}</button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'all'"
             :class="['segment-btn', { active: statusFilter === 'all' }]"
             @click="$emit('update:statusFilter', 'all')"
           >{{ t('monitoring.credentials.filters.all') }}</button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'available'"
             :class="['segment-btn', { active: statusFilter === 'available' }]"
             @click="$emit('update:statusFilter', 'available')"
           >{{ t('monitoring.credentials.filters.available') }}</button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'attention'"
             :class="['segment-btn', { active: statusFilter === 'attention' }]"
             @click="$emit('update:statusFilter', 'attention')"
           >{{ t('monitoring.credentials.filters.attention') }}</button>
           <button
             type="button"
+            role="tab"
+            :aria-selected="statusFilter === 'quota_risk'"
             :class="['segment-btn', { active: statusFilter === 'quota_risk' }]"
             @click="$emit('update:statusFilter', 'quota_risk')"
           >{{ t('monitoring.credentials.filters.quotaRisk') }}</button>
@@ -122,22 +134,20 @@
       <span class="muted">{{ t('common.loading') }}</span>
     </div>
 
-    <div v-else-if="rows.length" class="cred-card-grid" role="list">
+    <div v-else-if="rows.length" class="cred-card-grid">
       <article
         v-for="row in rows"
         :key="row.rowKey"
         class="cred-card clickable"
         :class="{
           'selected-row': row.rowKey === selectedRowKey,
-          'cred-row-enriching': row.rowKey === enrichingRowKey,
+          'cred-row-enriching': isRowEnriching(row.rowKey),
           'cred-card-disabled': row.disabled,
         }"
         :data-tone="row.availabilityTone || 'ok'"
         :data-cred-row-key="row.rowKey"
-        role="button"
         tabindex="0"
-        :aria-pressed="row.rowKey === selectedRowKey"
-        :aria-busy="row.rowKey === enrichingRowKey ? 'true' : undefined"
+        :aria-busy="isRowEnriching(row.rowKey) ? 'true' : undefined"
         @click="$emit('select', row, $event)"
         @keydown="onRowKeydown($event, row)"
       >
@@ -158,11 +168,12 @@
               <button
                 type="button"
                 class="cred-card-refresh-btn"
-                :class="{ spinning: row.rowKey === enrichingRowKey }"
-                :disabled="row.rowKey === enrichingRowKey"
+                :class="{ spinning: isRowEnriching(row.rowKey) }"
+                :disabled="isRowEnriching(row.rowKey)"
                 :title="t('monitoring.credentials.drawer.refreshQuota')"
                 :aria-label="t('monitoring.credentials.drawer.refreshQuota')"
                 @click.stop="$emit('refresh-row', row)"
+                @keydown.stop
               >
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                   <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.4h-2.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -210,7 +221,7 @@
               :key="bucket.key"
               class="cred-bucket-box"
             >
-              <div class="cred-bucket-title">{{ bucket.label }}</div>
+              <div class="cred-bucket-title" :title="bucket.label">{{ bucket.label }}</div>
               <div class="cred-bucket-items">
                 <div
                   v-for="qw in bucket.items"
@@ -277,10 +288,11 @@
             <button
               type="button"
               class="cred-probe-inline-btn"
-              :disabled="row.rowKey === enrichingRowKey"
+              :disabled="isRowEnriching(row.rowKey)"
               @click.stop="$emit('refresh-row', row)"
+              @keydown.stop
             >
-              {{ row.rowKey === enrichingRowKey ? t('monitoring.credentials.enriching') : t('monitoring.credentials.probeQuota') }}
+              {{ isRowEnriching(row.rowKey) ? t('monitoring.credentials.enriching') : t('monitoring.credentials.probeQuota') }}
             </button>
           </div>
         </section>
@@ -332,6 +344,7 @@ const props = defineProps({
   search: { type: String, default: '' },
   selectedRowKey: { type: String, default: '' },
   enrichingRowKey: { type: String, default: '' },
+  enrichingRowKeys: { type: Object, default: null },
   batchProbing: { type: Boolean, default: false },
   batchProgress: { type: Object, default: () => ({ done: 0, total: 0 }) },
   loading: { type: Boolean, default: false },
@@ -467,10 +480,21 @@ function hasHistoryUsage(row) {
   if (h.costComplete === false && (h.unpricedCalls || 0) > 0) return true;
   return false;
 }
+const hasProbeableRows = computed(() => props.rows.some((r) => !r.disabled));
+
+function isRowEnriching(rowKey) {
+  if (!rowKey) return false;
+  if (props.enrichingRowKeys && typeof props.enrichingRowKeys.has === 'function') {
+    return props.enrichingRowKeys.has(rowKey);
+  }
+  return props.enrichingRowKey === rowKey;
+}
+
 function onProbeFailCta(event, row) {
   emit('select', row, event, 'overview');
 }
 function onRowKeydown(event, row) {
+  if (event.target !== event.currentTarget) return;
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
     emit('select', row, event);
