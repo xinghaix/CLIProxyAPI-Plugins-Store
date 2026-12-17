@@ -8,6 +8,7 @@ This is a third-party plugin store repository for [CLIProxyAPI](https://github.c
 
 | Plugin | Version | UI Mode | Min CPA | Description |
 |--------|---------|---------|---------|-------------|
+| [relay-signature-compat](plugins/relay-signature-compat/README.md) | `0.3.6` | Embedded Console | `v8.1.27+` | Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol, with foreign-signature scrubbing, sliding-TTL LRU cache, and an embedded management UI. |
 | [anthropic-relay-compat](plugins/anthropic-relay-compat/README.en.md) | `0.3.5` | Embedded Console | `v8.1.27+` | Experimental: restores signed Anthropic thinking blocks across Claude, OpenAI Chat/Responses, and Gemini clients with sliding TTL, LRU cache, disabled-credential pre-config, and an embedded management UI. |
 | [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) | `0.5.51` | Embedded Vue SPA | `v7.2.103+` | In-process local Runtime (SQLite) delivering Dashboard, Request Monitoring, OAuth Credentials & Quota, Model Price Sync, Codex Quota Window Keeper, Auto-Ban, and Inspection inside CPA (4 locales + light/dark themes). |
 | [cursor-oauth](plugins/cursor-oauth/README.en.md) | `0.6.3` | Embedded UI + Executor | `v7.2.46+` | Bridges user-authorized Cursor subscription accounts to OpenAI-compatible `/v1/chat/completions`, with reasoning stream passthrough, constraint injection, session checkpoint reuse, and an embedded status/model console. |
