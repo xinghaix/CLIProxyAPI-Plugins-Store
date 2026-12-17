@@ -31,7 +31,8 @@ func ExtractJSON(input string) ([]Record, error) {
 		}
 		end, err := balancedJSONEnd(input, start)
 		if err != nil {
-			return nil, fmt.Errorf("JSON near offset %d: %w", start, err)
+			offset = start + 1
+			continue
 		}
 		value, err := decodeValue(input[start:end])
 		if err != nil {
@@ -40,7 +41,8 @@ func ExtractJSON(input string) ([]Record, error) {
 		}
 		objects, err := objectValues(value)
 		if err != nil {
-			return nil, fmt.Errorf("JSON near offset %d: %w", start, err)
+			offset = end
+			continue
 		}
 		for _, object := range objects {
 			records = append(records, Record{Index: len(records) + 1, Name: fmt.Sprintf("credential-%03d.json", len(records)+1), Data: object})

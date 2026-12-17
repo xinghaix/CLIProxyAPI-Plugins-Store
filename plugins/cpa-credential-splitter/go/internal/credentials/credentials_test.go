@@ -27,6 +27,13 @@ func TestNestedObjectIsNotDuplicated(t *testing.T) {
 	}
 }
 
+func TestIgnoresUnrelatedBrokenJSON(t *testing.T) {
+	records, err := ExtractJSON("log {broken [still broken\n valid {\"type\":\"codex\"}")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("unexpected result: %#v, %v", records, err)
+	}
+}
+
 func TestRedact(t *testing.T) {
 	records, err := ExtractJSON("{\"access_token\":\"eyJabc.def.ghi\",\"email\":\"demo@example.com\"}")
 	if err != nil {
