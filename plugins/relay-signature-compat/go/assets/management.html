@@ -1,0 +1,4046 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Relay Signature Compat</title>
+<style>
+  /* Authentic CPAMC design tokens — default (:root) is Parchment (羊毛纸) */
+  :root {
+    --bg-primary: #fbfaf6;
+    --bg-secondary: #efece5;
+    --bg-tertiary: #e9e6de;
+    --bg-hover: #e3dfd6;
+    --bg-quinary: #f5f3ee;
+    --bg-error-light: #fdf0ef;
+    --floating-surface: #fbfaf6eb;
+    --floating-shadow: 0 2px 10px #16161a14, 0 0 0 1px #16161a0f;
+    --text-primary: #16161a;
+    --text-secondary: #4d4c52;
+    --text-tertiary: #6a6970;
+    --text-quaternary: #8a8890;
+    --text-muted: #6a6970;
+    --border-color: #e0dcd2;
+    --border-secondary: #ece8e0;
+    --border-primary: #cdc8bc;
+    --border-hover: #bdb7aa;
+    --primary-color: #0e3f66;
+    --primary-hover: #15507f;
+    --primary-active: #0a3051;
+    --primary-solid: var(--primary-color);
+    --primary-solid-hover: var(--primary-hover);
+    --primary-contrast: #ffffff;
+    --primary-8: color-mix(in srgb, var(--primary-color) 8%, transparent);
+    --primary-10: color-mix(in srgb, var(--primary-color) 10%, transparent);
+    --primary-30: color-mix(in srgb, var(--primary-color) 30%, transparent);
+    --success-color: #1b7d52;
+    --warning-color: #b45309;
+    --error-color: #c43a2c;
+    --danger-color: #c43a2c;
+    --info-color: #0e3f66;
+    --warning-bg: #fcf6e8;
+    --warning-border: #ead8ae;
+    --warning-text: #7c4d0f;
+    --success-badge-bg: #e7f4ed;
+    --success-badge-text: #166542;
+    --success-badge-border: #bfe2cf;
+    --failure-badge-bg: #fbeceb;
+    --failure-badge-text: #a12d21;
+    --failure-badge-border: #efc4bf;
+    --count-badge-bg: #e4e0d6;
+    --count-badge-text: #4d4c52;
+    --muted-bg: #e9e6de;
+    --muted-foreground: #6a6970;
+    --destructive-10: color-mix(in srgb, var(--danger-color) 10%, transparent);
+    --destructive-30: color-mix(in srgb, var(--danger-color) 30%, transparent);
+    --shadow: 0 1px 2px #16161a0a;
+    --shadow-lg: 0 12px 32px #16161a1a, 0 2px 6px #16161a0d;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+    --dur-press: 0.14s;
+    --dur-hover: 0.18s;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    color-scheme: light;
+  }
+
+  /* CPAMC Pure White theme (纯白) */
+  :root[data-theme="white"] {
+    --bg-primary: #ffffff;
+    --bg-secondary: #ffffff;
+    --bg-tertiary: #f5f5f5;
+    --bg-hover: #efefef;
+    --bg-quinary: #fafafa;
+    --bg-error-light: #fdf0ef;
+    --floating-surface: #fffffff2;
+    --floating-shadow: 0 2px 10px #16161a14, 0 0 0 1px #16161a12;
+    --text-primary: #16161a;
+    --text-secondary: #52525a;
+    --text-tertiary: #6e6e78;
+    --text-quaternary: #8f8f99;
+    --text-muted: #6e6e78;
+    --border-color: #e6e6e6;
+    --border-secondary: #efefef;
+    --border-primary: #d9d9d9;
+    --border-hover: #c2c2c2;
+    --primary-color: #0e3f66;
+    --primary-hover: #15507f;
+    --primary-active: #0a3051;
+    --primary-solid: var(--primary-color);
+    --primary-solid-hover: var(--primary-hover);
+    --primary-contrast: #ffffff;
+    --warning-bg: #fef9ec;
+    --warning-border: #f0dfa8;
+    --warning-text: #7c4d0f;
+    --success-badge-bg: #eaf6ef;
+    --success-badge-text: #166542;
+    --success-badge-border: #c2e4d1;
+    --failure-badge-bg: #fceeed;
+    --failure-badge-text: #a12d21;
+    --failure-badge-border: #f1c8c3;
+    --count-badge-bg: #efefef;
+    --count-badge-text: #52525a;
+    --muted-bg: #f5f5f5;
+    --muted-foreground: #6e6e78;
+    --shadow: 0 1px 2px #16161a0a;
+    --shadow-lg: 0 12px 32px #16161a1a, 0 2px 6px #16161a0d;
+    color-scheme: light;
+  }
+
+  /* CPAMC Dark theme (暗色) */
+  :root[data-theme="dark"] {
+    --bg-primary: #16171b;
+    --bg-secondary: #151412;
+    --bg-tertiary: #1f2025;
+    --bg-hover: #26272e;
+    --bg-quinary: #1c1d22;
+    --bg-error-light: #2b1817;
+    --floating-surface: #1d1e24eb;
+    --floating-shadow: 0 4px 16px #00000073, 0 0 0 1px #ffffff14;
+    --text-primary: #eeeef2;
+    --text-secondary: #adaeb8;
+    --text-tertiary: #858794;
+    --text-quaternary: #666875;
+    --text-muted: #858794;
+    --border-color: #2a2b32;
+    --border-secondary: #222329;
+    --border-primary: #383a44;
+    --border-hover: #4b4d5a;
+    --primary-color: #5fa8de;
+    --primary-hover: #7bb9e6;
+    --primary-active: #4793cc;
+    --primary-solid: #1d5f8f;
+    --primary-solid-hover: #246ea4;
+    --primary-contrast: #f1f7fc;
+    --success-color: #3db37c;
+    --warning-color: #e09f3e;
+    --error-color: #e26356;
+    --danger-color: #e26356;
+    --info-color: #5fa8de;
+    --warning-bg: #292114;
+    --warning-border: #523f1e;
+    --warning-text: #ecc075;
+    --success-badge-bg: #142a20;
+    --success-badge-text: #72cfa1;
+    --success-badge-border: #234c39;
+    --failure-badge-bg: #2e1816;
+    --failure-badge-text: #ef9187;
+    --failure-badge-border: #542824;
+    --count-badge-bg: #26272e;
+    --count-badge-text: #adaeb8;
+    --muted-bg: #1f2025;
+    --muted-foreground: #858794;
+    --shadow: 0 1px 2px #0006;
+    --shadow-lg: 0 14px 36px #0000008c, 0 2px 6px #0006;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .page-shell {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 24px clamp(20px, 3vw, 48px) 40px;
+  }
+  /* Pixel-aligned with CPAMC official .main-content (padding: 70px clamp(20px,3vw,48px) 40px) */
+  body.cpa-embedded .page-shell {
+    padding: 70px clamp(20px, 3vw, 48px) 40px;
+  }
+
+  /* Page Header — pixel-aligned with CPAMC PageHeader */
+  .page-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    flex-shrink: 0;
+    background: var(--primary-solid);
+    color: var(--primary-contrast);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: var(--shadow);
+  }
+  .brand-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .page-title {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--text-primary);
+    line-height: 1.3;
+  }
+  .brand-sub {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+
+  /* CPAMC Badges & Pills */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .badge-version {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--count-badge-bg);
+    color: var(--count-badge-text);
+    border-color: transparent;
+  }
+  .badge-ok {
+    background: var(--success-badge-bg);
+    color: var(--success-badge-text);
+    border-color: var(--success-badge-border);
+  }
+  .badge-warn {
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    border-color: var(--warning-border);
+  }
+  .badge-danger {
+    background: var(--failure-badge-bg);
+    color: var(--failure-badge-text);
+    border-color: var(--failure-badge-border);
+  }
+  .badge-accent {
+    background: var(--primary-10);
+    color: var(--primary-color);
+    border-color: var(--primary-30);
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .badge-ok .status-dot { background: var(--success-color); }
+  .badge-warn .status-dot { background: var(--warning-color); }
+  .badge-danger .status-dot { background: var(--error-color); }
+
+  /* CPAMC Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-primary);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-hover) ease, border-color var(--dur-hover) ease, color var(--dur-hover) ease, transform var(--dur-press) var(--ease-out-strong), opacity 0.15s ease;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-hover);
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--primary-10);
+    border-color: var(--primary-color);
+  }
+  .btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    background: var(--primary-solid);
+    color: var(--primary-contrast);
+    border-color: transparent;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--primary-solid-hover);
+    border-color: transparent;
+  }
+  .btn-secondary {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border-color: var(--border-color);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-primary);
+  }
+  .btn-danger {
+    background: transparent;
+    color: var(--danger-color);
+    border-color: var(--destructive-30);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: var(--destructive-10);
+    border-color: var(--danger-color);
+  }
+  .btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-secondary);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    border-color: transparent;
+  }
+  .btn-sm {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+    border-radius: var(--radius-sm);
+  }
+  .btn-icon {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+  }
+
+  /* CPAMC Inputs & Selects */
+  .input, select.input {
+    height: 36px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: border-color var(--dur-hover) ease, box-shadow var(--dur-hover) ease, background-color var(--dur-hover) ease;
+  }
+  .pagination-left select.input { width: auto; }
+  .input::placeholder { color: var(--text-quaternary); }
+  .input:hover:not(:disabled) { border-color: var(--border-hover); }
+  .input:focus {
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px var(--primary-10);
+  }
+  .input-sm, select.input-sm {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+  }
+  .input.mono { font-family: var(--font-mono); }
+
+  /* CPAMC Segmented Tab Bar (pixel-aligned with CPAMC LogsPage-module__tabBar) */
+  .cpa-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--bg-tertiary);
+    margin-bottom: 20px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cpa-tabs::-webkit-scrollbar { display: none; }
+  .cpa-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: 7px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--dur-hover) ease, background-color var(--dur-hover) ease, box-shadow var(--dur-hover) ease;
+  }
+  .cpa-tab:hover {
+    color: var(--text-primary);
+  }
+  .cpa-tab:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+  }
+  .cpa-tab.active {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 3px var(--border-color);
+  }
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--count-badge-bg);
+    color: var(--count-badge-text);
+  }
+  .cpa-tab.active .tab-count {
+    background: var(--primary-10);
+    color: var(--primary-color);
+  }
+
+  /* CPAMC Segmented Filter Pills (pixel-aligned with AuthFilesToolbar-module__segmented) */
+  .cpa-segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+    border-radius: 9999px;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cpa-segmented::-webkit-scrollbar { display: none; }
+  .cpa-seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 9999px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease, box-shadow var(--dur-hover) ease;
+  }
+  .cpa-seg-btn:hover { color: var(--text-primary); }
+  .cpa-seg-btn.active {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 2px var(--border-color);
+  }
+
+  /* CPAMC Search Input with Icon & Inline Clear (AuthFilesToolbar-module__search) */
+  .search-box {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: 180px;
+    max-width: 300px;
+    flex: 1 1 200px;
+  }
+  .search-box svg.search-icon {
+    position: absolute;
+    left: 11px;
+    color: var(--text-quaternary);
+    pointer-events: none;
+  }
+  .search-box .input {
+    width: 100%;
+    padding-left: 34px;
+    padding-right: 32px;
+    height: 36px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease;
+  }
+  .search-clear:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  /* CPAMC Cards (pixel-aligned with .card & .card-header) */
+  .card {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    box-shadow: var(--shadow);
+    margin-bottom: 16px;
+    transition: border-color var(--dur-hover) ease;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .card-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.3;
+  }
+  .card-subtitle {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Banners & Dirty Bar */
+  .banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .banner-warn {
+    background: var(--warning-bg);
+    border-color: var(--warning-border);
+    color: var(--warning-text);
+  }
+  .banner-danger {
+    background: var(--failure-badge-bg);
+    border-color: var(--failure-badge-border);
+    color: var(--failure-badge-text);
+  }
+  .banner-info {
+    background: var(--primary-8);
+    border-color: var(--primary-30);
+    color: var(--text-primary);
+  }
+  .dirty-bar {
+    position: sticky;
+    top: 10px;
+    z-index: 20;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: var(--floating-shadow);
+  }
+
+  /* Auth Bar (shown only when manual Management Key is needed) */
+  .auth-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 14px 18px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    box-shadow: var(--shadow);
+    margin-bottom: 16px;
+  }
+  .auth-card-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 240px;
+    max-width: 540px;
+  }
+  .auth-card-form .input { flex: 1; }
+
+  /* KPI Grid — CPAMC Dashboard style */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+  .kpi-card {
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 16px 18px;
+    box-shadow: var(--shadow);
+    transition: border-color var(--dur-hover) ease, transform var(--dur-hover) var(--ease-out-strong);
+  }
+  .kpi-card:hover { border-color: var(--border-hover); }
+  .kpi-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .kpi-value {
+    margin-top: 8px;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    line-height: 1.15;
+  }
+  .kpi-sub {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+  .meter {
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--bg-tertiary);
+    overflow: hidden;
+    margin-top: 10px;
+  }
+  .meter > span {
+    display: block;
+    height: 100%;
+    border-radius: 9999px;
+    background: var(--primary-solid);
+    transition: width 0.25s var(--ease-out-strong);
+  }
+  .meter-ok > span { background: var(--success-color); }
+  .meter-warn > span { background: var(--warning-color); }
+  .meter-danger > span { background: var(--error-color); }
+
+  /* Key-Value Grids */
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .two-col > .card { margin-bottom: 0; }
+  .kv-list {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 10px;
+    column-gap: 16px;
+    font-size: 13px;
+  }
+  .kv-key { color: var(--text-secondary); }
+  .kv-val {
+    color: var(--text-primary);
+    font-weight: 500;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Data Table (CPAMC style) */
+  .table-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .table-wrap {
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    overflow-x: auto;
+    background: var(--bg-primary);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  thead th {
+    text-align: left;
+    padding: 10px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-quinary);
+    border-bottom: 1px solid var(--border-color);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-secondary);
+    color: var(--text-primary);
+    vertical-align: middle;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--bg-quinary); }
+  .td-time {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .req-btn {
+    border: none;
+    background: transparent;
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--primary-color);
+    cursor: pointer;
+    transition: background-color var(--dur-hover) ease;
+  }
+  .req-btn:hover { background: var(--primary-10); text-decoration: underline; }
+  .ev-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .ev-replay { background: var(--success-badge-bg); color: var(--success-badge-text); border-color: var(--success-badge-border); }
+  .ev-capture { background: var(--primary-10); color: var(--primary-color); border-color: var(--primary-30); }
+  .ev-issue { background: var(--failure-badge-bg); color: var(--failure-badge-text); border-color: var(--failure-badge-border); }
+  .ev-skip { background: var(--bg-tertiary); color: var(--text-secondary); border-color: var(--border-color); }
+
+  /* Pagination Bar (pixel-aligned with CPAMC AuthFilesPage-module__pagination & pageInfo) */
+  .pagination-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding-top: 16px;
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+  .pagination-left, .pagination-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  #events-range, #rules-range {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+  }
+  .page-indicator {
+    padding: 0 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
+  /* Rules Editor */
+  .rule-item {
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--bg-quinary);
+    padding: 16px 18px;
+    margin-bottom: 12px;
+  }
+  .rule-item:last-child { margin-bottom: 0; }
+  .rule-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .rule-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .rule-body {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    gap: 16px;
+  }
+  .field-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+  }
+  .cred-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .cred-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .cred-head-row .field-label { margin-bottom: 0; }
+  .cred-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .cred-search-row .input { flex: 1; min-width: 165px; }
+  .cred-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+  }
+  .cred-seg button {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--dur-hover) ease, color var(--dur-hover) ease;
+  }
+  .cred-seg button:hover { color: var(--text-primary); }
+  .cred-seg button.active {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    box-shadow: var(--shadow);
+  }
+  .cred-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .cred-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    cursor: pointer;
+    transition: border-color var(--dur-hover) ease, background-color var(--dur-hover) ease, opacity var(--dur-hover) ease;
+  }
+  .cred-opt:hover { border-color: var(--border-hover); background: var(--bg-hover); }
+  .cred-opt.selected {
+    border-color: var(--primary-color);
+    background: var(--primary-8);
+  }
+  .cred-opt.is-disabled {
+    border-style: dashed;
+    opacity: 0.9;
+  }
+  .cred-opt.is-disabled.selected {
+    border-style: solid;
+    opacity: 1;
+  }
+  .cred-opt input[type="checkbox"] {
+    margin-top: 3px;
+    accent-color: var(--primary-solid);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .cred-meta { min-width: 0; flex: 1; }
+  .cred-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .cred-key-mask {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .cred-url-row {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
+  .cred-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+    font-family: var(--font-mono);
+    word-break: break-all;
+  }
+  .cred-disabled-hint {
+    margin-top: 5px;
+    font-size: 11.5px;
+    color: var(--warning-text);
+    background: var(--warning-bg);
+    border: 1px solid var(--warning-border);
+    border-radius: 5px;
+    padding: 2px 7px;
+    display: inline-block;
+  }
+  .cred-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .cred-dot-ok { background: var(--success-badge-text); }
+  .cred-dot-off { background: var(--text-tertiary); }
+  .cred-dot-warn { background: var(--warning-text); }
+  .badge-disabled {
+    background: var(--bg-tertiary);
+    color: var(--text-tertiary);
+    border-color: var(--border-primary);
+  }
+  .sub-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+
+  /* Chip editor */
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 28px;
+    margin-bottom: 8px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 9999px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-primary);
+    color: var(--text-primary);
+  }
+  .chip-x {
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 14px;
+    line-height: 1;
+    border-radius: 4px;
+  }
+  .chip-x:hover { color: var(--danger-color); background: var(--destructive-10); }
+  .chip-add-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .chip-add-row .input { flex: 1; }
+  .model-sugg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .sugg-btn {
+    border: 1px dashed var(--border-primary);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    border-radius: 9999px;
+    padding: 2px 9px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all var(--dur-hover) ease;
+  }
+  .sugg-btn:hover {
+    border-color: var(--primary-color);
+    color: var(--primary-color);
+    background: var(--primary-8);
+  }
+
+  /* CPAMC ToggleSwitch (mirrors ToggleSwitch-module) */
+  .cpa-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--bg-quinary);
+    margin-bottom: 16px;
+  }
+  .cpa-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .cpa-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+  .cpa-switch-track {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    border-radius: 9999px;
+    background: var(--border-primary);
+    transition: background-color 0.2s var(--ease-out-strong);
+  }
+  .cpa-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+    transition: transform 0.22s var(--ease-out-strong);
+  }
+  .cpa-switch input:checked + .cpa-switch-track {
+    background: var(--primary-solid);
+  }
+  .cpa-switch input:checked + .cpa-switch-track .cpa-switch-thumb {
+    transform: translateX(20px);
+  }
+  .cpa-switch input:focus-visible + .cpa-switch-track {
+    box-shadow: 0 0 0 3px var(--primary-10);
+  }
+
+  /* Settings Form Grid */
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .form-help {
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+  .form-error {
+    font-size: 12px;
+    color: var(--danger-color);
+    min-height: 16px;
+  }
+
+  /* Simulator */
+  .sim-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 10px;
+    align-items: end;
+  }
+  .sim-result {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-quinary);
+    font-size: 13px;
+  }
+  .sim-result.match {
+    background: var(--success-badge-bg);
+    border-color: var(--success-badge-border);
+    color: var(--success-badge-text);
+  }
+  .sim-result.miss {
+    background: var(--warning-bg);
+    border-color: var(--warning-border);
+    color: var(--warning-text);
+  }
+
+  /* Empty State */
+  .empty-state {
+    padding: 32px 16px;
+    text-align: center;
+    color: var(--text-tertiary);
+    font-size: 13px;
+  }
+
+  /* Floating Toast Notification (CPAMC Notification style) */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translate(-50%, 16px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 60;
+    max-width: min(92vw, 480px);
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: var(--floating-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-primary);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    font-size: 13px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: opacity 0.2s ease, transform 0.24s var(--ease-out-strong);
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    pointer-events: auto;
+  }
+  .toast.ok { border-color: var(--success-badge-border); background: var(--success-badge-bg); color: var(--success-badge-text); }
+  .toast.err { border-color: var(--failure-badge-border); background: var(--failure-badge-bg); color: var(--failure-badge-text); }
+  .toast.warn { border-color: var(--warning-border); background: var(--warning-bg); color: var(--warning-text); }
+
+  .kpi-grid > *, .two-col > *, .rule-body > *, .form-grid > *, .sim-grid > *, .form-field {
+    min-width: 0;
+  }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 1024px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col, .rule-body, .form-grid { grid-template-columns: 1fr; }
+    .sim-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 768px) {
+    .page-shell { padding: 16px 16px 84px; }
+    /* Pixel-aligned with CPAMC mobile .main-content (padding: calc(var(--header-height) + 16px) 16px 24px) */
+    body.cpa-embedded .page-shell {
+      padding: calc(var(--header-height, 74px) + 10px) 16px 84px;
+    }
+    .page-header { margin-bottom: 14px; gap: 12px; }
+    .page-title { font-size: 22px; }
+    .brand-mark { width: 34px; height: 34px; }
+    .card { padding: 16px; border-radius: 10px; }
+    .card-title { font-size: 16px; }
+    .cpa-tabs { display: flex; width: 100%; }
+    .cpa-tab { flex: 1 1 0; min-width: 0; padding: 8px 6px; gap: 5px; font-size: 12px; min-height: 38px; }
+    .kpi-grid { gap: 10px; }
+    .kpi-card { padding: 13px 14px; }
+    .kpi-value { font-size: 20px; }
+    .btn { min-height: 38px; }
+    .btn-sm { min-height: 36px; padding: 0 12px; }
+    .input, select.input { font-size: 14px; min-height: 38px; }
+    .search-box { max-width: none; width: 100%; flex: 1 1 100%; }
+    .dirty-bar {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      top: auto;
+      margin-bottom: 0;
+      z-index: 50;
+      box-shadow: var(--shadow-lg);
+    }
+    .pagination-bar { flex-direction: column; align-items: stretch; gap: 10px; }
+    .pagination-left { justify-content: space-between; }
+    .pagination-right { justify-content: center; gap: 10px; }
+    .pagination-right .btn-sm { min-height: 40px; min-width: 84px; }
+    .sub-pager { flex-direction: column; align-items: center; gap: 6px; }
+    #btn-ev-first, #btn-ev-last { display: none; }
+  }
+  /* Mobile Events Card-List layout (zero horizontal scrolling on narrow phones) */
+  @media (max-width: 640px) {
+    .table-wrap { border: none; background: transparent; overflow: visible; }
+    .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; }
+    .table-wrap thead { display: none; }
+    .table-wrap tbody { display: flex; flex-direction: column; gap: 8px; }
+    .table-wrap tbody tr {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      grid-template-areas:
+        "ev time"
+        "req req"
+        "desc desc";
+      row-gap: 5px;
+      column-gap: 8px;
+      padding: 11px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      background: var(--bg-quinary);
+    }
+    .table-wrap tbody tr.empty-row {
+      display: block;
+      padding: 0;
+      background: var(--bg-primary);
+    }
+    .table-wrap tbody td {
+      padding: 0;
+      border: none;
+    }
+    .table-wrap tbody td.td-event { grid-area: ev; align-self: center; min-width: 0; }
+    .table-wrap tbody td.td-time { grid-area: time; justify-self: end; align-self: center; font-size: 11.5px; }
+    .table-wrap tbody td.td-req {
+      grid-area: req;
+      justify-self: start;
+      align-self: center;
+    }
+    .table-wrap tbody td.td-desc {
+      grid-area: desc;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+    .table-wrap tbody tr:hover { background: var(--bg-hover); }
+  }
+  @media (max-width: 360px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="page-shell">
+  <header class="page-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2L4 6v6c0 5 3.4 9.2 8 10 4.6-.8 8-5 8-10V6l-8-4z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title-row">
+          <h1 class="page-title">Relay Signature Compat</h1>
+          <span class="badge badge-version" id="badge-version">v0.3.6</span>
+          <span class="badge" id="badge-conn">
+            <span class="status-dot"></span>
+            <span id="badge-conn-text">...</span>
+          </span>
+        </div>
+        <p class="brand-sub" data-i18n="subtitle"></p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" class="btn btn-secondary hidden" id="btn-auth-toggle" data-i18n="mgmtKeyBtn"></button>
+      <button type="button" class="btn btn-primary" id="btn-refresh">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <span data-i18n="refresh"></span>
+      </button>
+    </div>
+  </header>
+
+  <section class="auth-card hidden" id="auth-bar" aria-label="Management Authentication">
+    <div style="font-size:13px;color:var(--text-secondary);" data-i18n="authHint"></div>
+    <div class="auth-card-form">
+      <input type="password" class="input" id="mgmt-key-input" autocomplete="off">
+      <button type="button" class="btn btn-primary" id="btn-auth-apply" data-i18n="applyKey"></button>
+      <button type="button" class="btn btn-secondary" id="btn-auth-clear" data-i18n="clearKey"></button>
+    </div>
+  </section>
+
+  <div id="warnings-box"></div>
+
+  <div class="banner banner-info dirty-bar hidden" id="dirty-bar">
+    <span data-i18n="unsavedBanner"></span>
+    <div class="toolbar-group">
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-discard" data-i18n="discard"></button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-save" data-i18n="saveApply"></button>
+    </div>
+  </div>
+
+  <nav class="cpa-tabs" role="tablist">
+    <button type="button" class="cpa-tab active" role="tab" aria-selected="true" data-tab="overview">
+      <span data-i18n="tabOverview"></span>
+      <span class="tab-count" id="tab-count-events">0</span>
+    </button>
+    <button type="button" class="cpa-tab" role="tab" aria-selected="false" data-tab="rules">
+      <span data-i18n="tabRules"></span>
+      <span class="tab-count" id="tab-count-rules">0</span>
+    </button>
+    <button type="button" class="cpa-tab" role="tab" aria-selected="false" data-tab="settings">
+      <span data-i18n="tabSettings"></span>
+    </button>
+  </nav>
+
+  <!-- TAB 1: OVERVIEW -->
+  <section id="panel-overview" role="tabpanel">
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label"><span data-i18n="kpiRestored"></span></div>
+        <div class="kpi-value" id="kpi-restored">—</div>
+        <div class="kpi-sub" id="kpi-hit-sub">—</div>
+        <div class="meter meter-ok"><span id="meter-hit" style="width:0%"></span></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span data-i18n="kpiCache"></span></div>
+        <div class="kpi-value" id="kpi-cache">—</div>
+        <div class="kpi-sub" id="kpi-cache-sub">—</div>
+        <div class="meter"><span id="meter-cache" style="width:0%"></span></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span data-i18n="kpiActive"></span></div>
+        <div class="kpi-value" id="kpi-active">—</div>
+        <div class="kpi-sub" id="kpi-active-sub">—</div>
+        <div class="meter meter-warn"><span id="meter-active" style="width:0%"></span></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span data-i18n="kpiIssues"></span></div>
+        <div class="kpi-value" id="kpi-issues">—</div>
+        <div class="kpi-sub" id="kpi-issues-sub">—</div>
+        <div class="meter meter-danger"><span id="meter-issues" style="width:0%"></span></div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" data-i18n="runtimeCardTitle"></h2>
+            <p class="card-subtitle" data-i18n="runtimeCardSub"></p>
+          </div>
+          <div class="card-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-cache" data-i18n="clearCache"></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-diag" data-i18n="resetDiag"></button>
+          </div>
+        </div>
+        <div class="kv-list" id="kv-runtime"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" data-i18n="counterCardTitle"></h2>
+            <p class="card-subtitle" data-i18n="counterCardSub"></p>
+          </div>
+        </div>
+        <div class="kv-list" id="kv-counters"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" data-i18n="eventsTitle"></h2>
+          <p class="card-subtitle" data-i18n="eventsSub"></p>
+        </div>
+        <div class="card-actions">
+          <select class="input input-sm" id="auto-refresh" aria-label="Auto refresh" style="width:auto;">
+            <option value="0" selected></option>
+            <option value="3000"></option>
+            <option value="10000"></option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-toolbar">
+        <div class="cpa-segmented" id="filter-category-pills" role="group" aria-label="Event category"></div>
+        <div class="toolbar-group" style="flex:1;justify-content:flex-end;">
+          <div class="search-box">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" class="input mono" id="filter-req">
+            <button type="button" class="search-clear hidden" id="btn-search-clear" aria-label="Clear search">×</button>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-filter-clear" data-i18n="clearFilter"></button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:104px;" data-i18n="colTime"></th>
+              <th style="width:144px;" data-i18n="colReq"></th>
+              <th style="width:210px;" data-i18n="colEvent"></th>
+              <th data-i18n="colDesc"></th>
+            </tr>
+          </thead>
+          <tbody id="events-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="pagination-bar" id="events-pagination">
+        <div class="pagination-left">
+          <span id="events-range"></span>
+          <select class="input input-sm" id="events-page-size" aria-label="Page size">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </div>
+        <div class="pagination-right">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ev-first" data-i18n="firstPage"></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ev-prev" data-i18n="prevPage"></button>
+          <span class="page-indicator" id="events-page-indicator">1 / 1</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ev-next" data-i18n="nextPage"></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ev-last" data-i18n="lastPage"></button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: RULES & CREDENTIALS -->
+  <section id="panel-rules" role="tabpanel" class="hidden">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" data-i18n="rulesTitle"></h2>
+          <p class="card-subtitle" data-i18n="rulesSub"></p>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-rule" data-i18n="addRule"></button>
+        </div>
+      </div>
+      <div id="rules-list"></div>
+      <div class="pagination-bar hidden" id="rules-pagination">
+        <div class="pagination-left">
+          <span id="rules-range"></span>
+        </div>
+        <div class="pagination-right">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-rules-prev" data-i18n="prevPage"></button>
+          <span class="page-indicator" id="rules-page-indicator">1 / 1</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-rules-next" data-i18n="nextPage"></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" data-i18n="simTitle"></h2>
+          <p class="card-subtitle" data-i18n="simSub"></p>
+        </div>
+      </div>
+      <div class="sim-grid">
+        <div class="form-field">
+          <label class="field-label" for="sim-cred" data-i18n="simCred"></label>
+          <select class="input" id="sim-cred"></select>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="sim-model" data-i18n="simModel"></label>
+          <input type="text" class="input mono" id="sim-model" placeholder="claude-sonnet-4-5 / gemini-4-neon-cc-format">
+        </div>
+        <button type="button" class="btn btn-primary" id="btn-sim-run" data-i18n="simRun"></button>
+      </div>
+      <div class="sim-result hidden" id="sim-result"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: SETTINGS -->
+  <section id="panel-settings" role="tabpanel" class="hidden">
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" data-i18n="settingsTitle"></h2>
+          <p class="card-subtitle" data-i18n="settingsSub"></p>
+        </div>
+        <div class="card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-default" data-i18n="presetDefault"></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-long" data-i18n="presetLong"></button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-compact" data-i18n="presetCompact"></button>
+        </div>
+      </div>
+
+      <div class="cpa-toggle-row">
+        <div>
+          <div style="font-weight:600;font-size:14px;" data-i18n="diagLabel"></div>
+          <div class="form-help" data-i18n="diagHelp"></div>
+        </div>
+        <label class="cpa-switch">
+          <input type="checkbox" id="opt-diagnostics">
+          <span class="cpa-switch-track"><span class="cpa-switch-thumb"></span></span>
+        </label>
+      </div>
+
+      <div class="form-grid" style="margin-bottom:16px;">
+        <div class="form-field" style="grid-column:1 / -1;">
+          <label class="field-label" for="opt-fallback" data-i18n="fallbackLabel"></label>
+          <select class="input" id="opt-fallback">
+            <option value="auto" data-i18n="fallbackAuto"></option>
+            <option value="strict" data-i18n="fallbackStrict"></option>
+            <option value="off" data-i18n="fallbackOff"></option>
+          </select>
+          <div class="form-help" data-i18n="fallbackHelp"></div>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="form-field">
+          <label class="field-label" for="opt-timeout" data-i18n="timeoutLabel"></label>
+          <input type="text" class="input mono" id="opt-timeout" placeholder="15m">
+          <div class="form-help" data-i18n="timeoutHelp"></div>
+          <div class="form-error" id="err-timeout"></div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="opt-ttl" data-i18n="ttlLabel"></label>
+          <input type="text" class="input mono" id="opt-ttl" placeholder="30m">
+          <div class="form-help" data-i18n="ttlHelp"></div>
+          <div class="form-error" id="err-ttl"></div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="opt-kib" data-i18n="kibLabel"></label>
+          <input type="number" class="input mono" id="opt-kib" min="1" max="4096" step="1" placeholder="2048">
+          <div class="form-help" data-i18n="kibHelp"></div>
+          <div class="form-error" id="err-kib"></div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:20px;padding-top:16px;border-top:1px solid var(--border-secondary);">
+        <button type="button" class="btn btn-secondary" id="btn-reset-defaults" data-i18n="restoreDefaults"></button>
+        <button type="button" class="btn btn-primary" id="btn-save-settings" data-i18n="saveApply"></button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  "use strict";
+  const PLUGIN_ID = "relay-signature-compat";
+  const AUTH_STORAGE_KEY = "cli-proxy-auth";
+  const THEME_STORAGE_KEY = "cli-proxy-theme";
+  const LANG_STORAGE_KEY = "cli-proxy-language";
+  const ENC_PREFIX = "enc::v2::";
+  const LEGACY_ENC_PREFIX = "enc::v1::";
+  const SECRET_SALT = "cli-proxy-api-webui::secure-storage";
+  const DEFAULT_EVENT_PAGE_SIZE = 20;
+  const RULES_PAGE_SIZE = 5;
+  const CREDS_PAGE_SIZE = 5;
+
+  const CPAMC_THEME_VARS = [
+    "--bg-primary", "--bg-secondary", "--bg-tertiary", "--bg-hover", "--bg-quinary",
+    "--bg-error-light", "--floating-surface", "--floating-shadow",
+    "--text-primary", "--text-secondary", "--text-tertiary", "--text-quaternary", "--text-muted",
+    "--border-color", "--border-secondary", "--border-primary", "--border-hover",
+    "--primary-color", "--primary-hover", "--primary-active", "--primary-solid", "--primary-solid-hover", "--primary-contrast",
+    "--primary-8", "--primary-10", "--primary-30",
+    "--success-color", "--warning-color", "--error-color", "--danger-color", "--info-color",
+    "--warning-bg", "--warning-border", "--warning-text",
+    "--success-badge-bg", "--success-badge-text", "--success-badge-border",
+    "--failure-badge-bg", "--failure-badge-text", "--failure-badge-border",
+    "--count-badge-bg", "--count-badge-text",
+    "--muted-bg", "--muted-foreground", "--destructive-10", "--destructive-30",
+    "--shadow", "--shadow-lg", "--radius-md", "--ease-out-strong", "--dur-press", "--dur-hover",
+    "--header-height", "--shell-gutter"
+  ];
+
+  const I18N = {
+    "zh-CN": {
+      subtitle: "Anthropic Messages + Gemini / Vertex 双协议思考签名缓存、跨协议兜底与热重载管理",
+      mgmtKeyBtn: "管理密钥",
+      refresh: "刷新状态",
+      authHint: "未检测到 CPAMC 登录会话，请仅在当前页面内存中填写 Management Key（不会写入磁盘）：",
+      authPlaceholder: "输入 Management Key",
+      applyKey: "连接",
+      clearKey: "清除",
+      connConnected: "已连接",
+      connAuth: "需验证",
+      connError: "连接失败",
+      unsavedBanner: "当前存在未保存的规则或参数更改，点击右侧按钮以热重载生效。",
+      discard: "放弃更改",
+      saveApply: "保存并热重载",
+      tabOverview: "运行概览",
+      tabRules: "规则与凭证",
+      tabSettings: "高级参数",
+      kpiRestored: "签名恢复 / 命中率",
+      kpiCache: "LRU 签名缓存",
+      kpiActive: "在途捕获请求",
+      kpiIssues: "跳过与异常",
+      runtimeCardTitle: "运行状态与内存预算",
+      runtimeCardSub: "与 CPA 宿主进程共享只读脱敏指标，绝不暴露明文凭证与签名",
+      counterCardTitle: "诊断事件汇总",
+      counterCardSub: "自启动或上次重置以来的累计脱敏事件计数",
+      clearCache: "清空缓存",
+      resetDiag: "重置统计",
+      eventsTitle: "实时诊断事件",
+      eventsSub: "按页按需拉取（点击请求摘要可快速筛选），仅显示脱敏摘要与常量事件名",
+      filterPlaceholder: "按请求摘要或事件筛选...",
+      clearFilter: "清除筛选",
+      colTime: "时间",
+      colReq: "请求摘要",
+      colEvent: "事件",
+      colDesc: "说明",
+      catAll: "全部事件",
+      catReplay: "命中与回放",
+      catCapture: "采集与生命周期",
+      catIssue: "超限与异常",
+      catSkip: "跳过与早退",
+      noEvents: "暂无符合条件的诊断事件",
+      rangeFmt: "第 {from}–{to} 条，共 {total} 条",
+      rangeEmpty: "共 0 条",
+      perPageFmt: "{n} 条/页",
+      firstPage: "首页",
+      prevPage: "上一页",
+      nextPage: "下一页",
+      lastPage: "末页",
+      rulesTitle: "匹配规则（凭证 × 上游模型）",
+      rulesSub: "按 CPA 调度后的 auth-index 与实际发往上游的模型名匹配；API Key 仅在浏览器内存脱敏展示，已禁用凭证支持提前勾选预配（转发由 CPA 后台拦截）",
+      addRule: "新增规则",
+      ruleNum: "规则 #{n}",
+      deleteRule: "删除",
+      selectCreds: "选择 Claude / Gemini / Vertex 凭证（支持多选，含已禁用凭证）",
+      refreshCreds: "刷新凭证",
+      refreshCredsOk: "已刷新最新凭证列表",
+      refreshCredsKeepDraft: "已刷新最新凭证列表（已保留未保存草稿）",
+      credFilterAll: "全部 ({n})",
+      credFilterEnabled: "启用 ({n})",
+      credFilterDisabled: "禁用 ({n})",
+      selectedCount: "已选 {n} 项",
+      credSearchPlaceholder: "按名称 / 协议 / 脱敏Key / API地址 / 备注 / 索引 / 模型搜索...",
+      noCreds: "未发现 Claude / Gemini / Vertex 凭证，请点击右上角「刷新凭证」重新获取",
+      noCredMatch: "没有匹配的凭证",
+      unknownSavedIdxHint: "已移除或未知的历史索引：",
+      modelsLabel: "模型匹配规则（支持精确名、前缀* 或 *）",
+      modelPlaceholder: "输入模型模式（如 * 或 claude-*）后回车...",
+      addBtn: "添加",
+      noRules: "尚未配置任何匹配规则，点击右上角「新增规则」开始。",
+      simTitle: "规则匹配模拟器",
+      simSub: "基于当前编辑中的规则草稿，即时验证指定凭证与上游模型是否命中",
+      simCred: "选择凭证",
+      simModel: "上游模型名",
+      simRun: "测试匹配",
+      simMatch: "命中规则 #{n}（凭证 {idx}，模式 {pat}）",
+      simMiss: "未命中当前任何规则；该请求将直接旁路透传",
+      simNoCred: "请先选择凭证并输入模型名",
+      settingsTitle: "捕获与缓存参数",
+      settingsSub: "保存后写入 CPA 插件配置并自动增量热重载，不会清空未受影响规则的签名缓存",
+      diagLabel: "详细诊断日志（diagnostics）",
+      diagHelp: "开启后在 CPA 日志中输出不含明文内容的脱敏事件记录；生产环境可按需开关",
+      fallbackLabel: "跨协议 / 跨渠道切换兜底（cross-protocol-fallback）",
+      fallbackAuto: "auto — 智能识别外源签名并安全兜底（推荐默认）",
+      fallbackStrict: "strict — 严格模式（Gemini/Vertex 额外清洗未验证历史签名，适合冷启动切渠道救场）",
+      fallbackOff: "off — 关闭（仅同协议缓存回放，不清洗外源签名）",
+      fallbackHelp: "切换 Anthropic 与 Gemini/Vertex 渠道时自动剥离不兼容外源签名，并在 Gemini 活跃工具轮注入 skip_thought_signature_validator 防止 400 Invalid thought signature",
+      timeoutLabel: "单次响应捕获超时（capture-timeout）",
+      timeoutHelp: "范围 1s–1h（如 5m、15m、1h），默认 15m",
+      ttlLabel: "签名缓存过期时间（cache-ttl）",
+      ttlHelp: "范围 1s–24h（默认 30m）；活跃命中回放时自动滑动续期，空闲超时后清理",
+      kibLabel: "单次响应捕获上限 KiB（max-response-kib）",
+      kibHelp: "范围 1–4096 KiB，默认 2048（2 MiB）",
+      restoreDefaults: "恢复默认值",
+      presetDefault: "默认 (15m/30m/2048)",
+      presetLong: "长思考 Agent (30m/1h/4096)",
+      presetCompact: "紧凑 (5m/15m/512)",
+      autoOff: "自动刷新：关",
+      auto3s: "每 3 秒刷新",
+      auto10s: "每 10 秒刷新",
+      errTimeout: "格式须为正数 Go 时长，且在 1s–1h 之间（如 15m）",
+      errTTL: "格式须为正数 Go 时长，且在 1s–24h 之间（如 30m）",
+      errKiB: "必须为 1–4096 之间的整数",
+      errRuleEmpty: "规则 #{n} 至少需要 1 个凭证与 1 个模型模式",
+      errRuleIdx: "规则 #{n} 的 auth-index 不能包含 * 或空白",
+      kvVersion: "插件版本",
+      kvStarted: "进程启动时间",
+      kvReconf: "最近热重载时间",
+      kvReconfNoop: "无感重载跳过（保活）",
+      kvLimits: "生效阈值 (超时 / TTL / 上限)",
+      kvFallback: "跨协议兜底策略 / 归属索引",
+      kvActiveSplit: "在途拆分 (跨协议 / 直通)",
+      kvSavedMem: "签名缓存内存占用",
+      kvActiveMem: "在途缓冲内存占用",
+      kvNoCounters: "暂无累计事件",
+      warnEmptyRules: "当前未配置任何匹配规则，插件处于旁路待命状态。",
+      warnLegacy: "当前使用旧版单条 auth-index/model 字段；保存规则后将自动升级为 rules 数组格式。",
+      warnOrphan: "规则引用了当前宿主中不存在的 auth-index：{detail}",
+      warnNonClaude: "规则引用了不支持的提供商凭证（仅支持 claude / anthropic / vertex / gemini / aistudio）：{detail}",
+      savedOk: "配置已保存并完成热重载",
+      saveConflict: "配置已被其他会话修改，请先刷新后再保存",
+      saveErr: "保存失败：{msg}",
+      clearedOk: "已清空 {n} 条签名缓存",
+      resetOk: "已重置诊断计数与事件缓冲",
+      reqFilterTip: "点击按此请求摘要筛选",
+      oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
+      apiKeyTag: "API Key",
+      enabledTag: "启用中",
+      disabledTag: "已禁用",
+      unavailableTag: "冷却中",
+      defaultApiUrl: "官方默认 (api.anthropic.com)",
+      notePrefix: "备注",
+      disabledPreconfigHint: "已预配规则 · CPA 后台启用该凭证后自动生效",
+      disabledWeightZero: "权重 {w}",
+      disabledExcludedAll: "全模型排除",
+      disabledFileHint: "文件已禁用",
+      evDesc: {
+        rule_hit: "命中规则，进入签名处理链路",
+        translation_pending: "跨协议请求已挂接关联标记，等待协议转换",
+        translated: "协议转换完成并已剥离内部标记",
+        cache_hit: "历史消息精确命中缓存的签名块",
+        cache_hit_turn: "前缀漂移后按轮次兜底命中缓存的签名块",
+        restored: "已向发往上游的请求补回原始签名",
+        cross_protocol_fallback: "检测到跨协议/外源签名，已清洗并安全降级兜底",
+        captured: "成功采集并缓存带签名思考块",
+        provenance_recorded: "已记录签名归属来源（供跨协议切换识别，不写入回放缓存）",
+        cache_miss: "未命中签名缓存（可能为普通对话或缓存已过期）",
+        cache_miss_empty: "当前签名缓存为空（如刚重启或已手动清空），未能命中",
+        result_mismatch: "工具调用结果校验不匹配，已安全跳过兜底恢复",
+        ambiguous: "命中多条候选签名存在歧义，已 fail-closed 拒绝误贴",
+        cache_evicted: "LRU 缓存达到上限，已淘汰最久未使用条目",
+        cache_expired: "已清理到期签名缓存条目",
+        reconfigured: "插件配置已变更并完成定向增量更新",
+        reconfigure_noop: "CPA 后台热重载但有效配置未变，已跳过重置并保留全部缓存",
+        capture_timeout: "响应捕获超过 capture-timeout 上限，已主动停止采集",
+        capture_expired: "在途采集记录超时过期并已自动清理",
+        capture_oversize: "响应体超过 max-response-kib 上限，已主动停止采集",
+        capture_budget: "在途捕获内存达到预算上限，已放弃采集",
+        cache_full: "缓存内存预算已满且无法腾出空间",
+        inflight_limit: "并发在途捕获请求达到上限",
+        no_function_tool: "请求未携带工具定义，快速跳过",
+        no_signed_tool: "该轮响应非带签名工具调用（普通文本首块即早退）",
+        ineligible_target_format: "上游目标协议非 claude/gemini，跳过",
+        ineligible_body_size: "请求正文为空或超过单次处理上限，跳过",
+        ineligible_caller_scope: "请求缺少调用方隔离标识（caller_scope），跳过",
+        ineligible_count_tokens: "token 计数请求，跳过签名处理",
+        ineligible_request_id: "请求缺少有效 request_id，跳过",
+        rule_miss: "未命中任何匹配规则，跳过",
+        missing_signature: "上游响应未包含思考签名，跳过缓存",
+        already_signed: "请求历史已自带签名，无需补回"
+      }
+    },
+    "zh-TW": {
+      subtitle: "Anthropic Messages + Gemini / Vertex 雙協議思考簽名快取、跨協議兜底與熱重載管理",
+      mgmtKeyBtn: "管理金鑰",
+      refresh: "重新整理",
+      authHint: "未偵測到 CPAMC 登入工作階段，請僅在目前頁面記憶體中輸入 Management Key（不會寫入磁碟）：",
+      authPlaceholder: "輸入 Management Key",
+      applyKey: "連線",
+      clearKey: "清除",
+      connConnected: "已連線",
+      connAuth: "需驗證",
+      connError: "連線失敗",
+      unsavedBanner: "目前有未儲存的規則或參數變更，點擊右側按鈕以熱重載套用。",
+      discard: "放棄變更",
+      saveApply: "儲存並熱重載",
+      tabOverview: "執行概覽",
+      tabRules: "規則與憑證",
+      tabSettings: "進階參數",
+      kpiRestored: "簽名還原 / 命中率",
+      kpiCache: "LRU 簽名快取",
+      kpiActive: "進行中擷取請求",
+      kpiIssues: "跳過與異常",
+      runtimeCardTitle: "執行狀態與記憶體預算",
+      runtimeCardSub: "與 CPA 宿主共用唯讀去敏指標，絕不暴露明文憑證與簽名",
+      counterCardTitle: "診斷事件彙總",
+      counterCardSub: "自啟動或上次重設以來的累計去敏事件計數",
+      clearCache: "清空快取",
+      resetDiag: "重設統計",
+      eventsTitle: "即時診斷事件",
+      eventsSub: "分頁按需載入（點擊請求摘要可快速篩選），僅顯示去敏摘要與常數事件名",
+      filterPlaceholder: "依請求摘要或事件篩選...",
+      clearFilter: "清除篩選",
+      colTime: "時間",
+      colReq: "請求摘要",
+      colEvent: "事件",
+      colDesc: "說明",
+      catAll: "全部事件",
+      catReplay: "命中與回放",
+      catCapture: "擷取與生命週期",
+      catIssue: "超限與異常",
+      catSkip: "跳過與早退",
+      noEvents: "暫無符合條件的診斷事件",
+      rangeFmt: "第 {from}–{to} 筆，共 {total} 筆",
+      rangeEmpty: "共 0 筆",
+      perPageFmt: "{n} 筆/頁",
+      firstPage: "首頁",
+      prevPage: "上一頁",
+      nextPage: "下一頁",
+      lastPage: "末頁",
+      rulesTitle: "比對規則（憑證 × 上游模型）",
+      rulesSub: "依 CPA 排程後的 auth-index 與實際發往上游的模型名比對；API Key 僅在瀏覽器記憶體去敏顯示，已停用憑證支援提前勾選預配（轉發由 CPA 背景攔截）",
+      addRule: "新增規則",
+      ruleNum: "規則 #{n}",
+      deleteRule: "刪除",
+      selectCreds: "選擇 Claude / Gemini / Vertex 憑證（可複選，含已停用憑證）",
+      refreshCreds: "重新整理憑證",
+      refreshCredsOk: "已重新整理最新憑證清單",
+      refreshCredsKeepDraft: "已重新整理最新憑證清單（已保留未儲存草稿）",
+      credFilterAll: "全部 ({n})",
+      credFilterEnabled: "啟用 ({n})",
+      credFilterDisabled: "停用 ({n})",
+      selectedCount: "已選 {n} 項",
+      credSearchPlaceholder: "依名稱 / 協議 / 去敏Key / API位址 / 備註 / 索引 / 模型搜尋...",
+      noCreds: "未發現 Claude / Gemini / Vertex 憑證，請點擊右上角「重新整理憑證」重新取得",
+      noCredMatch: "沒有符合的憑證",
+      unknownSavedIdxHint: "已移除或未知的歷史索引：",
+      modelsLabel: "模型比對規則（支援精確名、前綴* 或 *）",
+      modelPlaceholder: "輸入模型模式（如 * 或 claude-*）後按 Enter...",
+      addBtn: "新增",
+      noRules: "尚未設定任何比對規則，點擊右上角「新增規則」開始。",
+      simTitle: "規則比對模擬器",
+      simSub: "依據目前編輯中的規則草稿，即時驗證指定憑證與上游模型是否命中",
+      simCred: "選擇憑證",
+      simModel: "上游模型名",
+      simRun: "測試比對",
+      simMatch: "命中規則 #{n}（憑證 {idx}，模式 {pat}）",
+      simMiss: "未命中目前任何規則；該請求將直接旁路透傳",
+      simNoCred: "請先選擇憑證並輸入模型名",
+      settingsTitle: "擷取與快取參數",
+      settingsSub: "儲存後寫入 CPA 外掛設定並自動增量熱重載，不會清空未受影響規則的簽名快取",
+      diagLabel: "詳細診斷日誌（diagnostics）",
+      diagHelp: "開啟後在 CPA 日誌輸出不含明文內容的去敏事件記錄",
+      fallbackLabel: "跨協議 / 跨渠道切換兜底（cross-protocol-fallback）",
+      fallbackAuto: "auto — 智慧識別外源簽名並安全兜底（推薦預設）",
+      fallbackStrict: "strict — 嚴格模式（Gemini/Vertex 額外清洗未驗證歷史簽名，適合冷啟動切渠道救場）",
+      fallbackOff: "off — 關閉（僅同協議快取回放，不清洗外源簽名）",
+      fallbackHelp: "切換 Anthropic 與 Gemini/Vertex 渠道時自動剝離不相容外源簽名，並在 Gemini 活躍工具輪注入 skip_thought_signature_validator 防止 400 Invalid thought signature",
+      timeoutLabel: "單次回應擷取逾時（capture-timeout）",
+      timeoutHelp: "範圍 1s–1h（如 5m、15m、1h），預設 15m",
+      ttlLabel: "簽名快取過期時間（cache-ttl）",
+      ttlHelp: "範圍 1s–24h（預設 30m）；活躍命中回放時自動滑動續期，空閒逾時後清理",
+      kibLabel: "單次回應擷取上限 KiB（max-response-kib）",
+      kibHelp: "範圍 1–4096 KiB，預設 2048（2 MiB）",
+      restoreDefaults: "還原預設值",
+      presetDefault: "預設 (15m/30m/2048)",
+      presetLong: "長思考 Agent (30m/1h/4096)",
+      presetCompact: "精簡 (5m/15m/512)",
+      autoOff: "自動重新整理：關",
+      auto3s: "每 3 秒更新",
+      auto10s: "每 10 秒更新",
+      errTimeout: "格式須為正數 Go 時長，且在 1s–1h 之間（如 15m）",
+      errTTL: "格式須為正數 Go 時長，且在 1s–24h 之間（如 30m）",
+      errKiB: "必須為 1–4096 之間的整數",
+      errRuleEmpty: "規則 #{n} 至少需要 1 個憑證與 1 個模型模式",
+      errRuleIdx: "規則 #{n} 的 auth-index 不能包含 * 或空白",
+      kvVersion: "外掛版本",
+      kvStarted: "程序啟動時間",
+      kvReconf: "最近熱重載時間",
+      kvReconfNoop: "無感重載跳過（保活）",
+      kvLimits: "生效閾值 (逾時 / TTL / 上限)",
+      kvFallback: "跨協議兜底策略 / 歸屬索引",
+      kvActiveSplit: "進行中拆分 (跨協議 / 直通)",
+      kvSavedMem: "簽名快取記憶體佔用",
+      kvActiveMem: "進行中緩衝記憶體佔用",
+      kvNoCounters: "暫無累計事件",
+      warnEmptyRules: "目前未設定任何比對規則，外掛處於旁路待命狀態。",
+      warnLegacy: "目前使用舊版單一 auth-index/model 欄位；儲存規則後將自動升級為 rules 陣列格式。",
+      warnOrphan: "規則引用了目前宿主中不存在的 auth-index：{detail}",
+      warnNonClaude: "規則引用了不支援的提供商憑證（僅支援 claude / anthropic / vertex / gemini / aistudio）：{detail}",
+      savedOk: "設定已儲存並完成熱重載",
+      saveConflict: "設定已被其他工作階段修改，請先重新整理再儲存",
+      saveErr: "儲存失敗：{msg}",
+      clearedOk: "已清空 {n} 筆簽名快取",
+      resetOk: "已重設診斷計數與事件緩衝",
+      reqFilterTip: "點擊依此請求摘要篩選",
+      oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
+      apiKeyTag: "API Key",
+      enabledTag: "啟用中",
+      disabledTag: "已停用",
+      unavailableTag: "冷卻中",
+      defaultApiUrl: "官方預設 (api.anthropic.com)",
+      notePrefix: "備註",
+      disabledPreconfigHint: "已預配規則 · CPA 背景啟用該憑證後自動生效",
+      disabledWeightZero: "權重 {w}",
+      disabledExcludedAll: "全模型排除",
+      disabledFileHint: "檔案已停用",
+      evDesc: {
+        rule_hit: "命中規則，進入簽名處理鏈路",
+        translation_pending: "跨協議請求已掛接關聯標記，等待協議轉換",
+        translated: "協議轉換完成並已剝離內部標記",
+        cache_hit: "歷史訊息精確命中快取的簽名塊",
+        cache_hit_turn: "前綴漂移後依輪次兜底命中快取的簽名塊",
+        restored: "已向發往上游的請求補回原始簽名",
+        cross_protocol_fallback: "偵測到跨協議/外源簽名，已清洗並安全降級兜底",
+        captured: "成功擷取並快取帶簽名思考塊",
+        provenance_recorded: "已記錄簽名歸屬來源（供跨協議切換識別，不寫入回放快取）",
+        cache_miss: "未命中簽名快取（可能為一般對話或快取已過期）",
+        cache_miss_empty: "目前簽名快取為空（如剛重啟或已手動清空），未能命中",
+        result_mismatch: "工具呼叫結果驗證不符，已安全跳過兜底還原",
+        ambiguous: "命中多筆候選簽名存在歧義，已 fail-closed 拒絕誤貼",
+        cache_evicted: "LRU 快取達上限，已淘汰最久未使用項目",
+        cache_expired: "已清理到期簽名快取項目",
+        reconfigured: "外掛設定已變更並完成定向增量更新",
+        reconfigure_noop: "CPA 背景熱重載但有效設定未變，已跳過重設並保留全部快取",
+        capture_timeout: "回應擷取超過 capture-timeout 上限，已主動停止",
+        capture_expired: "進行中擷取記錄逾時過期並已自動清理",
+        capture_oversize: "回應體超過 max-response-kib 上限，已主動停止",
+        capture_budget: "進行中擷取記憶體達預算上限，已放棄擷取",
+        cache_full: "快取記憶體預算已滿且無法騰出空間",
+        inflight_limit: "並發進行中擷取請求達上限",
+        no_function_tool: "請求未攜帶工具定義，快速跳過",
+        no_signed_tool: "該輪回應非帶簽名工具呼叫（一般純文字首塊即早退）",
+        ineligible_target_format: "上游目標協議非 claude/gemini，跳過",
+        ineligible_body_size: "請求內文為空或超過單次處理上限，跳過",
+        ineligible_caller_scope: "請求缺少呼叫方隔離識別（caller_scope），跳過",
+        ineligible_count_tokens: "token 計數請求，跳過簽名處理",
+        ineligible_request_id: "請求缺少有效 request_id，跳過",
+        rule_miss: "未命中任何比對規則，跳過",
+        missing_signature: "上游回應未包含思考簽名，跳過快取",
+        already_signed: "請求歷史已自帶簽名，無需補回"
+      }
+    },
+    "en": {
+      subtitle: "Dual-protocol Anthropic Messages + Gemini/Vertex thought signature cache & cross-protocol fallback console",
+      mgmtKeyBtn: "Management Key",
+      refresh: "Refresh",
+      authHint: "No CPAMC login session detected. Enter your Management Key in memory only (never stored to disk):",
+      authPlaceholder: "Enter Management Key",
+      applyKey: "Connect",
+      clearKey: "Clear",
+      connConnected: "Connected",
+      connAuth: "Auth Needed",
+      connError: "Offline",
+      unsavedBanner: "You have unsaved rule or parameter changes. Apply now to hot-reload without restarting.",
+      discard: "Discard",
+      saveApply: "Save & Hot Reload",
+      tabOverview: "Overview",
+      tabRules: "Rules",
+      tabSettings: "Settings",
+      kpiRestored: "Restored / Hit Rate",
+      kpiCache: "LRU Signature Cache",
+      kpiActive: "Active Captures",
+      kpiIssues: "Skips & Limits",
+      runtimeCardTitle: "Runtime & Memory Budgets",
+      runtimeCardSub: "Read-only redacted telemetry from CPA host; no plaintext secrets or signatures exposed",
+      counterCardTitle: "Diagnostic Counters",
+      counterCardSub: "Cumulative redacted event totals since process start or last reset",
+      clearCache: "Clear Cache",
+      resetDiag: "Reset Stats",
+      eventsTitle: "Live Diagnostic Events",
+      eventsSub: "Paginated on demand (click a request digest to filter); shows redacted digests & constant event names only",
+      filterPlaceholder: "Filter by request digest or event...",
+      clearFilter: "Clear Filter",
+      colTime: "Time",
+      colReq: "Request",
+      colEvent: "Event",
+      colDesc: "Description",
+      catAll: "All Events",
+      catReplay: "Hits & Replay",
+      catCapture: "Capture & Lifecycle",
+      catIssue: "Limits & Issues",
+      catSkip: "Skips & Fast-Path",
+      noEvents: "No matching diagnostic events",
+      rangeFmt: "{from}–{to} of {total}",
+      rangeEmpty: "0 items",
+      perPageFmt: "{n} / page",
+      firstPage: "First",
+      prevPage: "Prev",
+      nextPage: "Next",
+      lastPage: "Last",
+      rulesTitle: "Matching Rules (Credentials × Upstream Models)",
+      rulesSub: "Matches CPA-selected auth-index and upstream model name; API keys are masked in browser memory only, and disabled credentials can be pre-configured (CPA blocks dispatch while disabled)",
+      addRule: "Add Rule",
+      ruleNum: "Rule #{n}",
+      deleteRule: "Remove",
+      selectCreds: "Select Claude / Gemini / Vertex Credentials (multi-select, incl. disabled)",
+      refreshCreds: "Refresh Credentials",
+      refreshCredsOk: "Credentials refreshed",
+      refreshCredsKeepDraft: "Credentials refreshed (unsaved draft preserved)",
+      credFilterAll: "All ({n})",
+      credFilterEnabled: "Enabled ({n})",
+      credFilterDisabled: "Disabled ({n})",
+      selectedCount: "{n} selected",
+      credSearchPlaceholder: "Search name, provider, masked key, API URL, note, auth-index, or model...",
+      noCreds: "No Claude / Gemini / Vertex credentials discovered. Click \"Refresh Credentials\" above to reload.",
+      noCredMatch: "No matching credentials",
+      unknownSavedIdxHint: "Removed or unknown saved indexes:",
+      modelsLabel: "Model Patterns (exact, prefix*, or *)",
+      modelPlaceholder: "Enter model pattern (e.g. * or claude-*) and press Enter...",
+      addBtn: "Add",
+      noRules: "No matching rules configured yet. Click \"Add Rule\" to create one.",
+      simTitle: "Rule Match Simulator",
+      simSub: "Test whether a credential and upstream model match your current draft rules",
+      simCred: "Credential",
+      simModel: "Upstream Model",
+      simRun: "Simulate",
+      simMatch: "Matched Rule #{n} (credential {idx}, pattern {pat})",
+      simMiss: "No rule matched; request will pass through untouched",
+      simNoCred: "Select a credential and enter a model name first",
+      settingsTitle: "Capture & Cache Parameters",
+      settingsSub: "Saved to CPA plugin config and incrementally hot-reloaded while preserving unaffected cache entries",
+      diagLabel: "Verbose Diagnostics Logging (diagnostics)",
+      diagHelp: "Emits redacted event records to CPA logs (no bodies, keys, or raw signatures)",
+      fallbackLabel: "Cross-Protocol Fallback Mode (cross-protocol-fallback)",
+      fallbackAuto: "auto — Smart foreign signature scrubbing & fallback (Recommended)",
+      fallbackStrict: "strict — Also scrub unverified history on Gemini/Vertex (best for cold-start switch)",
+      fallbackOff: "off — Disabled (same-protocol cache replay only)",
+      fallbackHelp: "Automatically scrubs incompatible foreign signatures when switching between Anthropic and Gemini/Vertex, and injects skip_thought_signature_validator on Gemini active tool calls to prevent 400 Invalid thought signature",
+      timeoutLabel: "Capture Timeout (capture-timeout)",
+      timeoutHelp: "Range 1s–1h (e.g. 5m, 15m, 1h), default 15m",
+      ttlLabel: "Signature Cache TTL (cache-ttl)",
+      ttlHelp: "Range 1s–24h (default 30m); slides on verified replay hits and expires when idle",
+      kibLabel: "Max Response Size KiB (max-response-kib)",
+      kibHelp: "Integer 1–4096 KiB, default 2048 (2 MiB)",
+      restoreDefaults: "Restore Defaults",
+      presetDefault: "Default (15m/30m/2048)",
+      presetLong: "Long Agent (30m/1h/4096)",
+      presetCompact: "Compact (5m/15m/512)",
+      autoOff: "Auto-refresh: Off",
+      auto3s: "Every 3s",
+      auto10s: "Every 10s",
+      errTimeout: "Must be a valid Go duration between 1s and 1h",
+      errTTL: "Must be a valid Go duration between 1s and 24h",
+      errKiB: "Must be an integer between 1 and 4096",
+      errRuleEmpty: "Rule #{n} needs at least 1 credential and 1 model pattern",
+      errRuleIdx: "Rule #{n} auth-index cannot contain * or whitespace",
+      kvVersion: "Plugin Version",
+      kvStarted: "Process Started",
+      kvReconf: "Last Reconfigured",
+      kvReconfNoop: "No-op Hot Reloads (Cache Kept)",
+      kvLimits: "Effective Limits (Timeout / TTL / Max)",
+      kvFallback: "Cross-Protocol Fallback / Provenance",
+      kvActiveSplit: "In-flight Split (Translated / Direct)",
+      kvSavedMem: "Signature Cache Memory",
+      kvActiveMem: "Active Buffer Memory",
+      kvNoCounters: "No counters recorded yet",
+      warnEmptyRules: "No matching rules configured — plugin is currently bypassing all requests.",
+      warnLegacy: "Legacy auth-index/model fields detected; saving will migrate cleanly to the rules list.",
+      warnOrphan: "Rules reference auth-index not found on host: {detail}",
+      warnNonClaude: "Rules reference unsupported provider credential (supported: claude / anthropic / vertex / gemini / aistudio): {detail}",
+      savedOk: "Configuration saved and hot-reloaded",
+      saveConflict: "Config changed in another session; refresh before saving",
+      saveErr: "Save failed: {msg}",
+      clearedOk: "Cleared {n} cached signature entries",
+      resetOk: "Diagnostic counters and event buffer reset",
+      reqFilterTip: "Click to filter by this request digest",
+      oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
+      apiKeyTag: "API Key",
+      enabledTag: "Enabled",
+      disabledTag: "Disabled",
+      unavailableTag: "Cooldown",
+      defaultApiUrl: "Default (api.anthropic.com)",
+      notePrefix: "Note",
+      disabledPreconfigHint: "Pre-configured · activates automatically once enabled in CPA",
+      disabledWeightZero: "weight {w}",
+      disabledExcludedAll: "all models excluded",
+      disabledFileHint: "file disabled",
+      evDesc: {
+        rule_hit: "Rule matched; entered signature pipeline",
+        translation_pending: "Cross-protocol request tagged for protocol translation",
+        translated: "Protocol translation finished and internal tag stripped",
+        cache_hit: "Exact prefix match hit cached signature block",
+        cache_hit_turn: "Turn-level fallback hit cached signature after prefix drift",
+        restored: "Restored original signature into upstream request",
+        cross_protocol_fallback: "Detected foreign/cross-protocol signature; scrubbed and safely degraded",
+        captured: "Captured and cached signed thinking block",
+        provenance_recorded: "Recorded signature provenance for cross-protocol detection (not cached for replay)",
+        cache_miss: "No cached signature found (normal turn or expired entry)",
+        cache_miss_empty: "Signature cache is empty (after restart or manual clear)",
+        result_mismatch: "Tool result check mismatched; skipped fallback safely",
+        ambiguous: "Multiple candidate signatures matched; failed closed safely",
+        cache_evicted: "LRU cache full; evicted least-recently-used entry",
+        cache_expired: "Expired signature cache entry swept",
+        reconfigured: "Plugin config changed and incrementally pruned",
+        reconfigure_noop: "Host hot-reload had identical config; cache & captures preserved",
+        capture_timeout: "Capture exceeded capture-timeout limit and stopped safely",
+        capture_expired: "In-flight capture expired and was swept cleanly",
+        capture_oversize: "Response exceeded max-response-kib limit and stopped safely",
+        capture_budget: "Active capture memory budget reached; capture skipped",
+        cache_full: "Signature cache memory budget full",
+        inflight_limit: "Concurrent in-flight capture cap reached",
+        no_function_tool: "No tool definitions in request; fast-skipped",
+        no_signed_tool: "Response had no signed tool call; exited early on first chunk",
+        ineligible_target_format: "Upstream target format is not claude/gemini; skipped",
+        ineligible_body_size: "Request body empty or exceeds processing limit; skipped",
+        ineligible_caller_scope: "Missing caller_scope isolation identifier; skipped",
+        ineligible_count_tokens: "Token counting request; skipped signature handling",
+        ineligible_request_id: "Missing valid request_id; skipped",
+        rule_miss: "No matching rule; skipped",
+        missing_signature: "Upstream response had no thinking signature; skipped cache",
+        already_signed: "Request history already carries signature; no restore needed"
+      }
+    }
+  };
+
+  const ruleCredState = new WeakMap(); // rule object -> { q: "", filter: "all", page: 1 }
+
+  const state = {
+    lang: "zh-CN",
+    activeTab: "overview",
+    mgmtKey: "",
+    autoAuth: false,
+    connected: false,
+    authFailed: false,
+    status: null,
+    claudeKeyMeta: [],
+    mergedCreds: [],
+    refreshingCreds: false,
+    rawConfig: null,
+    rawConfigHash: "",
+    draft: null,
+    dirty: false,
+    dirtySeq: 0,
+    saving: false,
+    eventsPage: 1,
+    eventsPageSize: DEFAULT_EVENT_PAGE_SIZE,
+    eventsCategory: "all",
+    eventsQuery: "",
+    rulesPage: 1,
+    fetchSeq: 0
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function t(key, vars) {
+    const dict = I18N[state.lang] || I18N["zh-CN"];
+    let s = (dict && dict[key]) || I18N["en"][key] || key;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        s = s.replaceAll("{" + k + "}", String(v));
+      }
+    }
+    return s;
+  }
+
+  function eventDesc(ev) {
+    const dict = I18N[state.lang] || I18N["zh-CN"];
+    return (dict.evDesc && dict.evDesc[ev]) || (I18N["en"].evDesc && I18N["en"].evDesc[ev]) || ev;
+  }
+
+  function eventCategory(ev) {
+    if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
+    if (ev === "captured" || ev === "provenance_recorded" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
+    if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
+    return "skip";
+  }
+
+  // ---- Native CPAMC Theme Bridge (no plugin theme selector) ----
+  function parseStoredTheme(raw) {
+    if (!raw) return "";
+    const trimmed = String(raw).trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("{")) {
+      try {
+        const obj = JSON.parse(trimmed);
+        const st = obj && typeof obj === "object" ? (obj.state || obj) : null;
+        if (st) return String(st.resolvedTheme || st.theme || "").trim().toLowerCase();
+      } catch {}
+      return "";
+    }
+    return trimmed.replace(/^"+|"+$/g, "").toLowerCase();
+  }
+
+  function applyResolvedThemeAttr(rawTheme) {
+    const root = document.documentElement;
+    let mode = (rawTheme || "").toLowerCase();
+    if (mode === "auto" || mode === "system") {
+      mode = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    if (mode === "dark") {
+      root.setAttribute("data-theme", "dark");
+      root.style.colorScheme = "dark";
+    } else if (mode === "white") {
+      root.setAttribute("data-theme", "white");
+      root.style.colorScheme = "light";
+    } else {
+      root.removeAttribute("data-theme");
+      root.style.colorScheme = "light";
+    }
+  }
+
+  function syncThemeFromHost() {
+    const root = document.documentElement;
+    // 1. Primary: same-origin CPAMC parent frame computed CSS tokens + data-theme
+    try {
+      if (window.parent && window.parent !== window && window.parent.document) {
+        const parentRoot = window.parent.document.documentElement;
+        const parentTheme = parentRoot.getAttribute("data-theme") || "";
+        applyResolvedThemeAttr(parentTheme || "light");
+        const cs = window.parent.getComputedStyle(parentRoot);
+        for (const name of CPAMC_THEME_VARS) {
+          const val = cs.getPropertyValue(name);
+          if (val && val.trim()) {
+            root.style.setProperty(name, val.trim());
+          } else {
+            root.style.removeProperty(name);
+          }
+        }
+        return true;
+      }
+    } catch {}
+    // 2. Fallback: CPAMC localStorage key ('cli-proxy-theme') or prefers-color-scheme
+    let stored = "";
+    try { stored = parseStoredTheme(localStorage.getItem(THEME_STORAGE_KEY)); } catch {}
+    if (!stored) stored = "auto";
+    for (const name of CPAMC_THEME_VARS) root.style.removeProperty(name);
+    applyResolvedThemeAttr(stored);
+    return false;
+  }
+
+  function initThemeBridge() {
+    if (window.parent && window.parent !== window) {
+      document.body.classList.add("cpa-embedded");
+    }
+    const attachedParent = syncThemeFromHost();
+    if (attachedParent) {
+      try {
+        const obs = new MutationObserver(() => syncThemeFromHost());
+        obs.observe(window.parent.document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme", "style", "class"]
+        });
+      } catch {}
+    }
+    window.addEventListener("storage", (e) => {
+      if (!e.key || e.key === THEME_STORAGE_KEY) syncThemeFromHost();
+    });
+    let resizeRaf = 0;
+    window.addEventListener("resize", () => {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; syncThemeFromHost(); });
+    });
+    if (window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      const onChange = () => syncThemeFromHost();
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+  }
+
+  // ---- Native CPAMC Language Bridge (no plugin language selector) ----
+  function normalizeLocale(raw) {
+    const lower = String(raw || "").trim().toLowerCase().replaceAll("_", "-");
+    if (!lower) return "";
+    if (lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo" || lower.includes("hant")) return "zh-TW";
+    if (lower.startsWith("zh")) return "zh-CN";
+    return "en";
+  }
+
+  function parseStoredLang(raw) {
+    if (!raw) return "";
+    const trimmed = String(raw).trim();
+    if (!trimmed) return "";
+    if (trimmed.startsWith("{")) {
+      try {
+        const obj = JSON.parse(trimmed);
+        const st = obj && typeof obj === "object" ? (obj.state || obj) : null;
+        if (st && (st.language || st.locale)) return normalizeLocale(st.language || st.locale);
+      } catch {}
+      return "";
+    }
+    return normalizeLocale(trimmed.replace(/^"+|"+$/g, ""));
+  }
+
+  function detectHostLocale() {
+    // 1. Same-origin CPAMC parent <html lang="...">
+    try {
+      if (window.parent && window.parent !== window && window.parent.document) {
+        const hostLang = normalizeLocale(window.parent.document.documentElement.lang);
+        if (hostLang) return hostLang;
+        const pStored = parseStoredLang(window.parent.localStorage.getItem(LANG_STORAGE_KEY));
+        if (pStored) return pStored;
+      }
+    } catch {}
+    // 2. Own localStorage ('cli-proxy-language')
+    try {
+      const own = parseStoredLang(localStorage.getItem(LANG_STORAGE_KEY));
+      if (own) return own;
+    } catch {}
+    // 3. Browser navigator fallback
+    return normalizeLocale(navigator.language) || "en";
+  }
+
+  function applyLocale(nextLang) {
+    const resolved = nextLang && I18N[nextLang] ? nextLang : "en";
+    const changed = state.lang !== resolved;
+    state.lang = resolved;
+    document.documentElement.lang = resolved;
+    applyStaticI18n();
+    if (changed && state.status) {
+      renderAll();
+    }
+  }
+
+  function initLocaleBridge() {
+    applyLocale(detectHostLocale());
+    try {
+      if (window.parent && window.parent !== window && window.parent.document) {
+        const obs = new MutationObserver(() => applyLocale(detectHostLocale()));
+        obs.observe(window.parent.document.documentElement, {
+          attributes: true,
+          attributeFilter: ["lang"]
+        });
+      }
+    } catch {}
+    window.addEventListener("storage", (e) => {
+      if (!e.key || e.key === LANG_STORAGE_KEY) applyLocale(detectHostLocale());
+    });
+  }
+
+  // ---- CPAMC Auth Session Deobfuscation (enc::v2:: / enc::v1::, matches mcAuthStorage.js) ----
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function isObfuscated(val) {
+    return typeof val === "string" && (val.startsWith(ENC_PREFIX) || val.startsWith(LEGACY_ENC_PREFIX));
+  }
+
+  function deobfuscate(payload) {
+    if (!payload || !isObfuscated(payload)) return payload;
+    try {
+      const legacy = payload.startsWith(LEGACY_ENC_PREFIX);
+      const body = payload.slice(legacy ? LEGACY_ENC_PREFIX.length : ENC_PREFIX.length);
+      const host = window.location.host;
+      const keyStr = legacy ? `${SECRET_SALT}|${host}|${navigator.userAgent}` : `${SECRET_SALT}|${host}`;
+      const keyBytes = new TextEncoder().encode(keyStr);
+      const enc = b64ToBytes(body);
+      const out = new Uint8Array(enc.length);
+      for (let i = 0; i < enc.length; i++) out[i] = enc[i] ^ keyBytes[i % keyBytes.length];
+      return new TextDecoder().decode(out);
+    } catch { return payload; }
+  }
+
+  function normalizeMgmtKey(val) {
+    if (typeof val !== "string") return "";
+    let k = val.trim();
+    if (!k) return "";
+    if (isObfuscated(k)) k = deobfuscate(k).trim();
+    if (!k || isObfuscated(k)) return "";
+    return k;
+  }
+
+  function extractKeyFromBlob(parsed) {
+    if (!parsed || typeof parsed !== "object") return "";
+    const nested = parsed.state && typeof parsed.state === "object" ? parsed.state : parsed;
+    const candidates = [nested.managementKey, parsed.managementKey, nested.management_key, parsed.management_key];
+    for (const c of candidates) {
+      const k = normalizeMgmtKey(c);
+      if (k) return k;
+    }
+    return "";
+  }
+
+  function parseObfuscatedStorage(raw) {
+    if (raw == null || raw === "") return null;
+    try {
+      return JSON.parse(deobfuscate(raw));
+    } catch {
+      try { return isObfuscated(raw) ? deobfuscate(raw) : raw; } catch { return null; }
+    }
+  }
+
+  function extractKeyFromStorage(storage) {
+    if (!storage) return "";
+    const authRaw = storage.getItem(AUTH_STORAGE_KEY);
+    if (authRaw) {
+      const parsed = parseObfuscatedStorage(authRaw);
+      const fromAuth = extractKeyFromBlob(parsed);
+      if (fromAuth) return fromAuth;
+    }
+    for (const legacyKey of ["managementKey", "management_key"]) {
+      const raw = storage.getItem(legacyKey);
+      if (!raw) continue;
+      const parsed = parseObfuscatedStorage(raw);
+      if (typeof parsed === "string") {
+        const k = normalizeMgmtKey(parsed);
+        if (k) return k;
+      } else if (parsed && typeof parsed === "object") {
+        const k = extractKeyFromBlob(parsed);
+        if (k) return k;
+      }
+      const k = normalizeMgmtKey(raw);
+      if (k) return k;
+    }
+    return "";
+  }
+
+  async function readCpaMgmtKey() {
+    try {
+      const k1 = extractKeyFromStorage(window.localStorage);
+      if (k1) return k1;
+    } catch {}
+    try {
+      if (window.parent && window.parent !== window) {
+        const k2 = extractKeyFromStorage(window.parent.localStorage);
+        if (k2) return k2;
+        const ps = window.parent.__CPA_AUTH_STORE__ || window.parent.cpaAuthStore;
+        if (ps && typeof ps === "object") {
+          const st = typeof ps.getState === "function" ? ps.getState() : ps;
+          const k3 = normalizeMgmtKey(st && st.managementKey);
+          if (k3) return k3;
+        }
+      }
+    } catch {}
+    return "";
+  }
+
+  // ---- Utilities ----
+  let toastTimer = null;
+  function showToast(msg, kind) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = "toast show " + (kind || "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = "toast"; }, 3200);
+  }
+
+  function formatBytes(n) {
+    if (!n || n <= 0) return "0 B";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
+    return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const pad = (x) => String(x).padStart(2, "0");
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    const pad = (x) => String(x).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+      pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function parseGoDurationMs(s) {
+    const trimmed = String(s || "").trim();
+    if (!trimmed) return null;
+    const re = /(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)/g;
+    let consumed = 0, total = 0, m;
+    while ((m = re.exec(trimmed)) !== null) {
+      if (m.index !== consumed) return null;
+      consumed = re.lastIndex;
+      const v = Number(m[1]);
+      const mult = { ns: 1e-6, us: 1e-3, "µs": 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 }[m[2]];
+      total += v * mult;
+    }
+    return consumed === trimmed.length && consumed > 0 ? total : null;
+  }
+
+  function validateTimeout(raw) {
+    const ms = parseGoDurationMs(raw);
+    return ms !== null && ms >= 1000 && ms <= 3600000;
+  }
+
+  function validateTTL(raw) {
+    const ms = parseGoDurationMs(raw);
+    return ms !== null && ms >= 1000 && ms <= 86400000;
+  }
+
+  function validateKiB(raw) {
+    const s = String(raw == null ? "" : raw).trim();
+    if (!/^\d+$/.test(s)) return false;
+    const n = Number(s);
+    return Number.isInteger(n) && n >= 1 && n <= 4096;
+  }
+
+  function authHeaders(extra) {
+    const h = Object.assign({ "Accept": "application/json" }, extra || {});
+    if (state.mgmtKey) {
+      if (/[\r\n\x00-\x1f\x7f]/.test(state.mgmtKey)) {
+        return null;
+      }
+      h["Authorization"] = "Bearer " + state.mgmtKey;
+      h["X-Management-Key"] = state.mgmtKey;
+    }
+    return h;
+  }
+
+  async function apiFetch(url, opts) {
+    const headers = authHeaders(opts && opts.headers);
+    if (headers === null) {
+      return { ok: false, status: 401, data: { error: "invalid_key" }, text: "" };
+    }
+    try {
+      const res = await fetch(url, Object.assign({ cache: "no-store" }, opts || {}, { headers }));
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch {}
+      return { ok: res.ok, status: res.status, data, text };
+    } catch {
+      return { ok: false, status: 0, data: { error: "network_error" }, text: "" };
+    }
+  }
+
+  function setConnBadge(mode) {
+    const badge = $("badge-conn");
+    const txt = $("badge-conn-text");
+    badge.className = "badge " + (mode === "ok" ? "badge-ok" : mode === "auth" ? "badge-warn" : "badge-danger");
+    txt.textContent = mode === "ok" ? t("connConnected") : mode === "auth" ? t("connAuth") : t("connError");
+    state.connected = mode === "ok";
+    state.authFailed = mode === "auth";
+    // Hide redundant Management Key toggle when auto-authenticated cleanly via CPAMC
+    const showKeyBtn = !state.autoAuth || !state.connected;
+    $("btn-auth-toggle").classList.toggle("hidden", !showKeyBtn);
+    if (mode === "auth") $("auth-bar").classList.remove("hidden");
+    else if (mode === "ok") $("auth-bar").classList.add("hidden");
+  }
+
+  // ---- Data Fetching (Paginated Status + Raw Config) ----
+  function buildStatusURL() {
+    const qs = new URLSearchParams();
+    qs.set("events_page", String(state.eventsPage));
+    qs.set("events_page_size", String(state.eventsPageSize));
+    if (state.eventsCategory && state.eventsCategory !== "all") {
+      qs.set("events_category", state.eventsCategory);
+    }
+    if (state.eventsQuery) {
+      qs.set("events_q", state.eventsQuery);
+    }
+    return `/v0/management/plugins/${PLUGIN_ID}/status?` + qs.toString();
+  }
+
+  function cloneDraftFromStatus(st) {
+    const cfg = st.config || {};
+    const rules = (cfg.rules || []).map((r) => ({
+      auth_indexes: Array.isArray(r["auth-indexes"]) ? r["auth-indexes"].slice() : [],
+      models: Array.isArray(r.models) ? r.models.slice() : []
+    }));
+    return {
+      diagnostics: !!cfg.diagnostics,
+      cross_protocol_fallback: cfg.cross_protocol_fallback || "auto",
+      capture_timeout: cfg.capture_timeout || "15m",
+      cache_ttl: cfg.cache_ttl || "30m",
+      max_response_kib: String(cfg.max_response_kib || 2048),
+      rules
+    };
+  }
+
+  async function refreshEventsOnly() {
+    const seq = ++state.fetchSeq;
+    const res = await apiFetch(buildStatusURL());
+    if (seq !== state.fetchSeq) return;
+    if (res.status === 401 || res.status === 403) {
+      setConnBadge("auth");
+      return;
+    }
+    if (!res.ok || !res.data) {
+      showToast(t("connError"), "err");
+      return;
+    }
+    state.status = res.data;
+    state.eventsPage = res.data.events_page || 1;
+    renderOverview();
+  }
+
+  function maskApiKey(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (s.length <= 8) return "***";
+    if (s.length <= 12) return s.slice(0, 3) + "…" + s.slice(-3);
+    return s.slice(0, 6) + "…" + s.slice(-4);
+  }
+
+  function sanitizeDisplayBaseURL(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      const cleanPath = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "";
+      return u.origin + cleanPath;
+    } catch {
+      return "";
+    }
+  }
+
+  // Extract only redacted metadata in browser memory; never retain raw API keys or headers.
+  function extractRedactedProviderKeys(data, listKey, provider) {
+    const arr = Array.isArray(data)
+      ? data
+      : (data && Array.isArray(data[listKey]) ? data[listKey] : []);
+    const out = [];
+    for (const item of arr) {
+      if (!item || typeof item !== "object") continue;
+      const idx = String(item["auth-index"] || item.auth_index || "").trim();
+      if (!idx) continue;
+      const prefix = String(item.prefix || "").trim();
+      const keyMask = maskApiKey(item["api-key"] || item.api_key || "");
+      const baseURL = sanitizeDisplayBaseURL(item["base-url"] || item.base_url || "");
+      const priority = typeof item.priority === "number" && Number.isFinite(item.priority) ? item.priority : 0;
+      const hasWeight = typeof item.weight === "number" && Number.isFinite(item.weight);
+      const weight = hasWeight ? item.weight : null;
+      const excluded = Array.isArray(item["excluded-models"])
+        ? item["excluded-models"]
+        : (Array.isArray(item.excluded_models) ? item.excluded_models : []);
+      const weightOff = hasWeight && weight <= 0;
+      const exclAll = excluded.some((m) => String(m || "").trim() === "*");
+      const explicitDisabled = Boolean(item.disabled);
+      const disabled = explicitDisabled || weightOff || exclAll;
+      let disabledReasonKind = "";
+      if (weightOff) disabledReasonKind = "weight";
+      else if (exclAll) disabledReasonKind = "excluded";
+      else if (explicitDisabled) disabledReasonKind = "disabled";
+      const modelSet = new Set();
+      if (Array.isArray(item.models)) {
+        for (const m of item.models) {
+          if (typeof m === "string") {
+            const name = m.trim();
+            if (name) modelSet.add(name);
+          } else if (m && typeof m === "object") {
+            const name = String(m.name || "").trim();
+            const alias = String(m.alias || "").trim();
+            if (name) modelSet.add(name);
+            else if (alias) modelSet.add(alias);
+          }
+        }
+      }
+      out.push({
+        auth_index: idx,
+        provider,
+        prefix,
+        key_mask: keyMask,
+        base_url: baseURL,
+        priority,
+        weight,
+        disabled,
+        disabled_reason_kind: disabledReasonKind,
+        disabled_weight: weightOff ? weight : null,
+        models: Array.from(modelSet).sort()
+      });
+    }
+    return out;
+  }
+
+  async function fetchRedactedProviderKeys() {
+    const sources = [
+      ["/v0/management/claude-api-key", "claude-api-key", "claude"],
+      ["/v0/management/gemini-api-key", "gemini-api-key", "gemini"],
+      ["/v0/management/vertex-api-key", "vertex-api-key", "vertex"]
+    ];
+    const settled = await Promise.allSettled(sources.map(([url]) => apiFetch(url)));
+    const combined = [];
+    let anyOk = false;
+    for (let i = 0; i < sources.length; i++) {
+      const item = settled[i];
+      if (item.status === "fulfilled" && item.value && item.value.ok && item.value.data) {
+        anyOk = true;
+        combined.push(...extractRedactedProviderKeys(item.value.data, sources[i][1], sources[i][2]));
+      }
+    }
+    return anyOk ? combined : null;
+  }
+
+  function rebuildMergedCreds() {
+    const hostCreds = (state.status && Array.isArray(state.status.credentials)) ? state.status.credentials : [];
+    const keyMetaByIdx = new Map();
+    for (const km of (state.claudeKeyMeta || [])) {
+      keyMetaByIdx.set(km.auth_index, km);
+    }
+
+    const merged = [];
+    const seen = new Set();
+    for (const raw of hostCreds) {
+      const idx = String(raw.auth_index || "").trim();
+      if (!idx) continue;
+      seen.add(idx);
+      const km = keyMetaByIdx.get(idx) || null;
+      const kind = raw.kind === "oauth" ? "oauth" : "api_key";
+      const prefix = km ? km.prefix : "";
+      const keyMask = km ? km.key_mask : "";
+      const baseURL = (km && km.base_url) || sanitizeDisplayBaseURL(raw.base_url || "");
+      const modelSet = new Set(Array.isArray(raw.models) ? raw.models : []);
+      if (km && Array.isArray(km.models)) {
+        for (const m of km.models) modelSet.add(m);
+      }
+      const models = Array.from(modelSet).sort();
+      const fileDisabled = Boolean(raw.disabled) || String(raw.status || "").toLowerCase() === "disabled";
+      const disabled = fileDisabled || Boolean(km && km.disabled);
+      const unavailable = !disabled && (Boolean(raw.unavailable) || String(raw.status || "").toLowerCase() === "unavailable");
+      let disabledReasonKind = "";
+      let disabledWeight = null;
+      if (km && km.disabled) {
+        disabledReasonKind = km.disabled_reason_kind;
+        disabledWeight = km.disabled_weight;
+      } else if (fileDisabled) {
+        disabledReasonKind = "file";
+      }
+      const priority = (km && km.priority) ? km.priority : (typeof raw.priority === "number" ? raw.priority : 0);
+      const weight = km ? km.weight : null;
+      const email = String(raw.email || "").trim();
+      const name = String(raw.name || "").trim();
+      const note = String(raw.note || "").trim();
+      let displayName = "";
+      if (kind === "oauth") {
+        displayName = email || name || raw.label || idx;
+      } else {
+        displayName = prefix || keyMask || raw.label || idx;
+      }
+      merged.push({
+        auth_index: idx,
+        provider: raw.provider || "claude",
+        kind,
+        label: raw.label || displayName,
+        display_name: displayName,
+        prefix,
+        key_mask: keyMask,
+        name,
+        email,
+        note,
+        base_url: baseURL,
+        status: disabled ? "disabled" : (unavailable ? "unavailable" : (raw.status || "active")),
+        disabled,
+        unavailable,
+        disabled_reason_kind: disabledReasonKind,
+        disabled_weight: disabledWeight,
+        priority,
+        weight,
+        models
+      });
+    }
+
+    // Include any API key entry omitted from host.auth.models (e.g. disabled keys).
+    for (const km of (state.claudeKeyMeta || [])) {
+      if (seen.has(km.auth_index)) continue;
+      seen.add(km.auth_index);
+      const shortIdx = km.auth_index.slice(0, 8);
+      const prov = km.provider || "claude";
+      const displayName = km.prefix || km.key_mask || (prov + " API Key (" + shortIdx + ")");
+      merged.push({
+        auth_index: km.auth_index,
+        provider: prov,
+        kind: "api_key",
+        label: displayName,
+        display_name: displayName,
+        prefix: km.prefix,
+        key_mask: km.key_mask,
+        name: "",
+        email: "",
+        note: "",
+        base_url: km.base_url,
+        status: km.disabled ? "disabled" : "active",
+        disabled: km.disabled,
+        unavailable: false,
+        disabled_reason_kind: km.disabled_reason_kind,
+        disabled_weight: km.disabled_weight,
+        priority: km.priority,
+        weight: km.weight,
+        models: km.models.slice()
+      });
+    }
+
+    merged.sort((a, b) => {
+      if (a.disabled !== b.disabled) return a.disabled ? 1 : -1;
+      if ((a.provider || "") !== (b.provider || "")) return (a.provider || "").localeCompare(b.provider || "");
+      if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+      if (a.display_name !== b.display_name) return a.display_name.localeCompare(b.display_name);
+      return a.auth_index < b.auth_index ? -1 : (a.auth_index > b.auth_index ? 1 : 0);
+    });
+    state.mergedCreds = merged;
+  }
+
+  function formatDisabledReason(c) {
+    if (!c || !c.disabled) return "";
+    if (c.disabled_reason_kind === "weight") {
+      return t("disabledWeightZero", { w: c.disabled_weight == null ? 0 : c.disabled_weight });
+    }
+    if (c.disabled_reason_kind === "excluded") return t("disabledExcludedAll");
+    if (c.disabled_reason_kind === "file") return t("disabledFileHint");
+    return "";
+  }
+
+  async function refreshAll(forceResetDraft) {
+    const seq = ++state.fetchSeq;
+    const startDirtySeq = state.dirtySeq;
+    const [stRes, cfgRes, keyMeta] = await Promise.all([
+      apiFetch(buildStatusURL()),
+      apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`),
+      fetchRedactedProviderKeys()
+    ]);
+    if (seq !== state.fetchSeq) return;
+    if (stRes.status === 401 || stRes.status === 403 || cfgRes.status === 401 || cfgRes.status === 403) {
+      setConnBadge("auth");
+      return;
+    }
+    if (!stRes.ok || !stRes.data) {
+      setConnBadge("err");
+      showToast(t("connError"), "err");
+      return;
+    }
+    setConnBadge("ok");
+    state.status = stRes.data;
+    if (keyMeta !== null) state.claudeKeyMeta = keyMeta;
+    rebuildMergedCreds();
+    state.eventsPage = stRes.data.events_page || 1;
+    // Only advance the optimistic concurrency baseline when resetting/initializing the draft.
+    if (!state.draft || (forceResetDraft && state.dirtySeq === startDirtySeq) || !state.dirty) {
+      if (cfgRes.ok && cfgRes.data) {
+        state.rawConfig = cfgRes.data;
+        state.rawConfigHash = JSON.stringify(cfgRes.data);
+      } else {
+        state.rawConfig = null;
+        state.rawConfigHash = "";
+      }
+      state.draft = cloneDraftFromStatus(stRes.data);
+      state.dirty = false;
+    }
+    renderAll();
+  }
+
+  async function refreshCredentialsOnly() {
+    if (state.refreshingCreds) return;
+    state.refreshingCreds = true;
+    try {
+      const [stRes, keyMeta] = await Promise.all([
+        apiFetch(buildStatusURL()),
+        fetchRedactedProviderKeys()
+      ]);
+      if (stRes.status === 401 || stRes.status === 403) {
+        setConnBadge("auth");
+        return;
+      }
+      if (!stRes.ok || !stRes.data) {
+        showToast(t("connError"), "err");
+        return;
+      }
+      setConnBadge("ok");
+      state.status = stRes.data;
+      if (keyMeta !== null) state.claudeKeyMeta = keyMeta;
+      rebuildMergedCreds();
+      renderWarnings();
+      renderRules();
+      showToast(t(state.dirty ? "refreshCredsKeepDraft" : "refreshCredsOk"), "ok");
+    } finally {
+      state.refreshingCreds = false;
+    }
+  }
+
+  function markDirty() {
+    state.dirty = true;
+    state.dirtySeq++;
+    $("dirty-bar").classList.remove("hidden");
+  }
+
+  // ---- Rendering ----
+  function applyStaticI18n() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      el.textContent = t(el.getAttribute("data-i18n"));
+    });
+    $("mgmt-key-input").placeholder = t("authPlaceholder");
+    $("filter-req").placeholder = t("filterPlaceholder");
+
+    // Render CPAMC segmented category filter pills preserving active state
+    renderCategoryPills();
+
+    // Update page size & auto-refresh option labels
+    Array.from($("events-page-size").options).forEach((opt) => {
+      opt.textContent = t("perPageFmt", { n: opt.value });
+    });
+    const ar = $("auto-refresh");
+    if (ar && ar.options.length >= 3) {
+      ar.options[0].textContent = t("autoOff");
+      ar.options[1].textContent = t("auto3s");
+      ar.options[2].textContent = t("auto10s");
+    }
+
+    if (state.connected) setConnBadge("ok");
+    else if (state.authFailed) setConnBadge("auth");
+  }
+
+  function renderCategoryPills() {
+    const wrap = $("filter-category-pills");
+    if (!wrap) return;
+    wrap.textContent = "";
+    const cur = state.eventsCategory || "all";
+    [
+      ["all", t("catAll")],
+      ["replay", t("catReplay")],
+      ["capture", t("catCapture")],
+      ["issue", t("catIssue")],
+      ["skip", t("catSkip")]
+    ].forEach(([val, label]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cpa-seg-btn" + (val === cur ? " active" : "");
+      btn.setAttribute("data-cat", val);
+      btn.setAttribute("aria-pressed", val === cur ? "true" : "false");
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        if (state.eventsCategory === val) return;
+        state.eventsCategory = val;
+        state.eventsPage = 1;
+        renderCategoryPills();
+        refreshEventsOnly();
+      });
+      wrap.appendChild(btn);
+    });
+  }
+
+  function renderWarnings() {
+    const box = $("warnings-box");
+    box.textContent = "";
+    const warns = (state.status && state.status.warnings) || [];
+    const knownKeyIdx = new Set((state.claudeKeyMeta || []).map((k) => k.auth_index));
+    for (const w of warns) {
+      let detail = w.detail || "";
+      if (w.code === "orphaned_auth_index" && knownKeyIdx.size > 0 && detail) {
+        const remaining = detail.split(",").map((s) => s.trim()).filter((s) => s && !knownKeyIdx.has(s));
+        if (!remaining.length) continue;
+        detail = remaining.join(", ");
+      }
+      const div = document.createElement("div");
+      div.className = "banner " + (w.code === "orphaned_auth_index" || w.code === "non_claude_auth_index" || w.code === "unsupported_auth_index" ? "banner-danger" : "banner-warn");
+      let msg = detail || w.code;
+      if (w.code === "empty_rules") msg = t("warnEmptyRules");
+      else if (w.code === "legacy_config") msg = t("warnLegacy");
+      else if (w.code === "orphaned_auth_index") msg = t("warnOrphan", { detail });
+      else if (w.code === "non_claude_auth_index" || w.code === "unsupported_auth_index") msg = t("warnNonClaude", { detail });
+      div.textContent = msg;
+      box.appendChild(div);
+    }
+  }
+
+  function renderOverview() {
+    const st = state.status;
+    if (!st) return;
+    $("badge-version").textContent = "v" + (st.version || "0.3.6");
+    $("dirty-bar").classList.toggle("hidden", !state.dirty);
+
+    const rt = st.runtime || {};
+    const c = st.counters || {};
+    const restored = c.restored || 0;
+    const hits = (c.cache_hit || 0) + (c.cache_hit_turn || 0);
+    const misses = (c.cache_miss || 0) + (c.cache_miss_empty || 0);
+    const ratePct = hits + misses > 0 ? Math.round((rt.hit_rate || 0) * 100) : 0;
+
+    $("kpi-restored").textContent = restored + (hits + misses > 0 ? " (" + ratePct + "%)" : "");
+    $("kpi-hit-sub").textContent = "hit " + hits + " / miss " + misses + (c.cache_hit_turn ? " · turn " + c.cache_hit_turn : "");
+    $("meter-hit").style.width = Math.min(100, ratePct) + "%";
+
+    const savedPct = rt.saved_cap > 0 ? Math.min(100, Math.round((rt.saved_count / rt.saved_cap) * 100)) : 0;
+    $("kpi-cache").textContent = (rt.saved_count || 0) + " / " + (rt.saved_cap || 512);
+    $("kpi-cache-sub").textContent = formatBytes(rt.saved_bytes) + " / " + formatBytes(rt.saved_budget_bytes);
+    $("meter-cache").style.width = savedPct + "%";
+
+    const actPct = rt.active_cap > 0 ? Math.min(100, Math.round((rt.active_count / rt.active_cap) * 100)) : 0;
+    $("kpi-active").textContent = (rt.active_count || 0) + " / " + (rt.active_cap || 64);
+    $("kpi-active-sub").textContent = formatBytes(rt.active_bytes) + " / " + formatBytes(rt.active_budget_bytes);
+    $("meter-active").style.width = actPct + "%";
+
+    let issueCount = 0;
+    let skipCount = 0;
+    for (const [k, v] of Object.entries(c)) {
+      const cat = eventCategory(k);
+      if (cat === "issue") issueCount += v;
+      else if (cat === "skip") skipCount += v;
+    }
+    $("kpi-issues").textContent = String(issueCount);
+    $("kpi-issues-sub").textContent = t("catSkip") + ": " + skipCount;
+    $("meter-issues").style.width = issueCount > 0 ? "100%" : "0%";
+
+    // Runtime KV
+    const kvRt = $("kv-runtime");
+    kvRt.textContent = "";
+    const cfg = st.config || {};
+    const rtRows = [
+      [t("kvVersion"), "v" + (st.version || "0.3.6")],
+      [t("kvStarted"), formatDateTime(st.started_at)],
+      [t("kvReconf"), formatDateTime(st.reconfigured_at)],
+      [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],
+      [t("kvLimits"), `${cfg.capture_timeout || "15m"} / ${cfg.cache_ttl || "30m"} / ${cfg.max_response_kib || 2048} KiB`],
+      [t("kvFallback"), `${cfg.cross_protocol_fallback || "auto"} · ${rt.sig_owner_count || 0} / ${rt.sig_owner_cap || 4096}`],
+      [t("kvActiveSplit"), `${rt.active_translated || 0} / ${rt.active_direct || 0}`],
+      [t("kvSavedMem"), `${formatBytes(rt.saved_bytes)} / ${formatBytes(rt.saved_budget_bytes)}`],
+      [t("kvActiveMem"), `${formatBytes(rt.active_bytes)} / ${formatBytes(rt.active_budget_bytes)}`]
+    ];
+    for (const [k, v] of rtRows) {
+      const dk = document.createElement("div"); dk.className = "kv-key"; dk.textContent = k;
+      const dv = document.createElement("div"); dv.className = "kv-val"; dv.textContent = v;
+      kvRt.appendChild(dk); kvRt.appendChild(dv);
+    }
+
+    // Counters KV
+    const kvC = $("kv-counters");
+    kvC.textContent = "";
+    const entries = Object.entries(c).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    if (!entries.length) {
+      const em = document.createElement("div");
+      em.className = "kv-key";
+      em.textContent = t("kvNoCounters");
+      kvC.appendChild(em);
+    } else {
+      for (const [k, v] of entries) {
+        const dk = document.createElement("div"); dk.className = "kv-key"; dk.textContent = k;
+        const dv = document.createElement("div"); dv.className = "kv-val"; dv.textContent = String(v);
+        kvC.appendChild(dk); kvC.appendChild(dv);
+      }
+    }
+
+    // Events table (server-paginated!)
+    const events = Array.isArray(st.events) ? st.events : [];
+    const total = typeof st.events_total === "number" ? st.events_total : events.length;
+    const page = st.events_page || 1;
+    const pageSize = st.events_page_size || state.eventsPageSize;
+    const totalPages = st.events_total_pages || Math.max(1, Math.ceil(total / pageSize));
+    $("tab-count-events").textContent = String(total);
+    $("btn-filter-clear").classList.toggle("hidden", state.eventsCategory === "all" && !state.eventsQuery);
+    $("btn-search-clear").classList.toggle("hidden", !state.eventsQuery);
+
+    const tbody = $("events-tbody");
+    tbody.textContent = "";
+    if (!events.length) {
+      const tr = document.createElement("tr");
+      tr.className = "empty-row";
+      const td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty-state";
+      td.textContent = t("noEvents");
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const e of events) {
+        const tr = document.createElement("tr");
+        const tdTime = document.createElement("td");
+        tdTime.className = "td-time";
+        tdTime.textContent = formatTime(e.ts_ms || e.time);
+
+        const tdReq = document.createElement("td");
+        tdReq.className = "td-req";
+        const reqBtn = document.createElement("button");
+        reqBtn.type = "button";
+        reqBtn.className = "req-btn";
+        reqBtn.textContent = e.request || "—";
+        reqBtn.title = t("reqFilterTip");
+        reqBtn.addEventListener("click", () => {
+          if (!e.request) return;
+          state.eventsQuery = e.request;
+          state.eventsPage = 1;
+          $("filter-req").value = e.request;
+          refreshEventsOnly();
+        });
+        tdReq.appendChild(reqBtn);
+
+        const tdEv = document.createElement("td");
+        tdEv.className = "td-event";
+        const pill = document.createElement("span");
+        pill.className = "ev-pill ev-" + eventCategory(e.event || "");
+        pill.textContent = e.event || "";
+        tdEv.appendChild(pill);
+
+        const tdDesc = document.createElement("td");
+        tdDesc.className = "td-desc";
+        tdDesc.textContent = eventDesc(e.event || "");
+
+        tr.appendChild(tdTime);
+        tr.appendChild(tdReq);
+        tr.appendChild(tdEv);
+        tr.appendChild(tdDesc);
+        tbody.appendChild(tr);
+      }
+    }
+
+    // Events pagination footer
+    if (total === 0) {
+      $("events-range").textContent = t("rangeEmpty");
+    } else {
+      const from = (page - 1) * pageSize + 1;
+      const to = Math.min(total, from + events.length - 1);
+      $("events-range").textContent = t("rangeFmt", { from, to, total });
+    }
+    $("events-page-indicator").textContent = `${page} / ${totalPages}`;
+    $("btn-ev-first").disabled = page <= 1;
+    $("btn-ev-prev").disabled = page <= 1;
+    $("btn-ev-next").disabled = page >= totalPages;
+    $("btn-ev-last").disabled = page >= totalPages;
+  }
+
+  function renderRules() {
+    if (!state.draft) return;
+    const rules = state.draft.rules || [];
+    const creds = state.mergedCreds.length ? state.mergedCreds : ((state.status && state.status.credentials) || []);
+    $("tab-count-rules").textContent = String(rules.length);
+
+    const list = $("rules-list");
+    list.textContent = "";
+
+    const totalRules = rules.length;
+    const totalPages = Math.max(1, Math.ceil(totalRules / RULES_PAGE_SIZE));
+    if (state.rulesPage > totalPages) state.rulesPage = totalPages;
+    if (state.rulesPage < 1) state.rulesPage = 1;
+
+    if (!totalRules) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = t("noRules");
+      list.appendChild(empty);
+      $("rules-pagination").classList.add("hidden");
+    } else {
+      const startIdx = (state.rulesPage - 1) * RULES_PAGE_SIZE;
+      const endIdx = Math.min(totalRules, startIdx + RULES_PAGE_SIZE);
+      for (let i = startIdx; i < endIdx; i++) {
+        list.appendChild(buildRuleCard(rules[i], i, creds));
+      }
+      const pager = $("rules-pagination");
+      if (totalRules > RULES_PAGE_SIZE) {
+        pager.classList.remove("hidden");
+        $("rules-range").textContent = t("rangeFmt", { from: startIdx + 1, to: endIdx, total: totalRules });
+        $("rules-page-indicator").textContent = `${state.rulesPage} / ${totalPages}`;
+        $("btn-rules-prev").disabled = state.rulesPage <= 1;
+        $("btn-rules-next").disabled = state.rulesPage >= totalPages;
+      } else {
+        pager.classList.add("hidden");
+      }
+    }
+
+    renderSimulator();
+  }
+
+  function buildRuleCard(rule, idx, creds) {
+    const card = document.createElement("div");
+    card.className = "rule-item";
+
+    const head = document.createElement("div");
+    head.className = "rule-header";
+    const title = document.createElement("div");
+    title.className = "rule-title";
+    const tSpan = document.createElement("span");
+    tSpan.textContent = t("ruleNum", { n: idx + 1 });
+    const countBadge = document.createElement("span");
+    countBadge.className = "badge badge-accent";
+    countBadge.textContent = t("selectedCount", { n: rule.auth_indexes.length });
+    title.appendChild(tSpan);
+    title.appendChild(countBadge);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-sm";
+    delBtn.textContent = t("deleteRule");
+    delBtn.addEventListener("click", () => {
+      state.draft.rules.splice(idx, 1);
+      markDirty();
+      renderRules();
+    });
+    head.appendChild(title);
+    head.appendChild(delBtn);
+    card.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "rule-body";
+
+    // Left column: Credentials selector with live refresh, status filter, search & pagination
+    const left = document.createElement("div");
+    const lHead = document.createElement("div");
+    lHead.className = "cred-head-row";
+    const lLabel = document.createElement("div");
+    lLabel.className = "field-label";
+    lLabel.textContent = t("selectCreds");
+    const refreshCredsBtn = document.createElement("button");
+    refreshCredsBtn.type = "button";
+    refreshCredsBtn.className = "btn btn-secondary btn-sm";
+    refreshCredsBtn.textContent = "↻ " + t("refreshCreds");
+    refreshCredsBtn.disabled = state.refreshingCreds;
+    refreshCredsBtn.addEventListener("click", () => {
+      refreshCredsBtn.disabled = true;
+      refreshCredentialsOnly().finally(() => { refreshCredsBtn.disabled = false; });
+    });
+    lHead.appendChild(lLabel);
+    lHead.appendChild(refreshCredsBtn);
+    left.appendChild(lHead);
+
+    let rcState = ruleCredState.get(rule);
+    if (!rcState) {
+      rcState = { q: "", filter: "all", page: 1 };
+      ruleCredState.set(rule, rcState);
+    }
+    if (!rcState.filter) rcState.filter = "all";
+    const credKnown = new Set(creds.map((c) => c.auth_index));
+
+    const enabledCount = creds.filter((c) => !c.disabled).length;
+    const disabledCount = creds.length - enabledCount;
+
+    if (creds.length > 0) {
+      const sRow = document.createElement("div");
+      sRow.className = "cred-search-row";
+      const sInput = document.createElement("input");
+      sInput.type = "text";
+      sInput.className = "input input-sm";
+      sInput.placeholder = t("credSearchPlaceholder");
+      sInput.value = rcState.q || "";
+      sInput.addEventListener("input", () => {
+        rcState.q = sInput.value;
+        rcState.page = 1;
+        renderCredList();
+      });
+      sRow.appendChild(sInput);
+
+      const seg = document.createElement("div");
+      seg.className = "cred-seg";
+      const segButtons = [];
+      [
+        ["all", t("credFilterAll", { n: creds.length })],
+        ["enabled", t("credFilterEnabled", { n: enabledCount })],
+        ["disabled", t("credFilterDisabled", { n: disabledCount })]
+      ].forEach(([mode, label]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.className = rcState.filter === mode ? "active" : "";
+        b.addEventListener("click", () => {
+          rcState.filter = mode;
+          rcState.page = 1;
+          for (const sb of segButtons) sb.btn.classList.toggle("active", sb.mode === mode);
+          renderCredList();
+        });
+        segButtons.push({ mode, btn: b });
+        seg.appendChild(b);
+      });
+      sRow.appendChild(seg);
+      left.appendChild(sRow);
+    }
+
+    const credContainer = document.createElement("div");
+    left.appendChild(credContainer);
+
+    const renderCredList = () => {
+      credContainer.textContent = "";
+      const q = (rcState.q || "").trim().toLowerCase();
+      const filtered = creds.filter((c) => {
+        if (rcState.filter === "enabled" && c.disabled) return false;
+        if (rcState.filter === "disabled" && !c.disabled) return false;
+        if (!q) return true;
+        const hay = [
+          c.provider,
+          c.display_name,
+          c.label,
+          c.prefix,
+          c.key_mask,
+          c.name,
+          c.email,
+          c.note,
+          c.base_url,
+          c.auth_index,
+          c.disabled ? t("disabledTag") : t("enabledTag"),
+          formatDisabledReason(c),
+          ...(c.models || [])
+        ].filter(Boolean).join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+
+      const listEl = document.createElement("div");
+      listEl.className = "cred-list";
+      if (!creds.length) {
+        const empty = document.createElement("div");
+        empty.className = "form-help";
+        empty.style.padding = "8px 0";
+        empty.textContent = t("noCreds");
+        listEl.appendChild(empty);
+      } else if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.className = "form-help";
+        empty.style.padding = "8px 0";
+        empty.textContent = t("noCredMatch");
+        listEl.appendChild(empty);
+      } else {
+        const totalPages = Math.max(1, Math.ceil(filtered.length / CREDS_PAGE_SIZE));
+        if (rcState.page > totalPages) rcState.page = totalPages;
+        if (rcState.page < 1) rcState.page = 1;
+        const start = (rcState.page - 1) * CREDS_PAGE_SIZE;
+        const slice = filtered.slice(start, start + CREDS_PAGE_SIZE);
+        for (const c of slice) {
+          const checked = rule.auth_indexes.includes(c.auth_index);
+          const lbl = document.createElement("label");
+          lbl.className = "cred-opt" + (checked ? " selected" : "") + (c.disabled ? " is-disabled" : "");
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = checked;
+
+          const meta = document.createElement("div");
+          meta.className = "cred-meta";
+
+          // Row 1: Primary display name + masked key + kind tag + enabled/disabled/cooldown status badge
+          const nameRow = document.createElement("div");
+          nameRow.className = "cred-name";
+          const primaryName = c.display_name || c.label || c.auth_index;
+          const nameTxt = document.createElement("span");
+          nameTxt.textContent = primaryName;
+          nameRow.appendChild(nameTxt);
+
+          if (c.key_mask && c.key_mask !== primaryName) {
+            const km = document.createElement("span");
+            km.className = "cred-key-mask";
+            km.textContent = c.key_mask;
+            nameRow.appendChild(km);
+          }
+
+          if (c.provider) {
+            const provTag = document.createElement("span");
+            provTag.className = "badge badge-version";
+            provTag.textContent = String(c.provider).toUpperCase();
+            nameRow.appendChild(provTag);
+          }
+
+          const kindTag = document.createElement("span");
+          kindTag.className = "badge";
+          kindTag.textContent = c.kind === "oauth" ? t("oauthTag") : (c.kind === "service_account" ? t("serviceAccountTag") : t("apiKeyTag"));
+          nameRow.appendChild(kindTag);
+
+          const stTag = document.createElement("span");
+          const stDot = document.createElement("span");
+          if (c.disabled) {
+            stTag.className = "badge badge-disabled";
+            stDot.className = "cred-dot cred-dot-off";
+            stTag.appendChild(stDot);
+            const reason = formatDisabledReason(c);
+            stTag.appendChild(document.createTextNode(reason ? `${t("disabledTag")} · ${reason}` : t("disabledTag")));
+          } else if (c.unavailable) {
+            stTag.className = "badge badge-warn";
+            stDot.className = "cred-dot cred-dot-warn";
+            stTag.appendChild(stDot);
+            stTag.appendChild(document.createTextNode(t("unavailableTag")));
+          } else {
+            stTag.className = "badge badge-ok";
+            stDot.className = "cred-dot cred-dot-ok";
+            stTag.appendChild(stDot);
+            stTag.appendChild(document.createTextNode(t("enabledTag")));
+          }
+          nameRow.appendChild(stTag);
+
+          // Row 2: API Base URL + Note + Priority
+          const urlRow = document.createElement("div");
+          urlRow.className = "cred-url-row";
+          const row2Parts = [c.base_url || t("defaultApiUrl")];
+          if (c.note) row2Parts.push(`${t("notePrefix")}: ${c.note}`);
+          if (c.priority) row2Parts.push(`P${c.priority}`);
+          urlRow.textContent = row2Parts.join(" · ");
+
+          // Row 3: auth_index + models
+          const sub = document.createElement("div");
+          sub.className = "cred-sub";
+          const parts = [c.auth_index];
+          if (c.models && c.models.length) {
+            parts.push(c.models.slice(0, 4).join(", ") + (c.models.length > 4 ? ` +${c.models.length - 4}` : ""));
+          }
+          sub.textContent = parts.join(" · ");
+
+          meta.appendChild(nameRow);
+          meta.appendChild(urlRow);
+          meta.appendChild(sub);
+
+          let disabledHint = null;
+          if (c.disabled) {
+            disabledHint = document.createElement("div");
+            disabledHint.className = "cred-disabled-hint" + (checked ? "" : " hidden");
+            disabledHint.textContent = t("disabledPreconfigHint");
+            meta.appendChild(disabledHint);
+          }
+
+          cb.addEventListener("change", () => {
+            if (cb.checked) {
+              if (!rule.auth_indexes.includes(c.auth_index)) rule.auth_indexes.push(c.auth_index);
+            } else {
+              rule.auth_indexes = rule.auth_indexes.filter((x) => x !== c.auth_index);
+            }
+            markDirty();
+            countBadge.textContent = t("selectedCount", { n: rule.auth_indexes.length });
+            lbl.classList.toggle("selected", cb.checked);
+            if (disabledHint) disabledHint.classList.toggle("hidden", !cb.checked);
+            renderModelSuggestions();
+            renderSimulator();
+          });
+
+          lbl.appendChild(cb);
+          lbl.appendChild(meta);
+          listEl.appendChild(lbl);
+        }
+        credContainer.appendChild(listEl);
+
+        if (filtered.length > CREDS_PAGE_SIZE) {
+          const sp = document.createElement("div");
+          sp.className = "sub-pager";
+          const info = document.createElement("span");
+          info.textContent = t("rangeFmt", { from: start + 1, to: start + slice.length, total: filtered.length });
+          const nav = document.createElement("div");
+          nav.className = "toolbar-group";
+          const bPrev = document.createElement("button");
+          bPrev.type = "button";
+          bPrev.className = "btn btn-secondary btn-sm";
+          bPrev.textContent = t("prevPage");
+          bPrev.disabled = rcState.page <= 1;
+          bPrev.addEventListener("click", () => { rcState.page--; renderCredList(); });
+          const ind = document.createElement("span");
+          ind.className = "page-indicator";
+          ind.textContent = `${rcState.page} / ${totalPages}`;
+          const bNext = document.createElement("button");
+          bNext.type = "button";
+          bNext.className = "btn btn-secondary btn-sm";
+          bNext.textContent = t("nextPage");
+          bNext.disabled = rcState.page >= totalPages;
+          bNext.addEventListener("click", () => { rcState.page++; renderCredList(); });
+          nav.appendChild(bPrev);
+          nav.appendChild(ind);
+          nav.appendChild(bNext);
+          sp.appendChild(info);
+          sp.appendChild(nav);
+          credContainer.appendChild(sp);
+        }
+        return;
+      }
+      credContainer.appendChild(listEl);
+    };
+    renderCredList();
+
+    // Removable chips for any stale/orphaned saved auth-indexes no longer present in CPA
+    const unknownWrap = document.createElement("div");
+    unknownWrap.style.marginTop = "8px";
+    const renderUnknownChips = () => {
+      unknownWrap.textContent = "";
+      const unknowns = rule.auth_indexes.filter((x) => !credKnown.has(x));
+      unknownWrap.classList.toggle("hidden", !unknowns.length);
+      if (!unknowns.length) return;
+      const hint = document.createElement("div");
+      hint.className = "form-help";
+      hint.style.marginBottom = "4px";
+      hint.textContent = t("unknownSavedIdxHint");
+      unknownWrap.appendChild(hint);
+      const chips = document.createElement("div");
+      chips.className = "chips";
+      for (const u of unknowns) {
+        const ch = document.createElement("span");
+        ch.className = "chip";
+        const sp = document.createElement("span"); sp.textContent = u;
+        const xb = document.createElement("button");
+        xb.type = "button"; xb.className = "chip-x"; xb.textContent = "×";
+        xb.addEventListener("click", () => {
+          rule.auth_indexes = rule.auth_indexes.filter((x) => x !== u);
+          markDirty();
+          renderRules();
+        });
+        ch.appendChild(sp); ch.appendChild(xb);
+        chips.appendChild(ch);
+      }
+      unknownWrap.appendChild(chips);
+    };
+    renderUnknownChips();
+    left.appendChild(unknownWrap);
+
+    // Right column: Model patterns
+    const right = document.createElement("div");
+    const rLabel = document.createElement("div");
+    rLabel.className = "field-label";
+    rLabel.textContent = t("modelsLabel");
+    right.appendChild(rLabel);
+
+    const mChips = document.createElement("div");
+    mChips.className = "chips";
+    const renderModelChips = () => {
+      mChips.textContent = "";
+      for (const m of rule.models) {
+        const ch = document.createElement("span");
+        ch.className = "chip";
+        const sp = document.createElement("span"); sp.textContent = m;
+        const xb = document.createElement("button");
+        xb.type = "button"; xb.className = "chip-x"; xb.textContent = "×";
+        xb.addEventListener("click", () => {
+          rule.models = rule.models.filter((x) => x !== m);
+          markDirty();
+          renderModelChips();
+          renderModelSuggestions();
+          renderSimulator();
+        });
+        ch.appendChild(sp); ch.appendChild(xb);
+        mChips.appendChild(ch);
+      }
+    };
+    renderModelChips();
+    right.appendChild(mChips);
+
+    const mAddRow = document.createElement("div");
+    mAddRow.className = "chip-add-row";
+    const mInput = document.createElement("input");
+    mInput.type = "text";
+    mInput.className = "input input-sm mono";
+    mInput.placeholder = t("modelPlaceholder");
+    const addModel = () => {
+      const v = mInput.value.trim();
+      if (!v) return;
+      if (!rule.models.includes(v)) {
+        rule.models.push(v);
+        markDirty();
+        renderModelChips();
+        renderModelSuggestions();
+        renderSimulator();
+      }
+      mInput.value = "";
+    };
+    mInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addModel(); } });
+    const mBtn = document.createElement("button");
+    mBtn.type = "button"; mBtn.className = "btn btn-secondary btn-sm"; mBtn.textContent = t("addBtn");
+    mBtn.addEventListener("click", addModel);
+    mAddRow.appendChild(mInput); mAddRow.appendChild(mBtn);
+    right.appendChild(mAddRow);
+
+    const suggWrap = document.createElement("div");
+    suggWrap.className = "model-sugg";
+    const renderModelSuggestions = () => {
+      suggWrap.textContent = "";
+      const set = new Set(["*"]);
+      for (const c of creds) {
+        if (rule.auth_indexes.includes(c.auth_index)) {
+          for (const m of (c.models || [])) set.add(m);
+        }
+      }
+      for (const s of Array.from(set).slice(0, 14)) {
+        if (rule.models.includes(s)) continue;
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "sugg-btn"; b.textContent = "+ " + s;
+        b.addEventListener("click", () => {
+          rule.models.push(s);
+          markDirty();
+          renderModelChips();
+          renderModelSuggestions();
+          renderSimulator();
+        });
+        suggWrap.appendChild(b);
+      }
+    };
+    renderModelSuggestions();
+    right.appendChild(suggWrap);
+
+    body.appendChild(left);
+    body.appendChild(right);
+    card.appendChild(body);
+    return card;
+  }
+
+  function renderSimulator() {
+    const sel = $("sim-cred");
+    const prev = sel.value;
+    sel.textContent = "";
+    const creds = state.mergedCreds.length ? state.mergedCreds : ((state.status && state.status.credentials) || []);
+    const seen = new Set();
+    for (const c of creds) {
+      seen.add(c.auth_index);
+      const opt = document.createElement("option");
+      opt.value = c.auth_index;
+      const parts = [c.display_name || c.label || c.auth_index];
+      if (c.key_mask && c.key_mask !== parts[0]) parts.push(c.key_mask);
+      if (c.disabled) parts.push("[" + t("disabledTag") + "]");
+      opt.textContent = `${parts.join(" ")} (${c.auth_index})`;
+      sel.appendChild(opt);
+    }
+    if (state.draft) {
+      for (const r of state.draft.rules) {
+        for (const x of r.auth_indexes) {
+          if (seen.has(x)) continue;
+          seen.add(x);
+          const opt = document.createElement("option");
+          opt.value = x;
+          opt.textContent = x;
+          sel.appendChild(opt);
+        }
+      }
+    }
+    if (prev && seen.has(prev)) sel.value = prev;
+  }
+
+  function matchModelPattern(pat, model) {
+    const p = String(pat || "").trim();
+    const m = String(model || "").trim();
+    if (!p || !m) return false;
+    const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    return new RegExp(`^${escaped}$`).test(m);
+  }
+
+  function runSimulation() {
+    const idx = $("sim-cred").value.trim();
+    const model = $("sim-model").value.trim();
+    const box = $("sim-result");
+    if (!idx || !model) {
+      box.className = "sim-result miss";
+      box.textContent = t("simNoCred");
+      return;
+    }
+    const rules = (state.draft && state.draft.rules) || [];
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (!r.auth_indexes.includes(idx)) continue;
+      for (const pat of r.models) {
+        if (matchModelPattern(pat, model)) {
+          box.className = "sim-result match";
+          box.textContent = t("simMatch", { n: i + 1, idx, pat });
+          return;
+        }
+      }
+    }
+    box.className = "sim-result miss";
+    box.textContent = t("simMiss");
+  }
+
+  function renderSettings() {
+    if (!state.draft) return;
+    $("opt-diagnostics").checked = !!state.draft.diagnostics;
+    $("opt-fallback").value = state.draft.cross_protocol_fallback || "auto";
+    $("opt-timeout").value = state.draft.capture_timeout == null ? "" : String(state.draft.capture_timeout);
+    $("opt-ttl").value = state.draft.cache_ttl == null ? "" : String(state.draft.cache_ttl);
+    $("opt-kib").value = state.draft.max_response_kib == null ? "" : String(state.draft.max_response_kib);
+    validateSettingsFields();
+  }
+
+  function validateSettingsFields() {
+    const d = state.draft;
+    const rawTimeout = d ? d.capture_timeout : $("opt-timeout").value;
+    const rawTTL = d ? d.cache_ttl : $("opt-ttl").value;
+    const rawKiB = d ? d.max_response_kib : $("opt-kib").value;
+    const okTimeout = validateTimeout(rawTimeout);
+    const okTTL = validateTTL(rawTTL);
+    const okKiB = validateKiB(rawKiB);
+    $("err-timeout").textContent = okTimeout ? "" : t("errTimeout");
+    $("err-ttl").textContent = okTTL ? "" : t("errTTL");
+    $("err-kib").textContent = okKiB ? "" : t("errKiB");
+    return okTimeout && okTTL && okKiB;
+  }
+
+  function renderAll() {
+    renderWarnings();
+    renderOverview();
+    renderRules();
+    renderSettings();
+  }
+
+  function setSavingState(saving) {
+    state.saving = saving;
+    $("btn-save").disabled = saving;
+    $("btn-save-settings").disabled = saving;
+  }
+
+  // ---- Save & Actions ----
+  async function saveDraft() {
+    if (!state.draft || state.saving) return;
+    if (!validateSettingsFields()) {
+      switchTab("settings");
+      const errMsg = !validateTimeout(state.draft.capture_timeout)
+        ? t("errTimeout")
+        : (!validateTTL(state.draft.cache_ttl) ? t("errTTL") : t("errKiB"));
+      showToast(errMsg, "err");
+      return;
+    }
+    const cleanRules = [];
+    for (let i = 0; i < (state.draft.rules || []).length; i++) {
+      const r = state.draft.rules[i];
+      const indexes = Array.from(new Set((r.auth_indexes || []).map((x) => String(x || "").trim()).filter(Boolean)));
+      const models = Array.from(new Set((r.models || []).map((x) => String(x || "").trim()).filter(Boolean)));
+      if (!indexes.length || !models.length) {
+        switchTab("rules");
+        showToast(t("errRuleEmpty", { n: i + 1 }), "err");
+        return;
+      }
+      if (indexes.some((x) => /\s|\*/.test(x))) {
+        switchTab("rules");
+        showToast(t("errRuleIdx", { n: i + 1 }), "err");
+        return;
+      }
+      cleanRules.push({ "auth-indexes": indexes, "models": models });
+    }
+
+    // Snapshot validated payload & dirty sequence BEFORE awaiting any network call.
+    const submitDirtySeq = state.dirtySeq;
+    const payload = {
+      "diagnostics": !!state.draft.diagnostics,
+      "cross-protocol-fallback": state.draft.cross_protocol_fallback || "auto",
+      "capture-timeout": String(state.draft.capture_timeout).trim(),
+      "cache-ttl": String(state.draft.cache_ttl).trim(),
+      "max-response-kib": Number(String(state.draft.max_response_kib).trim()),
+      "rules": cleanRules,
+      "auth-index": null,
+      "model": null
+    };
+
+    // Fail-closed optimistic concurrency check against latest host config.
+    if (!state.rawConfigHash) {
+      showToast(t("saveConflict"), "warn");
+      return;
+    }
+    setSavingState(true);
+    try {
+      const latest = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`);
+      if (latest.status === 401 || latest.status === 403) {
+        setConnBadge("auth");
+        return;
+      }
+      if (!latest.ok || !latest.data) {
+        showToast(t("saveErr", { msg: latest.status ? ("HTTP " + latest.status) : "network_error" }), "err");
+        return;
+      }
+      if (JSON.stringify(latest.data) !== state.rawConfigHash) {
+        showToast(t("saveConflict"), "warn");
+        return;
+      }
+
+      const res = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (res.status === 401 || res.status === 403) {
+        setConnBadge("auth");
+        return;
+      }
+      if (!res.ok) {
+        const knownCodes = new Set(["invalid_body", "invalid_config", "invalid_plugin_id", "plugin_not_found", "route_not_found", "network_error"]);
+        const code = res.data && typeof res.data.error === "string" && knownCodes.has(res.data.error) ? res.data.error : ("HTTP " + res.status);
+        showToast(t("saveErr", { msg: code }), "err");
+        return;
+      }
+      // Refresh config baseline immediately; preserve newer user edits if user typed during PATCH.
+      const postCfg = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`);
+      if (postCfg.ok && postCfg.data) {
+        state.rawConfig = postCfg.data;
+        state.rawConfigHash = JSON.stringify(postCfg.data);
+      } else {
+        state.rawConfigHash = "";
+      }
+      if (state.dirtySeq === submitDirtySeq) {
+        state.dirty = false;
+        $("dirty-bar").classList.add("hidden");
+      }
+      showToast(t("savedOk"), "ok");
+      // Poll briefly until CPA finishes hot-reloading without wiping any edits made after submit.
+      setTimeout(() => {
+        if (state.dirtySeq === submitDirtySeq) refreshAll(false);
+      }, 300);
+    } finally {
+      setSavingState(false);
+    }
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".cpa-tab").forEach((btn) => {
+      const active = btn.getAttribute("data-tab") === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    ["overview", "rules", "settings"].forEach((id) => {
+      $("panel-" + id).classList.toggle("hidden", id !== tab);
+    });
+  }
+
+  // ---- Wire Events ----
+  function bindUI() {
+    document.querySelectorAll(".cpa-tab").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+    });
+
+    $("btn-refresh").addEventListener("click", () => refreshAll(false));
+    $("btn-auth-toggle").addEventListener("click", () => {
+      $("auth-bar").classList.toggle("hidden");
+    });
+    $("btn-auth-apply").addEventListener("click", () => {
+      state.mgmtKey = $("mgmt-key-input").value.trim();
+      state.autoAuth = false;
+      refreshAll(true);
+    });
+    $("mgmt-key-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); $("btn-auth-apply").click(); }
+    });
+    $("btn-auth-clear").addEventListener("click", () => {
+      state.mgmtKey = "";
+      $("mgmt-key-input").value = "";
+      setConnBadge("auth");
+    });
+
+    $("btn-discard").addEventListener("click", () => {
+      refreshAll(true);
+    });
+    $("btn-save").addEventListener("click", saveDraft);
+    $("btn-save-settings").addEventListener("click", saveDraft);
+
+    $("btn-clear-cache").addEventListener("click", async () => {
+      const res = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/cache/clear`, { method: "POST" });
+      if (res.ok && res.data) {
+        showToast(t("clearedOk", { n: res.data.cleared || 0 }), "ok");
+        refreshAll(false);
+      } else if (res.status === 401 || res.status === 403) {
+        setConnBadge("auth");
+      }
+    });
+
+    $("btn-reset-diag").addEventListener("click", async () => {
+      const res = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/diagnostics/reset`, { method: "POST" });
+      if (res.ok) {
+        state.eventsPage = 1;
+        showToast(t("resetOk"), "ok");
+        refreshAll(false);
+      } else if (res.status === 401 || res.status === 403) {
+        setConnBadge("auth");
+      }
+    });
+
+    // Events filtering & server-side pagination
+    let filterDebounce = null;
+    $("filter-req").addEventListener("input", () => {
+      $("btn-search-clear").classList.toggle("hidden", !$("filter-req").value.trim());
+      clearTimeout(filterDebounce);
+      filterDebounce = setTimeout(() => {
+        state.eventsQuery = $("filter-req").value.trim();
+        state.eventsPage = 1;
+        refreshEventsOnly();
+      }, 220);
+    });
+    $("btn-search-clear").addEventListener("click", () => {
+      state.eventsQuery = "";
+      state.eventsPage = 1;
+      $("filter-req").value = "";
+      $("btn-search-clear").classList.add("hidden");
+      refreshEventsOnly();
+    });
+    $("btn-filter-clear").addEventListener("click", () => {
+      state.eventsCategory = "all";
+      state.eventsQuery = "";
+      state.eventsPage = 1;
+      renderCategoryPills();
+      $("filter-req").value = "";
+      refreshEventsOnly();
+    });
+    $("events-page-size").addEventListener("change", () => {
+      state.eventsPageSize = Number($("events-page-size").value) || DEFAULT_EVENT_PAGE_SIZE;
+      state.eventsPage = 1;
+      refreshEventsOnly();
+    });
+    $("btn-ev-first").addEventListener("click", () => { state.eventsPage = 1; refreshEventsOnly(); });
+    $("btn-ev-prev").addEventListener("click", () => { state.eventsPage = Math.max(1, state.eventsPage - 1); refreshEventsOnly(); });
+    $("btn-ev-next").addEventListener("click", () => {
+      const tp = (state.status && state.status.events_total_pages) || 1;
+      state.eventsPage = Math.min(tp, state.eventsPage + 1);
+      refreshEventsOnly();
+    });
+    $("btn-ev-last").addEventListener("click", () => {
+      state.eventsPage = (state.status && state.status.events_total_pages) || 1;
+      refreshEventsOnly();
+    });
+
+    // Rules actions & pagination
+    $("btn-add-rule").addEventListener("click", () => {
+      if (!state.draft) return;
+      state.draft.rules.push({ auth_indexes: [], models: ["*"] });
+      state.rulesPage = Math.max(1, Math.ceil(state.draft.rules.length / RULES_PAGE_SIZE));
+      markDirty();
+      renderRules();
+    });
+    $("btn-rules-prev").addEventListener("click", () => {
+      state.rulesPage = Math.max(1, state.rulesPage - 1);
+      renderRules();
+    });
+    $("btn-rules-next").addEventListener("click", () => {
+      const tp = Math.max(1, Math.ceil(((state.draft && state.draft.rules.length) || 0) / RULES_PAGE_SIZE));
+      state.rulesPage = Math.min(tp, state.rulesPage + 1);
+      renderRules();
+    });
+
+    // Simulator
+    $("btn-sim-run").addEventListener("click", runSimulation);
+    $("sim-model").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runSimulation(); }
+    });
+
+    // Settings
+    $("opt-diagnostics").addEventListener("change", () => {
+      if (!state.draft) return;
+      state.draft.diagnostics = $("opt-diagnostics").checked;
+      markDirty();
+    });
+    $("opt-fallback").addEventListener("change", () => {
+      if (!state.draft) return;
+      state.draft.cross_protocol_fallback = $("opt-fallback").value || "auto";
+      markDirty();
+    });
+    $("opt-timeout").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.capture_timeout = $("opt-timeout").value;
+      validateSettingsFields();
+      markDirty();
+    });
+    $("opt-ttl").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.cache_ttl = $("opt-ttl").value;
+      validateSettingsFields();
+      markDirty();
+    });
+    $("opt-kib").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.max_response_kib = $("opt-kib").value;
+      validateSettingsFields();
+      markDirty();
+    });
+    $("btn-reset-defaults").addEventListener("click", () => {
+      if (state.draft) state.draft.cross_protocol_fallback = "auto";
+      applySettingsPreset("15m", "30m", 2048, false);
+    });
+    $("btn-preset-default").addEventListener("click", () => applySettingsPreset("15m", "30m", 2048));
+    $("btn-preset-long").addEventListener("click", () => applySettingsPreset("30m", "1h", 4096));
+    $("btn-preset-compact").addEventListener("click", () => applySettingsPreset("5m", "15m", 512));
+
+    let autoTimer = null;
+    $("auto-refresh").addEventListener("change", () => {
+      clearInterval(autoTimer);
+      autoTimer = null;
+      const ms = Number($("auto-refresh").value) || 0;
+      if (ms > 0) {
+        autoTimer = setInterval(() => {
+          if (!document.hidden && state.connected && state.activeTab === "overview") {
+            refreshEventsOnly();
+          }
+        }, ms);
+      }
+    });
+  }
+
+  function applySettingsPreset(timeout, ttl, kib, diag) {
+    if (!state.draft) return;
+    if (typeof diag === "boolean") state.draft.diagnostics = diag;
+    state.draft.capture_timeout = timeout;
+    state.draft.cache_ttl = ttl;
+    state.draft.max_response_kib = String(kib);
+    markDirty();
+    renderSettings();
+  }
+
+  async function boot() {
+    initThemeBridge();
+    initLocaleBridge();
+    bindUI();
+    const detected = await readCpaMgmtKey();
+    if (detected) {
+      state.mgmtKey = detected;
+      state.autoAuth = true;
+    }
+    await refreshAll(true);
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,2167 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"maps"
+	"strings"
+	"time"
+)
+
+const (
+	targetFormatClaude = "claude"
+	targetFormatGemini = "gemini"
+
+	geminiBypassSentinel = "skip_thought_signature_validator"
+	geminiContextBypass  = "context_engineering_is_the_way_to_go"
+	cpaGeminiCarrierPfx  = "cpa-gemini-carrier-v1:"
+	cpaCommentaryMarker  = "cpa:commentary:v1"
+
+	maxSigOwnerEntries   = 4096
+	maxOwnersPerSig      = 8
+	maxGeminiStreamParts = 256
+	geminiPartOverhead   = 256
+)
+
+func isSupportedTargetFormat(format string) bool {
+	return format == targetFormatClaude || format == targetFormatGemini
+}
+
+// --- Bounded multi-owner signature provenance ---
+
+type sigOwnerScope struct {
+	authID       string
+	targetFormat string
+	model        string
+	expires      time.Time
+}
+
+type sigOwnerRecord struct {
+	owners []sigOwnerScope
+	seq    uint64
+}
+
+type sigClassification uint8
+
+const (
+	sigClassUnknown sigClassification = iota
+	sigClassLocal
+	sigClassKnownForeign
+	sigClassExplicitForeign
+	sigClassSentinel
+)
+
+func sigDigest(sig string) digest {
+	return sha256.Sum256([]byte(sig))
+}
+
+func sigDigests(sigs []string) []digest {
+	if len(sigs) == 0 {
+		return nil
+	}
+	out := make([]digest, 0, len(sigs))
+	seen := make(map[digest]struct{}, len(sigs))
+	for _, raw := range sigs {
+		s := normalizeSigPayload(raw)
+		if s == "" || isGeminiBypassSentinel(s) {
+			continue
+		}
+		d := sigDigest(s)
+		if _, dup := seen[d]; dup {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if len(out) == cap(out) {
+		return out
+	}
+	compact := make([]digest, len(out))
+	copy(compact, out)
+	return compact
+}
+
+// isAdmissibleGeminiReplaySig validates whether a captured Gemini signature may enter
+// replay cache or provenance (P1-F03): rejects bypass sentinels, CPA carriers,
+// commentary markers, explicit non-Gemini/Vertex provider prefixes, and implausible shapes.
+func isAdmissibleGeminiReplaySig(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || isGeminiBypassSentinel(trimmed) {
+		return false
+	}
+	if strings.HasPrefix(trimmed, cpaGeminiCarrierPfx) || trimmed == cpaCommentaryMarker {
+		return false
+	}
+	prefix, payload := splitProviderPrefix(trimmed)
+	if prefix != "" && prefix != "gemini" && prefix != "vertex" {
+		return false
+	}
+	if payload == "" || isGeminiBypassSentinel(payload) {
+		return false
+	}
+	if strings.HasPrefix(payload, cpaGeminiCarrierPfx) || payload == cpaCommentaryMarker {
+		return false
+	}
+	return isPlausibleGeminiSignature(trimmed)
+}
+
+// marshalJSONCompact encodes v without HTML-escaping <, >, & so protective scrubbing
+// does not spuriously inflate payloads near maxRequestBytes.
+func marshalJSONCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
+}
+
+func isGeminiBypassSentinel(sig string) bool {
+	s := strings.TrimSpace(sig)
+	return s == geminiBypassSentinel || s == geminiContextBypass
+}
+
+// splitProviderPrefix extracts an optional "provider#" prefix matching CPA's
+// SignaturePayloadWithoutProviderPrefix convention.
+func splitProviderPrefix(raw string) (prefix, payload string) {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '#'); idx > 0 && idx < 24 {
+		p := strings.ToLower(s[:idx])
+		switch p {
+		case "gemini", "vertex", "claude", "anthropic", "gpt", "openai", "grok", "kimi", "meta", "swe":
+			return p, s[idx+1:]
+		}
+	}
+	return "", s
+}
+
+func normalizeSigPayload(raw string) string {
+	_, payload := splitProviderPrefix(raw)
+	return strings.TrimSpace(payload)
+}
+
+func isPlausibleGeminiSignature(raw string) bool {
+	_, s := splitProviderPrefix(raw)
+	if len(s) < 11 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f {
+			return false
+		}
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if decoded, err := enc.DecodeString(s); err == nil && len(decoded) >= 8 {
+			return true
+		}
+	}
+	return false
+}
+
+func pruneExpiredOwners(owners []sigOwnerScope, now time.Time) []sigOwnerScope {
+	n := 0
+	for _, o := range owners {
+		if now.Before(o.expires) {
+			owners[n] = o
+			n++
+		}
+	}
+	return owners[:n]
+}
+
+// recordSigOwnerLocked upserts a signature owner scope into the bounded multi-owner
+// provenance map without clobbering other credentials/protocols that observed the same digest.
+func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp, now time.Time) {
+	if authID == "" || !isSupportedTargetFormat(targetFormat) || len(sigs) == 0 {
+		return
+	}
+	if sigOwner == nil {
+		sigOwner = map[digest]sigOwnerRecord{}
+	}
+	for _, raw := range sigs {
+		sig := normalizeSigPayload(raw)
+		if sig == "" || isGeminiBypassSentinel(sig) {
+			continue
+		}
+		k := sigDigest(sig)
+		rec, exists := sigOwner[k]
+		if exists {
+			rec.owners = pruneExpiredOwners(rec.owners, now)
+		} else if len(sigOwner) >= maxSigOwnerEntries {
+			evictOldestSigOwnerLocked(now)
+		}
+		updated := false
+		for i := range rec.owners {
+			if rec.owners[i].authID == authID && rec.owners[i].targetFormat == targetFormat && rec.owners[i].model == model {
+				if exp.After(rec.owners[i].expires) {
+					rec.owners[i].expires = exp
+				}
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			if len(rec.owners) >= maxOwnersPerSig {
+				victim := 0
+				for i := 1; i < len(rec.owners); i++ {
+					if rec.owners[i].expires.Before(rec.owners[victim].expires) {
+						victim = i
+					}
+				}
+				rec.owners[victim] = sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, expires: exp}
+			} else {
+				rec.owners = append(rec.owners, sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, expires: exp})
+			}
+		}
+		lruSeq++
+		rec.seq = lruSeq
+		sigOwner[k] = rec
+	}
+}
+
+func evictOldestSigOwnerLocked(now time.Time) {
+	swept := false
+	for k, rec := range sigOwner {
+		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) == 0 {
+			delete(sigOwner, k)
+			swept = true
+		} else {
+			sigOwner[k] = rec
+		}
+	}
+	if swept && len(sigOwner) < maxSigOwnerEntries {
+		return
+	}
+	var victim digest
+	var minSeq uint64
+	first := true
+	for k, rec := range sigOwner {
+		if first || rec.seq < minSeq {
+			first = false
+			minSeq = rec.seq
+			victim = k
+		}
+	}
+	if !first {
+		delete(sigOwner, victim)
+	}
+}
+
+// renewSigOwnerDigestsLocked extends TTL only for already-existing matching owner scopes.
+// It never decodes cached JSON and never creates or overwrites other owners.
+func renewSigOwnerDigestsLocked(digests []digest, authID, targetFormat, model string, newExp, now time.Time) {
+	if len(digests) == 0 || authID == "" || !isSupportedTargetFormat(targetFormat) {
+		return
+	}
+	for _, k := range digests {
+		rec, ok := sigOwner[k]
+		if !ok {
+			continue
+		}
+		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) == 0 {
+			delete(sigOwner, k)
+			continue
+		}
+		changed := false
+		for i := range rec.owners {
+			if rec.owners[i].authID == authID && rec.owners[i].targetFormat == targetFormat && rec.owners[i].model == model {
+				if newExp.After(rec.owners[i].expires) {
+					rec.owners[i].expires = newExp
+					changed = true
+				}
+			}
+		}
+		if changed {
+			lruSeq++
+			rec.seq = lruSeq
+		}
+		sigOwner[k] = rec
+	}
+}
+
+func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time) sigClassification {
+	trimmed := strings.TrimSpace(rawSig)
+	if trimmed == "" {
+		return sigClassUnknown
+	}
+	if isGeminiBypassSentinel(trimmed) {
+		return sigClassSentinel
+	}
+	if strings.HasPrefix(trimmed, cpaGeminiCarrierPfx) || trimmed == cpaCommentaryMarker {
+		return sigClassExplicitForeign
+	}
+	prefix, payload := splitProviderPrefix(trimmed)
+	if targetFormat == targetFormatGemini && prefix != "" && prefix != "gemini" && prefix != "vertex" {
+		return sigClassExplicitForeign
+	}
+	if targetFormat == targetFormatClaude && prefix != "" && prefix != "claude" && prefix != "anthropic" {
+		return sigClassExplicitForeign
+	}
+	if payload == "" {
+		return sigClassExplicitForeign
+	}
+	if isGeminiBypassSentinel(payload) {
+		return sigClassSentinel
+	}
+
+	k := sigDigest(payload)
+	if rec, ok := sigOwner[k]; ok {
+		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) == 0 {
+			delete(sigOwner, k)
+		} else {
+			matchedLocal := false
+			for i := range rec.owners {
+				if rec.owners[i].targetFormat == targetFormat && rec.owners[i].authID == authID && rec.owners[i].model == model {
+					matchedLocal = true
+					if limit.TTL > 0 {
+						if newExp := now.Add(limit.TTL); newExp.After(rec.owners[i].expires) {
+							rec.owners[i].expires = newExp
+						}
+					}
+				}
+			}
+			if matchedLocal {
+				lruSeq++
+				rec.seq = lruSeq
+				sigOwner[k] = rec
+				return sigClassLocal
+			}
+			sigOwner[k] = rec
+			return sigClassKnownForeign
+		}
+	}
+	if targetFormat == targetFormatGemini && !isPlausibleGeminiSignature(trimmed) {
+		return sigClassExplicitForeign
+	}
+	return sigClassUnknown
+}
+
+func extractClaudeSignatures(blocks []any) []string {
+	var out []string
+	for _, raw := range blocks {
+		b, _ := raw.(obj)
+		if b["type"] == "thinking" {
+			if sig, _ := b["signature"].(string); strings.TrimSpace(sig) != "" {
+				out = append(out, sig)
+			}
+		}
+	}
+	return out
+}
+
+// scrubForeignClaudeLocked removes thinking blocks whose signature belongs to
+// another protocol/credential/model or carries a Gemini sentinel/carrier marker.
+// If stripping foreign blocks leaves an assistant turn completely empty, that
+// poisoned turn is removed from messages; if every message would be removed,
+// the single remaining turn is replaced with an unsigned empty text block so
+// poisoned foreign signatures can NEVER fail-open upstream.
+func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+	if fallbackMode == fallbackModeOff || body == nil {
+		return false
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	nextMsgs := make([]any, 0, len(msgs))
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		blocks, ok := m["content"].([]any)
+		if !ok || len(blocks) == 0 {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		filtered := make([]any, 0, len(blocks))
+		turnChanged := false
+		for _, rawBlock := range blocks {
+			b, ok := rawBlock.(obj)
+			if !ok {
+				filtered = append(filtered, rawBlock)
+				continue
+			}
+			if b["type"] == "thinking" {
+				sig, _ := b["signature"].(string)
+				cls := classifySigLocked(sig, authID, targetFormatClaude, model, now)
+				if cls == sigClassKnownForeign || cls == sigClassExplicitForeign || cls == sigClassSentinel {
+					turnChanged = true
+					continue
+				}
+			}
+			filtered = append(filtered, rawBlock)
+		}
+		if !turnChanged {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		changed = true
+		if len(filtered) == 0 {
+			continue
+		}
+		m["content"] = filtered
+		nextMsgs = append(nextMsgs, m)
+	}
+	if !changed {
+		return false
+	}
+	if len(nextMsgs) == 0 {
+		// Never fail-open with original poisoned signatures when every turn was foreign-only.
+		nextMsgs = []any{obj{"role": "assistant", "content": []any{obj{"type": "text", "text": ""}}}}
+	}
+	body["messages"] = nextMsgs
+	return true
+}
+
+// scrubForeignClaudeForGeminiLocked is a tool-less/overload safety net when a Claude
+// client switches to a Gemini/Vertex channel.
+func scrubForeignClaudeForGeminiLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+	if fallbackMode == fallbackModeOff || body == nil {
+		return false
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	nextMsgs := make([]any, 0, len(msgs))
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		blocks, ok := m["content"].([]any)
+		if !ok || len(blocks) == 0 {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		filtered := make([]any, 0, len(blocks))
+		turnChanged := false
+		for _, rawBlock := range blocks {
+			b, ok := rawBlock.(obj)
+			if !ok {
+				filtered = append(filtered, rawBlock)
+				continue
+			}
+			if b["type"] == "thinking" {
+				sig, _ := b["signature"].(string)
+				cls := classifySigLocked(sig, authID, targetFormatGemini, model, now)
+				scrub := cls == sigClassKnownForeign || cls == sigClassExplicitForeign ||
+					(fallbackMode == fallbackModeStrict && cls == sigClassUnknown)
+				if scrub {
+					turnChanged = true
+					continue
+				}
+			}
+			filtered = append(filtered, rawBlock)
+		}
+		if !turnChanged {
+			nextMsgs = append(nextMsgs, rawMsg)
+			continue
+		}
+		changed = true
+		if len(filtered) == 0 {
+			continue
+		}
+		m["content"] = filtered
+		nextMsgs = append(nextMsgs, m)
+	}
+	if !changed {
+		return false
+	}
+	if len(nextMsgs) == 0 {
+		nextMsgs = []any{obj{"role": "assistant", "content": []any{obj{"type": "text", "text": ""}}}}
+	}
+	body["messages"] = nextMsgs
+	return true
+}
+
+// scrubForeignGeminiForClaudeLocked is the symmetric tool-less/overload safety net when a
+// Gemini client switches to a Claude channel.
+func scrubForeignGeminiForClaudeLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+	if fallbackMode == fallbackModeOff || body == nil {
+		return false
+	}
+	contents, ok := body["contents"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	nextContents := make([]any, 0, len(contents))
+	for _, rawContent := range contents {
+		c, ok := rawContent.(obj)
+		if !ok || !isGeminiModelRole(c["role"]) {
+			nextContents = append(nextContents, rawContent)
+			continue
+		}
+		parts, ok := c["parts"].([]any)
+		if !ok || len(parts) == 0 {
+			nextContents = append(nextContents, rawContent)
+			continue
+		}
+		filtered := make([]any, 0, len(parts))
+		turnChanged := false
+		for _, rawPart := range parts {
+			p, ok := rawPart.(obj)
+			if !ok {
+				filtered = append(filtered, rawPart)
+				continue
+			}
+			kind := classifyGeminiPart(p)
+			sig, hasSig := geminiPartSig(p)
+			if !hasSig {
+				filtered = append(filtered, rawPart)
+				continue
+			}
+			cls := classifySigLocked(sig, authID, targetFormatClaude, model, now)
+			if cls == sigClassKnownForeign || cls == sigClassExplicitForeign || cls == sigClassSentinel {
+				turnChanged = true
+				if kind == partKindSigOnly {
+					continue
+				}
+				if kind == partKindThought {
+					if txt, _ := p["text"].(string); strings.TrimSpace(txt) == "" {
+						continue
+					}
+				}
+				pc := maps.Clone(p)
+				deleteGeminiPartSig(pc)
+				filtered = append(filtered, pc)
+				continue
+			}
+			filtered = append(filtered, rawPart)
+		}
+		if !turnChanged {
+			nextContents = append(nextContents, rawContent)
+			continue
+		}
+		changed = true
+		if len(filtered) == 0 {
+			continue
+		}
+		c["parts"] = filtered
+		nextContents = append(nextContents, c)
+	}
+	if !changed {
+		return false
+	}
+	if len(nextContents) == 0 {
+		nextContents = []any{obj{"role": "model", "parts": []any{obj{"text": ""}}}}
+	}
+	body["contents"] = nextContents
+	return true
+}
+
+// --- Unified Gemini Part classifier (P0-02) ---
+
+type geminiPartKind uint8
+
+const (
+	partKindUnknown geminiPartKind = iota
+	partKindFunctionCall
+	partKindFunctionResponse
+	partKindStructured
+	partKindThought
+	partKindSigOnly
+	partKindText
+)
+
+func geminiPartSig(part obj) (string, bool) {
+	if s, ok := part["thoughtSignature"].(string); ok && strings.TrimSpace(s) != "" {
+		return s, true
+	}
+	if s, ok := part["thought_signature"].(string); ok && strings.TrimSpace(s) != "" {
+		return s, true
+	}
+	return "", false
+}
+
+func deleteGeminiPartSig(part obj) bool {
+	_, h1 := part["thoughtSignature"]
+	_, h2 := part["thought_signature"]
+	if !h1 && !h2 {
+		return false
+	}
+	delete(part, "thoughtSignature")
+	delete(part, "thought_signature")
+	return true
+}
+
+func setGeminiPartSig(part obj, sig string) bool {
+	cur, hasCamel := part["thoughtSignature"].(string)
+	_, hasSnake := part["thought_signature"]
+	if hasCamel && cur == sig && !hasSnake {
+		return false
+	}
+	delete(part, "thought_signature")
+	part["thoughtSignature"] = sig
+	return true
+}
+
+func geminiPartIsThoughtFlag(part obj) bool {
+	b, _ := part["thought"].(bool)
+	return b
+}
+
+func geminiPartFunctionCall(part obj) (obj, string, bool) {
+	if fc, ok := part["functionCall"].(obj); ok && fc != nil {
+		return fc, "functionCall", true
+	}
+	if fc, ok := part["function_call"].(obj); ok && fc != nil {
+		return fc, "function_call", true
+	}
+	return nil, "", false
+}
+
+func geminiPartFunctionResponse(part obj) (obj, bool) {
+	if fr, ok := part["functionResponse"].(obj); ok && fr != nil {
+		return fr, true
+	}
+	if fr, ok := part["function_response"].(obj); ok && fr != nil {
+		return fr, true
+	}
+	return nil, false
+}
+
+// classifyGeminiPart establishes a strict priority order so structured parts
+// (especially functionCall) are NEVER misclassified as droppable thoughts even
+// if a hybrid payload sets thought:true on them.
+func classifyGeminiPart(part obj) geminiPartKind {
+	if part == nil {
+		return partKindUnknown
+	}
+	if _, _, ok := geminiPartFunctionCall(part); ok {
+		return partKindFunctionCall
+	}
+	if _, ok := geminiPartFunctionResponse(part); ok {
+		return partKindFunctionResponse
+	}
+	hasText := false
+	textVal := ""
+	hasSig := false
+	onlyThoughtKeys := true
+	for k, v := range part {
+		switch k {
+		case "thought":
+			// flag checked below
+		case "thoughtSignature", "thought_signature":
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				hasSig = true
+			}
+		case "text":
+			s, ok := v.(string)
+			if !ok {
+				onlyThoughtKeys = false
+				continue
+			}
+			hasText = true
+			textVal = s
+		default:
+			onlyThoughtKeys = false
+		}
+	}
+	if !onlyThoughtKeys {
+		return partKindStructured
+	}
+	if geminiPartIsThoughtFlag(part) {
+		return partKindThought
+	}
+	if hasSig && (!hasText || textVal == "") {
+		return partKindSigOnly
+	}
+	if hasText {
+		return partKindText
+	}
+	return partKindUnknown
+}
+
+func isGeminiModelRole(role any) bool {
+	s, _ := role.(string)
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s == "model" || s == "assistant"
+}
+
+func isGeminiToolResponseRole(role any) bool {
+	if role == nil {
+		return true
+	}
+	s, ok := role.(string)
+	if !ok {
+		return false
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	return s == "" || s == "user" || s == "function"
+}
+
+func stableGeminiSystem(body obj) any {
+	if sys, ok := body["systemInstruction"]; ok && sys != nil {
+		return sys
+	}
+	if sys, ok := body["system_instruction"]; ok && sys != nil {
+		return sys
+	}
+	return nil
+}
+
+func stableGeminiTools(body obj) any {
+	tools, ok := body["tools"].([]any)
+	if !ok {
+		return body["tools"]
+	}
+	out := make([]any, 0, len(tools))
+	for _, raw := range tools {
+		t, ok := raw.(obj)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		c := maps.Clone(t)
+		if decls, ok := c["function_declarations"]; ok {
+			if _, hasCamel := c["functionDeclarations"]; !hasCamel {
+				c["functionDeclarations"] = decls
+			}
+			delete(c, "function_declarations")
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// stableGeminiParts strips pure thought parts, signature-only carriers, signatures,
+// and volatile call IDs so exact-prefix and history-chained turn keys stay invariant
+// across translator round-trips, while NEVER dropping functionCall or structured parts.
+func stableGeminiParts(parts []any) []any {
+	out := make([]any, 0, len(parts))
+	var textBuf strings.Builder
+	hasTextBuf := false
+	flushText := func() {
+		if !hasTextBuf {
+			return
+		}
+		txt := textBuf.String()
+		textBuf.Reset()
+		hasTextBuf = false
+		if strings.TrimSpace(txt) != "" {
+			out = append(out, obj{"text": txt})
+		}
+	}
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			flushText()
+			out = append(out, raw)
+			continue
+		}
+		kind := classifyGeminiPart(p)
+		if kind == partKindThought || kind == partKindSigOnly {
+			continue
+		}
+		c := maps.Clone(p)
+		delete(c, "thoughtSignature")
+		delete(c, "thought_signature")
+		if kind == partKindFunctionCall {
+			fc, key, _ := geminiPartFunctionCall(c)
+			fcClone := maps.Clone(fc)
+			delete(fcClone, "id")
+			if fcClone["args"] == nil {
+				fcClone["args"] = obj{}
+			}
+			delete(c, key)
+			c["functionCall"] = fcClone
+		} else if kind == partKindFunctionResponse {
+			fr, _ := geminiPartFunctionResponse(c)
+			frClone := maps.Clone(fr)
+			delete(frClone, "id")
+			delete(c, "function_response")
+			c["functionResponse"] = frClone
+		} else if kind == partKindText {
+			delete(c, "thought")
+		}
+		if len(c) == 1 {
+			if txt, ok := c["text"].(string); ok {
+				textBuf.WriteString(txt)
+				hasTextBuf = true
+				continue
+			}
+		}
+		flushText()
+		out = append(out, c)
+	}
+	flushText()
+	return out
+}
+
+type geminiSavedTurn struct {
+	LeadingThoughts []obj  `json:"leading_thoughts,omitempty"`
+	FirstFuncSig    string `json:"first_func_sig,omitempty"`
+	TrailingTextSig string `json:"trailing_text_sig,omitempty"`
+	HasFunctionCall bool   `json:"has_function_call,omitempty"`
+}
+
+func (g geminiSavedTurn) hasSignature() bool {
+	if isAdmissibleGeminiReplaySig(g.FirstFuncSig) || isAdmissibleGeminiReplaySig(g.TrailingTextSig) {
+		return true
+	}
+	for _, t := range g.LeadingThoughts {
+		if sig, ok := geminiPartSig(t); ok && isAdmissibleGeminiReplaySig(sig) {
+			return true
+		}
+	}
+	return false
+}
+
+// validForReplay enforces the full restore invariant (P1-F03): at least one
+// admissible signature exists AND every signature present across FirstFuncSig,
+// TrailingTextSig, and LeadingThoughts is admissible (with no malformed non-string fields).
+func (g geminiSavedTurn) validForReplay() bool {
+	found := false
+	for _, sig := range []string{g.FirstFuncSig, g.TrailingTextSig} {
+		if sig == "" {
+			continue
+		}
+		if !isAdmissibleGeminiReplaySig(sig) {
+			return false
+		}
+		found = true
+	}
+	for _, t := range g.LeadingThoughts {
+		for _, k := range []string{"thoughtSignature", "thought_signature"} {
+			rawVal, exists := t[k]
+			if !exists {
+				continue
+			}
+			s, ok := rawVal.(string)
+			if !ok || !isAdmissibleGeminiReplaySig(s) {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// geminiPartsHasSingleCallGroup verifies that parts contain at most one contiguous
+// functionCall group under CPA's call-group reset rules (symmetric with capture, P1-F02).
+func geminiPartsHasSingleCallGroup(parts []any) bool {
+	firstFunctionCallSeen := false
+	callGroups := 0
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			firstFunctionCallSeen = false
+			continue
+		}
+		kind := classifyGeminiPart(p)
+		switch kind {
+		case partKindThought, partKindSigOnly:
+			// Does not split call groups.
+		case partKindFunctionCall:
+			if !firstFunctionCallSeen {
+				firstFunctionCallSeen = true
+				callGroups++
+				if callGroups > 1 {
+					return false
+				}
+			}
+		default:
+			// Any non-thought visible part (including whitespace-only text) resets the call group.
+			firstFunctionCallSeen = false
+		}
+	}
+	return true
+}
+
+func (g geminiSavedTurn) signatures() []string {
+	var out []string
+	for _, t := range g.LeadingThoughts {
+		if sig, ok := geminiPartSig(t); ok {
+			out = append(out, sig)
+		}
+	}
+	if g.FirstFuncSig != "" {
+		out = append(out, g.FirstFuncSig)
+	}
+	if g.TrailingTextSig != "" {
+		out = append(out, g.TrailingTextSig)
+	}
+	return out
+}
+
+// geminiTurnComplete verifies functionCall <-> functionResponse symmetry,
+// including strict ID symmetry: either both sides omit IDs (matched by name+count),
+// or every call and response provides a unique one-to-one matching ID + name.
+func geminiTurnComplete(modelParts, nextUserParts []any) bool {
+	expectedByName := map[string]int{}
+	callByID := map[string]string{}
+	callCount := 0
+	callIDCount := 0
+	for _, raw := range modelParts {
+		p, _ := raw.(obj)
+		fc, _, ok := geminiPartFunctionCall(p)
+		if !ok {
+			continue
+		}
+		name, _ := fc["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			return false
+		}
+		expectedByName[name]++
+		callCount++
+		if id, _ := fc["id"].(string); id != "" {
+			if _, dup := callByID[id]; dup {
+				return false
+			}
+			callByID[id] = name
+			callIDCount++
+		}
+	}
+	if callCount == 0 {
+		return true
+	}
+	// Reject partially-ID'd model calls.
+	if callIDCount > 0 && callIDCount != callCount {
+		return false
+	}
+	matchedCount := 0
+	respIDCount := 0
+	remainingIDs := maps.Clone(callByID)
+	seenRespIDs := map[string]bool{}
+	for _, raw := range nextUserParts {
+		p, _ := raw.(obj)
+		fr, ok := geminiPartFunctionResponse(p)
+		if !ok {
+			continue
+		}
+		name, _ := fr["name"].(string)
+		if expectedByName[name] <= 0 {
+			return false
+		}
+		expectedByName[name]--
+		matchedCount++
+		if id, _ := fr["id"].(string); id != "" {
+			if seenRespIDs[id] {
+				return false
+			}
+			seenRespIDs[id] = true
+			respIDCount++
+			if callIDCount == 0 {
+				// Response provided an ID when calls had none.
+				return false
+			}
+			wantName, exists := remainingIDs[id]
+			if !exists || wantName != name {
+				return false
+			}
+			delete(remainingIDs, id)
+		}
+	}
+	if matchedCount != callCount {
+		return false
+	}
+	if callIDCount > 0 {
+		return respIDCount == callCount && len(remainingIDs) == 0
+	}
+	return respIDCount == 0
+}
+
+type geminiReplayCandidate struct {
+	msgIdx          int
+	prefix          digest
+	turnKey         digest
+	hasFunctionCall bool
+	canByTurn       bool
+	canReplay       bool
+}
+
+type geminiReplayPlan struct {
+	callerKey   digest
+	scope       digest
+	prefix      digest
+	historyHash digest
+	candidates  []geminiReplayCandidate
+	contents    []any
+	valid       bool
+}
+
+func prepareGeminiReplay(body obj, callerKey, scope digest) geminiReplayPlan {
+	contents, ok := body["contents"].([]any)
+	if !ok {
+		return geminiReplayPlan{}
+	}
+	prefix := hash([]any{scope, stableGeminiSystem(body), stableGeminiTools(body)})
+	// historyHash chains the FULL canonical conversation history (without systemInstruction/tools)
+	// so byTurn survives system/tools drift within the SAME conversation while remaining
+	// strictly isolated across any different conversation history (P0-R01).
+	historyHash := scope
+	var cands []geminiReplayCandidate
+
+	for i, raw := range contents {
+		c, ok := raw.(obj)
+		if !ok {
+			return geminiReplayPlan{}
+		}
+		parts, _ := c["parts"].([]any)
+		stableParts := stableGeminiParts(parts)
+		isModel := isGeminiModelRole(c["role"])
+		roleNorm := "user"
+		if isModel {
+			roleNorm = "model"
+		}
+		keyTurn := obj{"role": roleNorm, "parts": stableParts}
+		prefix = hash([]any{prefix, keyTurn})
+		historyHash = hash([]any{historyHash, keyTurn})
+
+		if !isModel {
+			continue
+		}
+
+		// Record EVERY model turn (including trailing or thought-only turns) so fallback
+		// scrubbing never misses any turn, while gating cache replay appropriately (P1-03).
+		hasFC := false
+		for _, rawPart := range parts {
+			if p, ok := rawPart.(obj); ok {
+				if classifyGeminiPart(p) == partKindFunctionCall {
+					hasFC = true
+					break
+				}
+			}
+		}
+		canReplay := i+1 < len(contents) && len(stableParts) > 0
+		// P0-R01: Disallow byTurn for plain-text turns; chain tool byTurn over FULL historyHash.
+		canByTurn := canReplay && hasFC
+		var turnKey digest
+		if canByTurn {
+			turnKey = historyHash
+		}
+		cands = append(cands, geminiReplayCandidate{
+			msgIdx:          i,
+			prefix:          prefix,
+			turnKey:         turnKey,
+			hasFunctionCall: hasFC,
+			canByTurn:       canByTurn,
+			canReplay:       canReplay,
+		})
+	}
+	return geminiReplayPlan{
+		callerKey:   callerKey,
+		scope:       scope,
+		prefix:      prefix,
+		historyHash: historyHash,
+		candidates:  cands,
+		contents:    contents,
+		valid:       true,
+	}
+}
+
+type geminiTurnPatch struct {
+	msgIdx      int
+	restored    []byte
+	scrubbed    []any
+	scrubDrop   bool
+	scrubActive bool
+}
+
+func firstGeminiFuncSig(parts []any) (string, bool) {
+	for _, raw := range parts {
+		p, _ := raw.(obj)
+		if classifyGeminiPart(p) == partKindFunctionCall {
+			return geminiPartSig(p)
+		}
+	}
+	return "", false
+}
+
+// buildGeminiFallbackPartsLocked scrubs foreign/unproven signatures and enforces
+// CPA-aligned Gemini call-group bypass sentinel invariants for a single model turn.
+// Returns (parts, changed, dropTurn).
+func buildGeminiFallbackPartsLocked(parts []any, authID, model, fallbackMode string, now time.Time) ([]any, bool, bool) {
+	if fallbackMode == fallbackModeOff || len(parts) == 0 {
+		return nil, false, false
+	}
+	out := make([]any, 0, len(parts))
+	changed := false
+	firstFunctionCallSeen := false
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		kind := classifyGeminiPart(p)
+		pc := maps.Clone(p)
+		sig, hasSig := geminiPartSig(pc)
+
+		isFC := kind == partKindFunctionCall
+		isFirstFC := isFC && !firstFunctionCallSeen
+		if isFC {
+			firstFunctionCallSeen = true
+		} else if kind != partKindThought && kind != partKindSigOnly {
+			// Match CPA gemini_sanitize.go L237-239: non-thought visible part resets call group.
+			firstFunctionCallSeen = false
+		}
+
+		scrubSig := false
+		if hasSig {
+			cls := classifySigLocked(sig, authID, targetFormatGemini, model, now)
+			switch cls {
+			case sigClassLocal:
+				// Verified native signature for this credential, protocol, and model.
+			case sigClassSentinel:
+				if !isFirstFC {
+					scrubSig = true
+				}
+			case sigClassKnownForeign, sigClassExplicitForeign:
+				scrubSig = true
+			case sigClassUnknown:
+				if fallbackMode == fallbackModeStrict {
+					scrubSig = true
+				}
+			}
+		}
+
+		if kind == partKindSigOnly && scrubSig {
+			changed = true
+			continue
+		}
+		if kind == partKindThought && scrubSig {
+			txt, _ := pc["text"].(string)
+			if strings.TrimSpace(txt) == "" {
+				changed = true
+				continue
+			}
+			if deleteGeminiPartSig(pc) {
+				changed = true
+			}
+			out = append(out, pc)
+			continue
+		}
+		if isFC {
+			if isFirstFC {
+				if scrubSig || !hasSig {
+					if setGeminiPartSig(pc, geminiBypassSentinel) {
+						changed = true
+					}
+				}
+			} else {
+				// Sibling parallel functionCalls must never carry a scrubbed or bypass signature.
+				if scrubSig || (hasSig && isGeminiBypassSentinel(sig)) {
+					if deleteGeminiPartSig(pc) {
+						changed = true
+					}
+				}
+			}
+			out = append(out, pc)
+			continue
+		}
+		if scrubSig {
+			if deleteGeminiPartSig(pc) {
+				changed = true
+			}
+		}
+		out = append(out, pc)
+	}
+	if !changed {
+		return nil, false, false
+	}
+	if len(out) == 0 {
+		return nil, true, true
+	}
+	return out, true, false
+}
+
+// buildGeminiPureScrubPatchesLocked generates fallback-only scrub patches for every
+// model turn under the given policy (used for hot-reload safety and oversize-restore fallback).
+func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, fallbackMode string, now time.Time) []geminiTurnPatch {
+	if fallbackMode == fallbackModeOff || len(contents) == 0 {
+		return nil
+	}
+	var patches []geminiTurnPatch
+	for i, raw := range contents {
+		c, ok := raw.(obj)
+		if !ok || !isGeminiModelRole(c["role"]) {
+			continue
+		}
+		parts, _ := c["parts"].([]any)
+		if fbParts, changed, dropTurn := buildGeminiFallbackPartsLocked(parts, authID, model, fallbackMode, now); changed {
+			patches = append(patches, geminiTurnPatch{
+				msgIdx:      i,
+				scrubbed:    fbParts,
+				scrubDrop:   dropTurn,
+				scrubActive: true,
+			})
+		}
+	}
+	return patches
+}
+
+func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, plan geminiReplayPlan, now time.Time, recordMetrics bool) (patches []geminiTurnPatch, miss bool, restoredAny bool, fallbackAny bool) {
+	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
+	var turnFreq map[digest]int
+	if !fallbackBlocked && len(plan.candidates) > 1 {
+		turnFreq = make(map[digest]int, len(plan.candidates))
+		for _, c := range plan.candidates {
+			if c.canByTurn {
+				turnFreq[c.turnKey]++
+			}
+		}
+	}
+	restoredBytes := 0
+	tracedHit := false
+	tracedTurnHit := false
+
+	for _, cand := range plan.candidates {
+		cObj, _ := plan.contents[cand.msgIdx].(obj)
+		parts, _ := cObj["parts"].([]any)
+
+		// Stage 1 (P1-R01): Always compute fallback scrubbing independently so untrusted
+		// signatures (including on structured/text parts) NEVER bypass scrubbing on cache hit.
+		fbParts, fbChanged, fbDrop := buildGeminiFallbackPartsLocked(parts, authID, model, fallbackMode, now)
+
+		// Stage 2: Check whether this turn already carries a proven-local tool signature.
+		// P0-R01: Never overwrite a proven-local signature on EITHER exact or byTurn lookup.
+		hasLocalFirstSig := false
+		if cand.hasFunctionCall {
+			if firstSig, okSig := firstGeminiFuncSig(parts); okSig && classifySigLocked(firstSig, authID, targetFormatGemini, model, now) == sigClassLocal {
+				hasLocalFirstSig = true
+			}
+		}
+
+		var restoredRaw []byte
+		if cand.canReplay && !hasLocalFirstSig {
+			nextObj, _ := plan.contents[cand.msgIdx+1].(obj)
+			nextParts, _ := nextObj["parts"].([]any)
+
+			hitKey := cand.prefix
+			hitEvent := "cache_hit"
+			v, ok := saved[cand.prefix]
+			if ok && !now.Before(v.expires) {
+				deleteSavedLocked(cand.prefix)
+				if recordMetrics {
+					traceLocked(requestID, "cache_expired")
+				}
+				ok = false
+			}
+			if !ok && cand.canByTurn && !fallbackBlocked && turnFreq[cand.turnKey] <= 1 {
+				if slot, hasTurn := byTurn[cand.turnKey]; hasTurn {
+					if !now.Before(slot.expires) {
+						delete(byTurn, cand.turnKey)
+					} else if !slot.ambiguous && !slot.evicted {
+						if fv, fok := saved[slot.prefixKey]; fok {
+							if !now.Before(fv.expires) {
+								deleteSavedLocked(slot.prefixKey)
+								if recordMetrics {
+									traceLocked(requestID, "cache_expired")
+								}
+							} else {
+								v = fv
+								hitKey = slot.prefixKey
+								hitEvent = "cache_hit_turn"
+								ok = true
+							}
+						} else {
+							delete(byTurn, cand.turnKey)
+						}
+					}
+				}
+			}
+
+			if ok && v.targetFormat == targetFormatGemini {
+				if cand.hasFunctionCall {
+					if !isGeminiToolResponseRole(nextObj["role"]) || !geminiTurnComplete(parts, nextParts) {
+						if recordMetrics {
+							traceLocked(requestID, "result_mismatch")
+						}
+						ok = false
+					}
+				}
+			} else {
+				ok = false
+			}
+
+			if ok {
+				if restoredBytes+len(v.signed) > maxRequestBytes {
+					if recordMetrics {
+						traceLocked(requestID, "ineligible_body_size")
+					}
+				} else {
+					if recordMetrics {
+						if hitEvent == "cache_hit_turn" {
+							if !tracedTurnHit {
+								traceLocked(requestID, hitEvent)
+								tracedTurnHit = true
+							} else {
+								eventCounts[hitEvent]++
+							}
+						} else {
+							if !tracedHit {
+								traceLocked(requestID, hitEvent)
+								tracedHit = true
+							} else {
+								eventCounts[hitEvent]++
+							}
+						}
+					}
+					restoredBytes += len(v.signed)
+					lruSeq++
+					v.seq = lruSeq
+					if limit.TTL > 0 {
+						newExp := now.Add(limit.TTL)
+						if newExp.After(v.expires) {
+							v.expires = newExp
+						}
+						if slot, hasTurn := byTurn[v.turnKey]; hasTurn {
+							if (!slot.ambiguous && !slot.evicted && slot.prefixKey == hitKey) || slot.ambiguous {
+								if newExp.After(slot.expires) {
+									slot.expires = newExp
+									byTurn[v.turnKey] = slot
+								}
+							}
+						}
+						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatGemini, v.model, v.expires, now)
+					}
+					saved[hitKey] = v
+					restoredRaw = v.signed
+					restoredAny = true
+				}
+			} else if cand.hasFunctionCall {
+				miss = true
+			}
+		}
+
+		if restoredRaw != nil || fbChanged {
+			if restoredRaw == nil && fbChanged {
+				fallbackAny = true
+			}
+			patches = append(patches, geminiTurnPatch{
+				msgIdx:      cand.msgIdx,
+				restored:    restoredRaw,
+				scrubbed:    fbParts,
+				scrubDrop:   fbDrop,
+				scrubActive: fbChanged,
+			})
+		}
+	}
+	return patches, miss, restoredAny, fallbackAny
+}
+
+func applyGeminiPatches(body obj, contents []any, patches []geminiTurnPatch, allowRestore bool) (restored bool, fallback bool) {
+	dropIndices := map[int]bool{}
+	for _, patch := range patches {
+		c, ok := contents[patch.msgIdx].(obj)
+		if !ok {
+			continue
+		}
+		if allowRestore && patch.restored != nil {
+			var savedTurn geminiSavedTurn
+			if decode(patch.restored, &savedTurn) && savedTurn.validForReplay() {
+				// Start from scrubbed parts (when available) so foreign signatures on structured
+				// or non-restored parts NEVER leak through a cache hit (P1-R01).
+				baseParts, _ := c["parts"].([]any)
+				if patch.scrubActive && !patch.scrubDrop && patch.scrubbed != nil {
+					baseParts = patch.scrubbed
+				}
+				// P1-F02: Symmetric replay call-group check. If live parts have multiple disjoint
+				// call groups (e.g. whitespace-text-separated FCs), do NOT restore; fall through
+				// to pure fallback scrubbing so every call group keeps its bypass sentinel!
+				if savedTurn.HasFunctionCall && !geminiPartsHasSingleCallGroup(baseParts) {
+					// Fall through to pure fallback below.
+				} else {
+					nextParts := make([]any, 0, len(savedTurn.LeadingThoughts)+len(baseParts))
+					for _, t := range savedTurn.LeadingThoughts {
+						nextParts = append(nextParts, maps.Clone(t))
+					}
+					firstFunctionCallSeen := false
+					firstGroupRestored := false
+					lastTextIdx := -1
+					for _, raw := range baseParts {
+						p, ok := raw.(obj)
+						if !ok {
+							nextParts = append(nextParts, raw)
+							continue
+						}
+						kind := classifyGeminiPart(p)
+						if kind == partKindThought || kind == partKindSigOnly {
+							continue
+						}
+						pc := maps.Clone(p)
+						if kind == partKindFunctionCall {
+							isFirstFC := !firstFunctionCallSeen
+							firstFunctionCallSeen = true
+							if isFirstFC && !firstGroupRestored && savedTurn.FirstFuncSig != "" {
+								setGeminiPartSig(pc, savedTurn.FirstFuncSig)
+								firstGroupRestored = true
+							} else if savedTurn.FirstFuncSig != "" {
+								deleteGeminiPartSig(pc)
+							}
+						} else {
+							firstFunctionCallSeen = false
+							if kind == partKindText {
+								if savedTurn.TrailingTextSig != "" {
+									deleteGeminiPartSig(pc)
+								}
+								lastTextIdx = len(nextParts)
+							}
+						}
+						nextParts = append(nextParts, pc)
+					}
+					if savedTurn.TrailingTextSig != "" && lastTextIdx >= 0 {
+						if tp, ok := nextParts[lastTextIdx].(obj); ok {
+							setGeminiPartSig(tp, savedTurn.TrailingTextSig)
+						}
+					}
+					c["parts"] = nextParts
+					restored = true
+					continue
+				}
+			}
+			// If cache decode failed or layout was incompatible, fall through to scrubbed parts!
+		}
+		if patch.scrubActive {
+			if patch.scrubDrop {
+				dropIndices[patch.msgIdx] = true
+			} else if patch.scrubbed != nil {
+				c["parts"] = patch.scrubbed
+			}
+			fallback = true
+		}
+	}
+	if len(dropIndices) > 0 {
+		if len(dropIndices) < len(contents) {
+			filtered := make([]any, 0, len(contents)-len(dropIndices))
+			for i, c := range contents {
+				if !dropIndices[i] {
+					filtered = append(filtered, c)
+				}
+			}
+			body["contents"] = filtered
+		} else {
+			// P1-R02: Never fail-open with poisoned turns if every turn in contents was dropped.
+			body["contents"] = []any{obj{"role": "model", "parts": []any{obj{"text": ""}}}}
+		}
+	}
+	return restored, fallback
+}
+
+// stripThoughtTextForSize removes non-essential thought text parts when a pure-scrubbed
+// payload still slightly exceeds maxRequestBytes after sentinel injection (P1-F01).
+func stripThoughtTextForSize(body obj) bool {
+	contents, ok := body["contents"].([]any)
+	if !ok {
+		return false
+	}
+	shrunk := false
+	for _, rawC := range contents {
+		c, ok := rawC.(obj)
+		if !ok || !isGeminiModelRole(c["role"]) {
+			continue
+		}
+		parts, ok := c["parts"].([]any)
+		if !ok {
+			continue
+		}
+		kept := make([]any, 0, len(parts))
+		for _, rawP := range parts {
+			if p, ok := rawP.(obj); ok && classifyGeminiPart(p) == partKindThought {
+				if _, hasSig := geminiPartSig(p); !hasSig {
+					continue
+				}
+			}
+			kept = append(kept, rawP)
+		}
+		if len(kept) > 0 && len(kept) < len(parts) {
+			c["parts"] = kept
+			shrunk = true
+		}
+	}
+	return shrunk
+}
+
+// marshalGeminiWithScrubFallback marshals body after applying patches:
+//  1. Uses HTML-unescaped compact JSON encoding to avoid spurious expansion.
+//  2. If restoring pushes the body over maxRequestBytes, retries with pure scrubbing only.
+//  3. If pure scrubbing itself still slightly exceeds maxRequestBytes (e.g. sentinel
+//     injection on a payload near 4 MiB), attempts to strip unsigned thought text and
+//     NEVER fails open back to the poisoned raw body (P1-F01).
+func marshalGeminiWithScrubFallback(rawOrig []byte, body obj, contents []any, patches []geminiTurnPatch) (out []byte, restored bool, fallback bool) {
+	didRestore, didFallback := applyGeminiPatches(body, contents, patches, true)
+	if !didRestore && !didFallback {
+		return nil, false, false
+	}
+	encoded, err := marshalJSONCompact(body)
+	if err == nil && len(encoded) <= maxRequestBytes {
+		return encoded, didRestore, didFallback
+	}
+	if !didRestore {
+		// Pure scrub itself slightly exceeded maxRequestBytes (e.g. sentinel expansion on ~4 MiB request):
+		// try stripping unsigned thought text to fit, and still return scrubbed output rather than failing open!
+		if stripThoughtTextForSize(body) {
+			if shrunk, err2 := marshalJSONCompact(body); err2 == nil {
+				return shrunk, false, true
+			}
+		}
+		if err == nil && len(encoded) > 0 {
+			return encoded, false, true
+		}
+		return nil, false, false
+	}
+	// Retry pure-scrub-only on a clean decode of rawOrig so we never drop scrubbing on oversize restore.
+	var retryBody obj
+	if len(rawOrig) == 0 || !decode(rawOrig, &retryBody) || retryBody == nil {
+		return nil, false, false
+	}
+	retryContents, _ := retryBody["contents"].([]any)
+	if len(retryContents) != len(contents) {
+		return nil, false, false
+	}
+	_, fbOnly := applyGeminiPatches(retryBody, retryContents, patches, false)
+	if !fbOnly {
+		return nil, false, false
+	}
+	encoded, err = marshalJSONCompact(retryBody)
+	if err != nil {
+		return nil, false, false
+	}
+	if len(encoded) > maxRequestBytes && stripThoughtTextForSize(retryBody) {
+		if shrunk, err2 := marshalJSONCompact(retryBody); err2 == nil {
+			return shrunk, false, true
+		}
+	}
+	return encoded, false, true
+}
+
+func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, callerKey, scope digest, startPolicyGen uint64) []byte {
+	plan := prepareGeminiReplay(body, callerKey, scope)
+	if !plan.valid {
+		return nil
+	}
+	now := time.Now()
+	mu.Lock()
+	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
+		// P1-R07: Policy changed mid-flight; do not commit old replay, but if the current
+		// rule still protects this request, apply pure scrubbing under the latest policy.
+		if rules.matches(a.authID, a.model) {
+			scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
+			mu.Unlock()
+			if len(scrubPatches) > 0 {
+				if out, _, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, plan.contents, scrubPatches); didFallback && out != nil {
+					trace(requestID, "cross_protocol_fallback")
+					return out
+				}
+			}
+			return nil
+		}
+		mu.Unlock()
+		return nil
+	}
+	if !rules.matches(a.authID, a.model) {
+		mu.Unlock()
+		return nil
+	}
+	fbMode := currentCfg.CrossProtocolFallback
+	patches, miss, _, _ := lookupGeminiMatchesLocked(requestID, a.authID, a.model, fbMode, plan, now, true)
+	if miss {
+		if len(saved) == 0 {
+			traceLocked(requestID, "cache_miss_empty")
+		} else {
+			traceLocked(requestID, "cache_miss")
+		}
+	}
+	a.prefix = plan.prefix
+	a.historyHash = plan.historyHash
+	if maxExp := now.Add(limit.Timeout); a.expires.After(maxExp) {
+		a.expires = maxExp
+	}
+	if len(active) < maxActiveAttempts {
+		setActiveLocked(requestID, a)
+	}
+	mu.Unlock()
+
+	if len(patches) == 0 {
+		return nil
+	}
+	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, plan.contents, patches)
+	if out == nil {
+		return nil
+	}
+	if didRestore {
+		trace(requestID, "restored")
+	}
+	if didFallback {
+		trace(requestID, "cross_protocol_fallback")
+	}
+	return out
+}
+
+// --- Gemini response parsing & capture ---
+
+// extractGeminiTurnFromParts separates leading pure thoughts, visible parts, and
+// signatures. lossy is true whenever the response contains ANY signature layout that
+// geminiSavedTurn cannot map back to a unique, deterministic part position (P1-R05):
+//   - signed non-trailing text part (followed by another text part)
+//   - multiple signed text parts
+//   - signed structured part
+//   - pendingSig colliding with a first functionCall that already has its own signature
+//   - multiple disjoint function-call groups or whitespace-separated function calls
+//   - signed non-leading thought part
+func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible []any, observedSigs []string, hasPartialArgs bool, lossy bool) {
+	seenVisible := false
+	firstFunctionCallSeen := false
+	callGroups := 0
+	signedTextCount := 0
+	sawSignedText := false
+	sawWhitespaceAfterFC := false
+	pendingSig := ""
+
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			continue
+		}
+		kind := classifyGeminiPart(p)
+		sig, hasSig := geminiPartSig(p)
+		admissibleSig := hasSig && isAdmissibleGeminiReplaySig(sig)
+		if admissibleSig {
+			observedSigs = append(observedSigs, sig)
+		}
+
+		if kind == partKindSigOnly {
+			if hasSig {
+				if !admissibleSig {
+					lossy = true
+					continue
+				}
+				if seenVisible {
+					if callGroups == 0 {
+						if savedTurn.TrailingTextSig != "" {
+							lossy = true
+						}
+						savedTurn.TrailingTextSig = sig
+						signedTextCount++
+						sawSignedText = true
+					} else {
+						lossy = true
+					}
+				} else {
+					if pendingSig != "" {
+						lossy = true
+					}
+					pendingSig = sig
+				}
+			}
+			continue
+		}
+
+		if kind == partKindThought {
+			if !seenVisible {
+				if hasSig && !admissibleSig {
+					// P1-F03: Never cache leading thoughts carrying sentinels, carriers, or foreign prefixes.
+					lossy = true
+					continue
+				}
+				tc := maps.Clone(p)
+				if admissibleSig {
+					setGeminiPartSig(tc, sig)
+				}
+				savedTurn.LeadingThoughts = append(savedTurn.LeadingThoughts, tc)
+			} else if hasSig {
+				lossy = true
+			}
+			continue
+		}
+
+		seenVisible = true
+		if kind == partKindFunctionCall {
+			if sawWhitespaceAfterFC {
+				// stableGeminiParts drops whitespace-only text, changing call-group boundaries.
+				lossy = true
+			}
+			fc, _, _ := geminiPartFunctionCall(p)
+			if _, hasPA := fc["partialArgs"]; hasPA {
+				hasPartialArgs = true
+			}
+			if _, hasPA := fc["partial_args"]; hasPA {
+				hasPartialArgs = true
+			}
+			if wc, _ := fc["willContinue"].(bool); wc {
+				hasPartialArgs = true
+			}
+			if wc, _ := fc["will_continue"].(bool); wc {
+				hasPartialArgs = true
+			}
+			savedTurn.HasFunctionCall = true
+			if !firstFunctionCallSeen {
+				firstFunctionCallSeen = true
+				callGroups++
+				if callGroups > 1 {
+					lossy = true
+				}
+				if hasSig && !admissibleSig {
+					lossy = true
+				} else if admissibleSig {
+					if pendingSig != "" && pendingSig != sig {
+						lossy = true
+					}
+					if savedTurn.FirstFuncSig == "" {
+						savedTurn.FirstFuncSig = sig
+					}
+				} else if pendingSig != "" && savedTurn.FirstFuncSig == "" {
+					savedTurn.FirstFuncSig = pendingSig
+				}
+				pendingSig = ""
+			} else if hasSig {
+				lossy = true
+			}
+			visible = append(visible, p)
+			continue
+		}
+
+		if kind == partKindStructured {
+			if hasSig {
+				lossy = true
+			}
+			firstFunctionCallSeen = false
+			if pendingSig != "" {
+				savedTurn.LeadingThoughts = append(savedTurn.LeadingThoughts, obj{
+					"thought":          true,
+					"text":             "",
+					"thoughtSignature": pendingSig,
+				})
+				pendingSig = ""
+			}
+			visible = append(visible, p)
+			continue
+		}
+
+		// Non-thought text part resets call group state (matching CPA gemini_sanitize.go).
+		if firstFunctionCallSeen {
+			if txt, _ := p["text"].(string); strings.TrimSpace(txt) == "" {
+				sawWhitespaceAfterFC = true
+			}
+		}
+		firstFunctionCallSeen = false
+		if pendingSig != "" {
+			savedTurn.LeadingThoughts = append(savedTurn.LeadingThoughts, obj{
+				"thought":          true,
+				"text":             "",
+				"thoughtSignature": pendingSig,
+			})
+			pendingSig = ""
+		}
+		if kind == partKindText {
+			if sawSignedText {
+				// A previous text part was signed, and another text part follows it:
+				// restoring onto lastTextIdx would shift the signature position!
+				lossy = true
+			}
+			if hasSig && !admissibleSig {
+				lossy = true
+			} else if admissibleSig {
+				signedTextCount++
+				if signedTextCount > 1 {
+					lossy = true
+				}
+				sawSignedText = true
+				savedTurn.TrailingTextSig = sig
+			}
+		}
+		visible = append(visible, p)
+	}
+	if pendingSig != "" && len(visible) > 0 && savedTurn.TrailingTextSig == "" && callGroups == 0 {
+		savedTurn.TrailingTextSig = pendingSig
+	}
+	return savedTurn, visible, observedSigs, hasPartialArgs, lossy
+}
+
+func isAcceptableGeminiFinishReason(reason string, stream bool) bool {
+	r := strings.ToUpper(strings.TrimSpace(reason))
+	if stream {
+		return r == "STOP" || r == "MAX_TOKENS"
+	}
+	return r == "" || r == "STOP" || r == "MAX_TOKENS"
+}
+
+type geminiStreamPart struct {
+	part    obj
+	kind    geminiPartKind
+	textBuf strings.Builder
+	isBuf   bool
+}
+
+type geminiStreamParser struct {
+	pending        []byte
+	parts          []*geminiStreamPart
+	finishReason   string
+	sawFinish      bool
+	hasPartialArgs bool
+	parsedBytes    int
+	bufBytes       int
+}
+
+func (p *geminiStreamParser) retainedBytes() int {
+	return cap(p.pending) + p.parsedBytes + p.bufBytes
+}
+
+func (p *geminiStreamParser) materializeParts() []any {
+	out := make([]any, 0, len(p.parts))
+	for _, sp := range p.parts {
+		if sp.isBuf {
+			cp := maps.Clone(sp.part)
+			cp["text"] = sp.textBuf.String()
+			out = append(out, cp)
+		} else {
+			out = append(out, sp.part)
+		}
+	}
+	return out
+}
+
+func (p *geminiStreamParser) appendPending(data []byte, available, maxResp int) bool {
+	if len(data) == 0 {
+		return true
+	}
+	need := len(p.pending) + len(data)
+	if need > cap(p.pending) {
+		other := p.retainedBytes() - cap(p.pending)
+		room := available - other
+		if need > room {
+			return false
+		}
+		capacity := min(room, maxResp, max(need, 2*cap(p.pending)))
+		buf := make([]byte, len(p.pending), capacity)
+		copy(buf, p.pending)
+		p.pending = buf
+	}
+	p.pending = append(p.pending, data...)
+	return true
+}
+
+func (p *geminiStreamParser) feed(chunk []byte, available, maxResp int) (done, aborted, budgetExceeded bool) {
+	// Support single-frame raw JSON or single-frame "data: {...}" without trailing newline
+	// (CPA's TranslateStream passes single JSON frames without a trailing newline).
+	trimmedWhole := bytes.TrimSpace(chunk)
+	if len(p.pending) == 0 && len(trimmedWhole) > 0 && bytes.IndexByte(trimmedWhole, '\n') < 0 {
+		if bytes.Equal(trimmedWhole, []byte("[DONE]")) || bytes.Equal(trimmedWhole, []byte("data: [DONE]")) {
+			if !p.sawFinish {
+				return false, true, false
+			}
+			return true, false, false
+		}
+		candidate := trimmedWhole
+		if bytes.HasPrefix(candidate, []byte("data:")) {
+			candidate = bytes.TrimSpace(candidate[5:])
+		}
+		if len(candidate) > 0 && candidate[0] == '{' && json.Valid(candidate) {
+			return p.processFrame(candidate, available)
+		}
+	}
+
+	rest := chunk
+	for len(rest) > 0 {
+		nl := bytes.IndexByte(rest, '\n')
+		if nl < 0 {
+			if !p.appendPending(rest, available, maxResp) {
+				return false, false, true
+			}
+			return false, false, false
+		}
+		var line []byte
+		if len(p.pending) > 0 {
+			if !p.appendPending(rest[:nl], available, maxResp) {
+				return false, false, true
+			}
+			line = p.pending
+		} else {
+			line = rest[:nl]
+		}
+		rest = rest[nl+1:]
+
+		lineDone, lineAborted, lineBudget := p.processLine(line, available)
+		if len(p.pending) > 0 {
+			if cap(p.pending) > 16<<10 {
+				p.pending = nil
+			} else {
+				p.pending = p.pending[:0]
+			}
+		}
+		if lineBudget {
+			return false, false, true
+		}
+		if lineAborted {
+			return false, true, false
+		}
+		if lineDone {
+			return true, false, false
+		}
+	}
+	return false, false, false
+}
+
+func (p *geminiStreamParser) processLine(line []byte, available int) (done, aborted, budgetExceeded bool) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 || line[0] == ':' {
+		return false, false, false
+	}
+	if bytes.HasPrefix(line, []byte("event:")) || bytes.HasPrefix(line, []byte("id:")) || bytes.HasPrefix(line, []byte("retry:")) {
+		return false, false, false
+	}
+	if bytes.HasPrefix(line, []byte("data:")) {
+		line = bytes.TrimSpace(line[5:])
+	}
+	if len(line) == 0 {
+		return false, false, false
+	}
+	if bytes.Equal(line, []byte("[DONE]")) {
+		if !p.sawFinish {
+			return false, true, false
+		}
+		return true, false, false
+	}
+	return p.processFrame(line, available)
+}
+
+func (p *geminiStreamParser) processFrame(frame []byte, available int) (done, aborted, budgetExceeded bool) {
+	// P1-R06: Check raw frame size against remaining budget BEFORE JSON decoding.
+	if len(frame) > available-p.retainedBytes() {
+		return false, false, true
+	}
+	var env struct {
+		Candidates []struct {
+			Index        int    `json:"index"`
+			FinishReason string `json:"finishReason"`
+			Content      struct {
+				Parts []any `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if !decode(frame, &env) {
+		return false, true, false
+	}
+	if len(env.Candidates) == 0 {
+		return false, false, false
+	}
+	// Only aggregate candidate index 0 so multi-candidate streams never interleave.
+	candIdx := -1
+	for i := range env.Candidates {
+		if env.Candidates[i].Index == 0 {
+			candIdx = i
+			break
+		}
+	}
+	if candIdx < 0 {
+		return false, false, false
+	}
+	cand := env.Candidates[candIdx]
+	if cand.FinishReason != "" {
+		p.finishReason = cand.FinishReason
+		p.sawFinish = true
+	}
+	// Charge full conservative frame size once for any structured/functionCall parts in the frame
+	// instead of dividing by total part count (P1-R06).
+	frameCharged := false
+	chargeStructured := func() bool {
+		cost := geminiPartOverhead
+		if !frameCharged {
+			cost += len(frame)
+			frameCharged = true
+		}
+		p.parsedBytes += cost
+		return p.retainedBytes() <= available
+	}
+	for _, rawPart := range cand.Content.Parts {
+		part, ok := rawPart.(obj)
+		if !ok {
+			continue
+		}
+		kind := classifyGeminiPart(part)
+		if kind == partKindFunctionCall {
+			if len(p.parts) >= maxGeminiStreamParts {
+				return false, false, true
+			}
+			fc, _, _ := geminiPartFunctionCall(part)
+			if _, hasPA := fc["partialArgs"]; hasPA {
+				p.hasPartialArgs = true
+			}
+			if _, hasPA := fc["partial_args"]; hasPA {
+				p.hasPartialArgs = true
+			}
+			if wc, _ := fc["willContinue"].(bool); wc {
+				p.hasPartialArgs = true
+			}
+			if wc, _ := fc["will_continue"].(bool); wc {
+				p.hasPartialArgs = true
+			}
+			if !chargeStructured() {
+				return false, false, true
+			}
+			p.parts = append(p.parts, &geminiStreamPart{part: part, kind: kind})
+			continue
+		}
+		if kind == partKindText || kind == partKindThought {
+			txt, _ := part["text"].(string)
+			sig, hasSig := geminiPartSig(part)
+			if n := len(p.parts); n > 0 {
+				prev := p.parts[n-1]
+				if prev.isBuf && prev.kind == kind {
+					if _, prevHasSig := geminiPartSig(prev.part); !prevHasSig {
+						if len(txt)+p.retainedBytes() > available {
+							return false, false, true
+						}
+						prevCap := prev.textBuf.Cap()
+						prev.textBuf.WriteString(txt)
+						p.bufBytes += prev.textBuf.Cap() - prevCap
+						if hasSig {
+							setGeminiPartSig(prev.part, sig)
+							p.parsedBytes += len(sig)
+						}
+						if p.retainedBytes() > available {
+							return false, false, true
+						}
+						continue
+					}
+				}
+			}
+			if len(p.parts) >= maxGeminiStreamParts {
+				return false, false, true
+			}
+			sp := &geminiStreamPart{part: maps.Clone(part), kind: kind, isBuf: true}
+			delete(sp.part, "text")
+			sp.textBuf.WriteString(txt)
+			p.bufBytes += sp.textBuf.Cap()
+			p.parsedBytes += geminiPartOverhead + len(sig)
+			if p.retainedBytes() > available {
+				return false, false, true
+			}
+			p.parts = append(p.parts, sp)
+			continue
+		}
+		if len(p.parts) >= maxGeminiStreamParts {
+			return false, false, true
+		}
+		if !chargeStructured() {
+			return false, false, true
+		}
+		p.parts = append(p.parts, &geminiStreamPart{part: part, kind: kind})
+	}
+	return false, false, false
+}
+
+func finalizeGeminiCapture(id, authID, model string, callerKey, scope, prefix, historyHash digest, streamParts []any, finishReason string, hasPartialArgs bool, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
+	parts := streamParts
+	if !stream {
+		var resp struct {
+			Candidates []struct {
+				Index        int    `json:"index"`
+				FinishReason string `json:"finishReason"`
+				Content      struct {
+					Parts []any `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if !decode(rawNonStream, &resp) || len(resp.Candidates) == 0 {
+			trace(id, "no_signed_tool")
+			return
+		}
+		// P1-R04: Strictly require candidate index 0 (matching stream parser).
+		candIdx := -1
+		for i := range resp.Candidates {
+			if resp.Candidates[i].Index == 0 {
+				candIdx = i
+				break
+			}
+		}
+		if candIdx < 0 {
+			trace(id, "no_signed_tool")
+			return
+		}
+		finishReason = resp.Candidates[candIdx].FinishReason
+		parts = resp.Candidates[candIdx].Content.Parts
+	}
+	if !isAcceptableGeminiFinishReason(finishReason, stream) {
+		trace(id, "no_signed_tool")
+		return
+	}
+	savedTurn, visible, observedSigs, extractedPartial, lossy := extractGeminiTurnFromParts(parts)
+	if extractedPartial {
+		hasPartialArgs = true
+	}
+	if len(observedSigs) == 0 && !savedTurn.hasSignature() {
+		trace(id, "no_signed_tool")
+		return
+	}
+
+	// Only cache into replay store when lossless and complete:
+	// - Tool turns require FirstFuncSig (P1-09) and non-MAX_TOKENS finish (P1-08)
+	// - Plain-text turns only use exact-prefix caching (byTurn disabled via zero turnKey, P0-R01)
+	// - Tool turns chain byTurn over the FULL canonical conversation historyHash (P0-R01)
+	var raw []byte
+	var key, turnKey digest
+	isTruncated := strings.EqualFold(strings.TrimSpace(finishReason), "MAX_TOKENS")
+	canCacheTurn := !hasPartialArgs && !lossy && savedTurn.hasSignature() && len(visible) > 0
+	if savedTurn.HasFunctionCall && (savedTurn.FirstFuncSig == "" || isTruncated) {
+		canCacheTurn = false
+	}
+	if canCacheTurn {
+		stableVis := stableGeminiParts(visible)
+		if len(stableVis) == 0 {
+			canCacheTurn = false
+		} else {
+			visibleTurn := obj{"role": "model", "parts": stableVis}
+			key = hash([]any{prefix, visibleTurn})
+			if savedTurn.HasFunctionCall && historyHash != (digest{}) {
+				turnKey = hash([]any{historyHash, visibleTurn})
+			}
+			var err error
+			raw, err = json.Marshal(savedTurn)
+			if err != nil {
+				trace(id, "cache_full")
+				return
+			}
+		}
+	}
+	savedDigests := sigDigests(savedTurn.signatures())
+
+	mu.Lock()
+	defer mu.Unlock()
+	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !rules.matches(authID, model) {
+		return
+	}
+	now := time.Now()
+	if limit.TTL > 0 && limit.TTL < ttl {
+		ttl = limit.TTL
+	}
+	sweepExpiredLocked(id, now)
+	exp := now.Add(ttl)
+
+	// Always record signature provenance (even for partialArgs, lossy, or truncated turns)
+	// so cross-protocol auto/strict fallback recognizes native signatures accurately.
+	recordSigOwnerLocked(observedSigs, authID, targetFormatGemini, model, exp, now)
+
+	if !canCacheTurn {
+		traceLocked(id, "provenance_recorded")
+		return
+	}
+	storeSavedEntryLocked(id, authID, model, targetFormatGemini, callerKey, key, turnKey, raw, savedDigests, exp, now)
+}
