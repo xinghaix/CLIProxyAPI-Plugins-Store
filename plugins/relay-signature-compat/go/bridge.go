@@ -205,9 +205,9 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope dig
 		now := time.Now()
 		var scrubbed bool
 		if r.SourceFormat == targetFormatClaude && r.ToFormat == targetFormatGemini {
-			scrubbed = scrubForeignClaudeForGeminiLocked(body, a.authID, fbMode, now)
+			scrubbed = scrubForeignClaudeForGeminiLocked(body, a.authID, a.model, fbMode, now)
 		} else {
-			scrubbed = scrubForeignGeminiForClaudeLocked(body, a.authID, fbMode, now)
+			scrubbed = scrubForeignGeminiForClaudeLocked(body, a.authID, a.model, fbMode, now)
 		}
 		if scrubbed {
 			traceLocked(r.RequestID, "cross_protocol_fallback")
@@ -311,29 +311,41 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	callerKey := a.callerKey
 	scope := a.link.scope
 	authID := a.authID
+	model := a.model
 	startPolicyGen := policyGen
 	alreadyNormalized := a.link.normalized
 	fbMode := currentCfg.CrossProtocolFallback
 	scrubbedClaude := false
 	if r.ToFormat == targetFormatClaude {
-		scrubbedClaude = scrubForeignClaudeLocked(body, authID, fbMode, now)
+		scrubbedClaude = scrubForeignClaudeLocked(body, authID, model, fbMode, now)
 	}
 	mu.Unlock()
 
 	if r.ToFormat == targetFormatGemini {
 		plan := prepareGeminiReplay(body, callerKey, scope)
+		cleanTicketOrig, _ := json.Marshal(body)
 
 		mu.Lock()
 		if policyGen != startPolicyGen {
+			// P1-R07: Policy changed while hashing; skip old replay, but still scrub under latest policy!
+			if rules.matches(authID, model) && plan.valid {
+				scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, authID, model, currentCfg.CrossProtocolFallback, time.Now())
+				mu.Unlock()
+				if len(scrubPatches) > 0 {
+					if out, _, didFallback := marshalGeminiWithScrubFallback(cleanTicketOrig, body, plan.contents, scrubPatches); didFallback && out != nil {
+						trace(id, "cross_protocol_fallback")
+						return out
+					}
+				}
+				return cleanTicketOrig
+			}
 			mu.Unlock()
-			clean, _ := json.Marshal(body)
-			return clean
+			return cleanTicketOrig
 		}
 		a = active[id]
 		if a == nil || a.link == nil || a.link.token != token || a.link.source != r.FromFormat || a.link.target != r.ToFormat || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 			mu.Unlock()
-			clean, _ := json.Marshal(body)
-			return clean
+			return cleanTicketOrig
 		}
 		recordMetrics := !alreadyNormalized && !a.link.normalized
 		markNormalizedLocked(a)
@@ -343,10 +355,9 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		if !plan.valid {
 			deleteActiveLocked(id)
 			mu.Unlock()
-			clean, _ := json.Marshal(body)
-			return clean
+			return cleanTicketOrig
 		}
-		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, currentCfg.CrossProtocolFallback, plan, time.Now(), recordMetrics)
+		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, a.model, currentCfg.CrossProtocolFallback, plan, time.Now(), recordMetrics)
 		if miss && recordMetrics {
 			if len(saved) == 0 {
 				traceLocked(id, "cache_miss_empty")
@@ -355,42 +366,50 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			}
 		}
 		a.prefix = plan.prefix
-		a.firstUserAnchor = plan.firstUserAnchor
-		a.prevUserAnchor = plan.prevUserAnchor
+		a.historyHash = plan.historyHash
 		mu.Unlock()
 
 		if len(patches) > 0 {
-			didRestore, didFallback := applyGeminiPatches(body, plan.contents, patches)
-			if recordMetrics {
-				if didRestore {
-					trace(id, "restored")
+			out, didRestore, didFallback := marshalGeminiWithScrubFallback(cleanTicketOrig, body, plan.contents, patches)
+			if out != nil {
+				if recordMetrics {
+					if didRestore {
+						trace(id, "restored")
+					}
+					if didFallback {
+						trace(id, "cross_protocol_fallback")
+					}
 				}
-				if didFallback {
-					trace(id, "cross_protocol_fallback")
-				}
+				return out
 			}
 		}
-		out, err := json.Marshal(body)
-		if err != nil {
-			return nil
-		}
-		return out
+		return cleanTicketOrig
 	}
 
 	// Claude target normalization: hash conversation history outside mu, then briefly lock.
 	plan := prepareReplay(body, callerKey, scope)
+	cleanTicketOrig, _ := json.Marshal(body)
 
 	mu.Lock()
 	if policyGen != startPolicyGen {
+		if rules.matches(authID, model) {
+			if scrubForeignClaudeLocked(body, authID, model, currentCfg.CrossProtocolFallback, time.Now()) {
+				scrubbedClaude = true
+			}
+		}
 		mu.Unlock()
-		clean, _ := json.Marshal(body)
-		return clean
+		if scrubbedClaude {
+			trace(id, "cross_protocol_fallback")
+			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
+				return out
+			}
+		}
+		return cleanTicketOrig
 	}
 	a = active[id]
 	if a == nil || a.link == nil || a.link.token != token || a.link.source != r.FromFormat || a.link.target != r.ToFormat || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 		mu.Unlock()
-		clean, _ := json.Marshal(body)
-		return clean
+		return cleanTicketOrig
 	}
 	recordMetrics := !alreadyNormalized && !a.link.normalized
 	markNormalizedLocked(a)
@@ -400,8 +419,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	if !plan.valid {
 		deleteActiveLocked(id)
 		mu.Unlock()
-		clean, _ := json.Marshal(body)
-		return clean
+		return cleanTicketOrig
 	}
 	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now(), recordMetrics)
 	if miss && recordMetrics {
@@ -415,6 +433,14 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	mu.Unlock()
 
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
+	out, err := json.Marshal(body)
+	if err != nil || len(out) > maxRequestBytes {
+		// Retain scrubbed ticket-stripped body if restoring pushed payload over maxRequestBytes.
+		if scrubbedClaude && recordMetrics {
+			trace(id, "cross_protocol_fallback")
+		}
+		return cleanTicketOrig
+	}
 	if recordMetrics {
 		if didRestore {
 			trace(id, "restored")
@@ -422,10 +448,6 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		if scrubbedClaude {
 			trace(id, "cross_protocol_fallback")
 		}
-	}
-	out, err := json.Marshal(body)
-	if err != nil {
-		return nil
 	}
 	return out
 }
@@ -459,7 +481,7 @@ func observeRaw(raw []byte) error {
 		mu.Lock()
 		id, exists := byToken[token]
 		a := active[id]
-		if !exists || a == nil || a.link == nil || !a.link.normalized || a.link.target != parsed.fromFormat {
+		if !exists || a == nil || a.link == nil || !a.link.normalized || a.link.source != parsed.toFormat || a.link.target != parsed.fromFormat {
 			mu.Unlock()
 			return nil
 		}
@@ -563,7 +585,7 @@ func observeByToken(token, fromFormat, toFormat string, stream bool, body []byte
 		return
 	}
 	a := active[id]
-	if a == nil || a.link == nil || !a.link.normalized || a.link.target != fromFormat {
+	if a == nil || a.link == nil || !a.link.normalized || a.link.source != toFormat || a.link.target != fromFormat {
 		mu.Unlock()
 		return
 	}

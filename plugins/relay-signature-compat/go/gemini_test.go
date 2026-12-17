@@ -449,7 +449,7 @@ rules:
 	completeRequest("pa-1")
 
 	mu.Lock()
-	cls := classifySigLocked(partialSig, "vertex-prod", targetFormatGemini, time.Now())
+	cls := classifySigLocked(partialSig, "vertex-prod", targetFormatGemini, "gemini-4-neon", time.Now())
 	mu.Unlock()
 	if cls != sigClassLocal {
 		t.Fatalf("partialArgs thoughtSignature should be recorded in sigOwner as local, got %v", cls)

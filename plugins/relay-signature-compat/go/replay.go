@@ -31,22 +31,21 @@ const (
 )
 
 type attempt struct {
-	link            *translation
-	stream          bool
-	targetFormat    string
-	authID          string
-	model           string
-	callerKey       digest
-	scope           digest
-	prefix          digest
-	firstUserAnchor digest
-	prevUserAnchor  digest
-	cacheGen        uint64
-	ruleGen         uint64
-	expires         time.Time
-	rawBytes        int
-	sse             *sseParser
-	geminiSSE       *geminiStreamParser
+	link         *translation
+	stream       bool
+	targetFormat string
+	authID       string
+	model        string
+	callerKey    digest
+	scope        digest
+	prefix       digest
+	historyHash  digest
+	cacheGen     uint64
+	ruleGen      uint64
+	expires      time.Time
+	rawBytes     int
+	sse          *sseParser
+	geminiSSE    *geminiStreamParser
 }
 
 type entry struct {
@@ -59,6 +58,10 @@ type entry struct {
 	targetFormat string
 	callerKey    digest
 	turnKey      digest
+}
+
+func (e entry) retainedBytes() int {
+	return cap(e.signed) + cap(e.sigDigests)*sha256.Size
 }
 
 type turnSlot struct {
@@ -396,7 +399,7 @@ func deleteSavedLocked(k digest) {
 	if slot, hasTurn := byTurn[v.turnKey]; hasTurn && !slot.ambiguous && slot.prefixKey == k {
 		delete(byTurn, v.turnKey)
 	}
-	savedBytes -= cap(v.signed)
+	savedBytes -= v.retainedBytes()
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
@@ -411,7 +414,7 @@ func evictSavedLocked(k digest, now time.Time) {
 		return
 	}
 	delete(saved, k)
-	savedBytes -= cap(v.signed)
+	savedBytes -= v.retainedBytes()
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
@@ -656,7 +659,7 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 		return bridge(r, body, a, scope, curPolicyGen, inflightFull)
 	}
 	if r.ToFormat == targetFormatGemini {
-		return replayGeminiDirect(r.RequestID, body, a, callerKey, scope, curPolicyGen)
+		return replayGeminiDirect(r.RequestID, r.Body, body, a, callerKey, scope, curPolicyGen)
 	}
 	return replayDirect(r.RequestID, body, a, callerKey, scope, curPolicyGen)
 }
@@ -831,7 +834,7 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time,
 					}
 				}
 				// Renew sigOwner via precomputed digests (zero JSON decoding under mu).
-				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.expires, now)
+				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.model, v.expires, now)
 			}
 			saved[hitKey] = v
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
@@ -860,27 +863,59 @@ func applyRestores(msgs []any, matched []matchedRestore) bool {
 func replayDirect(requestID string, body obj, a *attempt, callerKey, scope digest, startPolicyGen uint64) []byte {
 	now := time.Now()
 	mu.Lock()
-	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
+	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
+		if rules.matches(a.authID, a.model) {
+			scrubbed := scrubForeignClaudeLocked(body, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
+			mu.Unlock()
+			if scrubbed {
+				trace(requestID, "cross_protocol_fallback")
+				if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
+					return out
+				}
+			}
+			return nil
+		}
 		mu.Unlock()
 		return nil
 	}
-	scrubbedForeign := scrubForeignClaudeLocked(body, a.authID, currentCfg.CrossProtocolFallback, now)
+	if !rules.matches(a.authID, a.model) {
+		mu.Unlock()
+		return nil
+	}
+	scrubbedForeign := scrubForeignClaudeLocked(body, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
 	mu.Unlock()
+
+	var scrubbedOrig []byte
+	if scrubbedForeign {
+		scrubbedOrig, _ = json.Marshal(body)
+	}
 
 	plan := prepareReplay(body, callerKey, scope)
 	if !plan.valid {
-		if scrubbedForeign {
+		if scrubbedForeign && len(scrubbedOrig) > 0 && len(scrubbedOrig) <= maxRequestBytes {
 			trace(requestID, "cross_protocol_fallback")
-			out, err := json.Marshal(body)
-			if err == nil && len(out) <= maxRequestBytes {
-				return out
-			}
+			return scrubbedOrig
 		}
 		return nil
 	}
 	now = time.Now()
 	mu.Lock()
-	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
+	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
+		if rules.matches(a.authID, a.model) {
+			if scrubForeignClaudeLocked(body, a.authID, a.model, currentCfg.CrossProtocolFallback, now) {
+				scrubbedForeign = true
+			}
+		}
+		mu.Unlock()
+		if scrubbedForeign {
+			trace(requestID, "cross_protocol_fallback")
+			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
+				return out
+			}
+		}
+		return nil
+	}
+	if !rules.matches(a.authID, a.model) {
 		mu.Unlock()
 		return nil
 	}
@@ -902,18 +937,22 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	mu.Unlock()
 
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
-	if didRestore {
-		trace(requestID, "restored")
-	}
-	if scrubbedForeign {
-		trace(requestID, "cross_protocol_fallback")
-	}
 	if !didRestore && !scrubbedForeign {
 		return nil
 	}
 	out, err := json.Marshal(body)
 	if err != nil || len(out) > maxRequestBytes {
+		if scrubbedForeign && len(scrubbedOrig) > 0 && len(scrubbedOrig) <= maxRequestBytes {
+			trace(requestID, "cross_protocol_fallback")
+			return scrubbedOrig
+		}
 		return nil
+	}
+	if didRestore {
+		trace(requestID, "restored")
+	}
+	if scrubbedForeign {
+		trace(requestID, "cross_protocol_fallback")
 	}
 	return out
 }
@@ -1004,21 +1043,20 @@ func complete(blocks, results []any) bool {
 func chunk(id string, b []byte) { capture(id, b, true) }
 
 type consumeResult struct {
-	finished        bool
-	targetFormat    string
-	authID          string
-	model           string
-	callerKey       digest
-	scope           digest
-	prefix          digest
-	firstUserAnchor digest
-	prevUserAnchor  digest
-	blocks          []any
-	finishReason    string
-	hasPartialArgs  bool
-	curGen          uint64
-	startRuleGen    uint64
-	ttl             time.Duration
+	finished       bool
+	targetFormat   string
+	authID         string
+	model          string
+	callerKey      digest
+	scope          digest
+	prefix         digest
+	historyHash    digest
+	blocks         []any
+	finishReason   string
+	hasPartialArgs bool
+	curGen         uint64
+	startRuleGen   uint64
+	ttl            time.Duration
 }
 
 func capture(id string, b []byte, stream bool) {
@@ -1052,21 +1090,20 @@ func completeRequest(id string) {
 			traceLocked(id, "capture_timeout")
 		} else if len(bytes.TrimSpace(a.geminiSSE.pending)) == 0 {
 			res = consumeResult{
-				finished:        true,
-				targetFormat:    targetFormatGemini,
-				authID:          a.authID,
-				model:           a.model,
-				callerKey:       a.callerKey,
-				scope:           a.scope,
-				prefix:          a.prefix,
-				firstUserAnchor: a.firstUserAnchor,
-				prevUserAnchor:  a.prevUserAnchor,
-				blocks:          a.geminiSSE.materializeParts(),
-				finishReason:    a.geminiSSE.finishReason,
-				hasPartialArgs:  a.geminiSSE.hasPartialArgs,
-				curGen:          a.cacheGen,
-				startRuleGen:    a.ruleGen,
-				ttl:             limit.TTL,
+				finished:       true,
+				targetFormat:   targetFormatGemini,
+				authID:         a.authID,
+				model:          a.model,
+				callerKey:      a.callerKey,
+				scope:          a.scope,
+				prefix:         a.prefix,
+				historyHash:    a.historyHash,
+				blocks:         a.geminiSSE.materializeParts(),
+				finishReason:   a.geminiSSE.finishReason,
+				hasPartialArgs: a.geminiSSE.hasPartialArgs,
+				curGen:         a.cacheGen,
+				startRuleGen:   a.ruleGen,
+				ttl:            limit.TTL,
 			}
 		}
 	}
@@ -1079,7 +1116,7 @@ func completeRequest(id string) {
 
 func finalizeAttemptCapture(id string, res consumeResult, rawNonStream []byte, stream bool) {
 	if res.targetFormat == targetFormatGemini {
-		finalizeGeminiCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.firstUserAnchor, res.prevUserAnchor, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
+		finalizeGeminiCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.historyHash, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
 		return
 	}
 	finalizeCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.blocks, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
@@ -1156,21 +1193,20 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) consumeResult {
 		}
 	}
 	res := consumeResult{
-		finished:        true,
-		targetFormat:    a.targetFormat,
-		authID:          a.authID,
-		model:           a.model,
-		callerKey:       a.callerKey,
-		scope:           a.scope,
-		prefix:          a.prefix,
-		firstUserAnchor: a.firstUserAnchor,
-		prevUserAnchor:  a.prevUserAnchor,
-		blocks:          blocks,
-		finishReason:    finishReason,
-		hasPartialArgs:  hasPartialArgs,
-		curGen:          a.cacheGen,
-		startRuleGen:    a.ruleGen,
-		ttl:             limit.TTL,
+		finished:       true,
+		targetFormat:   a.targetFormat,
+		authID:         a.authID,
+		model:          a.model,
+		callerKey:      a.callerKey,
+		scope:          a.scope,
+		prefix:         a.prefix,
+		historyHash:    a.historyHash,
+		blocks:         blocks,
+		finishReason:   finishReason,
+		hasPartialArgs: hasPartialArgs,
+		curGen:         a.cacheGen,
+		startRuleGen:   a.ruleGen,
+		ttl:            limit.TTL,
 	}
 	deleteActiveLocked(id)
 	return res
@@ -1271,7 +1307,18 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 		traceLocked(id, "ambiguous")
 		return
 	}
-	if cap(raw) > retainedBudget {
+	nextEntry := entry{
+		expires:      exp,
+		signed:       raw,
+		sigDigests:   digests,
+		authID:       authID,
+		model:        model,
+		targetFormat: targetFormat,
+		callerKey:    callerKey,
+		turnKey:      turnKey,
+	}
+	entrySize := nextEntry.retainedBytes()
+	if entrySize > retainedBudget {
 		traceLocked(id, "cache_full")
 		return
 	}
@@ -1299,7 +1346,7 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 	}
 	// Evict least-recently-used entries instead of failing with a cache_full cliff under long TTLs.
 	evicted := false
-	for len(saved) >= maxSavedEntries || savedBytes+cap(raw) > retainedBudget {
+	for len(saved) >= maxSavedEntries || savedBytes+entrySize > retainedBudget {
 		var victim digest
 		var minSeq uint64
 		first := true
@@ -1321,18 +1368,9 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 		traceLocked(id, "cache_evicted")
 	}
 	lruSeq++
-	saved[key] = entry{
-		expires:      exp,
-		signed:       raw,
-		sigDigests:   digests,
-		seq:          lruSeq,
-		authID:       authID,
-		model:        model,
-		targetFormat: targetFormat,
-		callerKey:    callerKey,
-		turnKey:      turnKey,
-	}
-	savedBytes += cap(raw)
+	nextEntry.seq = lruSeq
+	saved[key] = nextEntry
+	savedBytes += entrySize
 	if hasTurnKey {
 		// Skip writing new ordinary byTurn pointers while this caller's fallback is failed-closed,
 		// but ALWAYS invalidate any existing conflicting live pointer in place (or extend the block).

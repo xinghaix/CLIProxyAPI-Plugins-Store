@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,13 +207,14 @@ func TestSigOwnerMultipleCredentialsNoClobber(t *testing.T) {
 	mu.Lock()
 	recordSigOwnerLocked([]string{sharedSig}, "vtx-a", targetFormatGemini, "gemini-4-neon", exp, now)
 	recordSigOwnerLocked([]string{sharedSig}, "claude-b", targetFormatClaude, "gemini-4-neon-cc-any", exp, now)
-	clsVtx := classifySigLocked(sharedSig, "vtx-a", targetFormatGemini, now)
-	clsClaude := classifySigLocked(sharedSig, "claude-b", targetFormatClaude, now)
-	clsOther := classifySigLocked(sharedSig, "vtx-c", targetFormatGemini, now)
+	clsVtx := classifySigLocked(sharedSig, "vtx-a", targetFormatGemini, "gemini-4-neon", now)
+	clsClaude := classifySigLocked(sharedSig, "claude-b", targetFormatClaude, "gemini-4-neon-cc-any", now)
+	clsOther := classifySigLocked(sharedSig, "vtx-c", targetFormatGemini, "gemini-4-neon", now)
+	clsDiffModel := classifySigLocked(sharedSig, "vtx-a", targetFormatGemini, "gemini-3.8-flash", now)
 	mu.Unlock()
 
-	if clsVtx != sigClassLocal || clsClaude != sigClassLocal || clsOther != sigClassKnownForeign {
-		t.Fatalf("unexpected multi-owner classifications: vtx-a=%v claude-b=%v vtx-c=%v", clsVtx, clsClaude, clsOther)
+	if clsVtx != sigClassLocal || clsClaude != sigClassLocal || clsOther != sigClassKnownForeign || clsDiffModel != sigClassKnownForeign {
+		t.Fatalf("unexpected multi-owner classifications: vtx-a=%v claude-b=%v vtx-c=%v diff-model=%v", clsVtx, clsClaude, clsOther, clsDiffModel)
 	}
 }
 
@@ -274,7 +276,7 @@ rules:
 		obj{"functionCall": obj{"name": "b", "args": obj{}}, "thoughtSignature": f2},
 	}
 	mu.Lock()
-	fb, changed, drop := buildGeminiFallbackPartsLocked(parts, "vtx-1", fallbackModeStrict, time.Now())
+	fb, changed, drop := buildGeminiFallbackPartsLocked(parts, "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
 	mu.Unlock()
 	if !changed || drop || len(fb) != 4 {
 		t.Fatalf("unexpected fallback result: changed=%v drop=%v len=%d", changed, drop, len(fb))
@@ -481,7 +483,7 @@ rules:
 
 	// Verify vertexSig is now proven-local on vertex-prod!
 	mu.Lock()
-	cls := classifySigLocked(vertexSig, "vertex-prod", targetFormatGemini, time.Now())
+	cls := classifySigLocked(vertexSig, "vertex-prod", targetFormatGemini, "gemini-4-neon", time.Now())
 	mu.Unlock()
 	if cls != sigClassLocal {
 		t.Fatalf("captured Vertex signature must be proven local, got %v", cls)
@@ -580,5 +582,376 @@ func TestManagementServiceAccountKind(t *testing.T) {
 	}
 	if len(st.Credentials) != 1 || st.Credentials[0].Kind != "service_account" {
 		t.Fatalf("expected Vertex service_account kind, got %+v", st.Credentials)
+	}
+}
+
+// P0-R01: Same first user prompt + same recent user prompt + same tool call,
+// but DIFFERENT middle conversation history -> MUST NOT hit byTurn!
+func TestGeminiSameAnchorsDifferentHistoryNoReplay(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: off
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	meta := map[string]any{"selected_auth_index": "vtx-1"}
+	secretSig := fakeGeminiSig("middle-history-secret")
+
+	// Session A: u1("start") -> m1("middle A") -> u2("next") -> captures tool call
+	reqA := pluginapi.RequestInterceptRequest{
+		RequestID:    "mid-a",
+		CallerScope:  "shared-caller",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     meta,
+		Body: []byte(`{
+			"contents":[
+				{"role":"user","parts":[{"text":"start"}]},
+				{"role":"model","parts":[{"text":"middle A"}]},
+				{"role":"user","parts":[{"text":"next"}]}
+			]
+		}`),
+	}
+	after(reqA)
+	capture("mid-a", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"SECRET MIDDLE A"},{"functionCall":{"name":"list_files","args":{"path":"."}},"thoughtSignature":"`+secretSig+`"}]},"finishReason":"STOP"}]}`), false)
+
+	// Session B: IDENTICAL first user ("start"), IDENTICAL recent user ("next"), IDENTICAL tool call,
+	// ONLY middle turn differs ("middle B") -> MUST NOT hit byTurn!
+	reqB := reqA
+	reqB.RequestID = "mid-b"
+	reqB.Body = []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"start"}]},
+			{"role":"model","parts":[{"text":"middle B"}]},
+			{"role":"user","parts":[{"text":"next"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"list_files","args":{"path":"."}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"list_files","response":{"ok":1}}}]}
+		]
+	}`)
+	if got := after(reqB); bytes.Contains(got, []byte("SECRET MIDDLE A")) || bytes.Contains(got, []byte(secretSig)) {
+		t.Fatalf("different middle conversation history must NOT hit byTurn: %s", got)
+	}
+}
+
+// P0-R01: Even on an exact prefix match, a turn already carrying a proven-local signature
+// must NEVER be overwritten by cache!
+func TestGeminiExactHitNeverOverwritesProvenLocalSignature(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: auto
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	meta := map[string]any{"selected_auth_index": "vtx-1"}
+	cachedSig := fakeGeminiSig("cached-exact-sig")
+	liveLocalSig := fakeGeminiSig("live-proven-local-sig")
+
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:    "exact-local-1",
+		CallerScope:  "u-local",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     meta,
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"go"}]}]}`),
+	}
+	after(req1)
+	capture("exact-local-1", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"`+cachedSig+`"}]},"finishReason":"STOP"}]}`), false)
+
+	// Register liveLocalSig as proven local on the same (vtx-1, gemini, gemini-4-neon).
+	now := time.Now()
+	mu.Lock()
+	recordSigOwnerLocked([]string{liveLocalSig}, "vtx-1", targetFormatGemini, "gemini-4-neon", now.Add(10*time.Minute), now)
+	mu.Unlock()
+
+	req2 := req1
+	req2.RequestID = "exact-local-2"
+	req2.Body = []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"go"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + liveLocalSig + `"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}
+		]
+	}`)
+	if got := after(req2); got != nil {
+		t.Fatalf("proven-local live signature must NOT be overwritten even on exact prefix match: %s", got)
+	}
+}
+
+// P1-R01: A cache hit on a model turn MUST STILL scrub any foreign signature attached to
+// a structured part or non-restored text part in that same turn!
+func TestGeminiCacheHitStillScrubsForeignStructuredSignature(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: auto
+rules:
+  - auth-indexes: [claude-relay, vtx-1]
+    models: ['*']
+`)
+	goodSig := fakeGeminiSig("vtx-good-fc")
+	foreignSig := fakeGeminiSig("claude-foreign-struct")
+	now := time.Now()
+	mu.Lock()
+	recordSigOwnerLocked([]string{foreignSig}, "claude-relay", targetFormatClaude, "gemini-4-neon-cc-any", now.Add(10*time.Minute), now)
+	mu.Unlock()
+
+	meta := map[string]any{"selected_auth_index": "vtx-1"}
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:    "struct-1",
+		CallerScope:  "u-struct",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     meta,
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"run"}]}]}`),
+	}
+	after(req1)
+	capture("struct-1", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"inlineData":{"mimeType":"text/plain","data":"YQ=="}},{"functionCall":{"name":"run","args":{}},"thoughtSignature":"`+goodSig+`"}]},"finishReason":"STOP"}]}`), false)
+
+	// Turn 2: exact prefix matches, but inlineData carries a foreign Claude signature!
+	req2 := req1
+	req2.RequestID = "struct-2"
+	req2.Body = []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"run"}]},
+			{"role":"model","parts":[{"inlineData":{"mimeType":"text/plain","data":"YQ=="},"thoughtSignature":"` + foreignSig + `"},{"functionCall":{"name":"run","args":{}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}
+		]
+	}`)
+	got := after(req2)
+	if len(got) == 0 || !bytes.Contains(got, []byte(goodSig)) || bytes.Contains(got, []byte(foreignSig)) {
+		t.Fatalf("cache hit must restore goodSig AND scrub foreign signature on structured part, got %s", got)
+	}
+}
+
+// P1-R02: If every turn in contents or messages consists solely of foreign empty carriers,
+// scrubbing must NEVER fail-open with the original poisoned signatures!
+func TestGeminiAllTurnsDroppedNeverReturnsPoisonedBody(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: strict
+rules:
+  - auth-indexes: [vtx-1, claude-relay]
+    models: ['*']
+`)
+	foreignSig := fakeGeminiSig("all-dropped-foreign")
+	now := time.Now()
+	mu.Lock()
+	recordSigOwnerLocked([]string{foreignSig}, "vtx-1", targetFormatGemini, "gemini-4-neon", now.Add(10*time.Minute), now)
+	mu.Unlock()
+
+	// Gemini single-turn foreign-only contents
+	rG := pluginapi.RequestInterceptRequest{
+		RequestID:    "alldrop-g",
+		CallerScope:  "u-ad",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     map[string]any{"selected_auth_index": "vtx-1"},
+		Body:         []byte(`{"contents":[{"role":"model","parts":[{"thought":true,"text":"","thoughtSignature":"` + fakeGeminiSig("unverified-only") + `"}]}]}`),
+	}
+	gotG := after(rG)
+	if len(gotG) == 0 || bytes.Contains(gotG, []byte(fakeGeminiSig("unverified-only"))) {
+		t.Fatalf("all-dropped Gemini contents must never fail-open with poisoned sig, got %s", gotG)
+	}
+
+	// Claude single-turn foreign-only messages
+	rC := pluginapi.RequestInterceptRequest{
+		RequestID:    "alldrop-c",
+		CallerScope:  "u-ad",
+		Model:        "gemini-4-neon-cc-any",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Metadata:     map[string]any{"selected_auth_index": "claude-relay"},
+		Body:         []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"` + foreignSig + `"}]}]}`),
+	}
+	gotC := after(rC)
+	if len(gotC) == 0 || bytes.Contains(gotC, []byte(foreignSig)) {
+		t.Fatalf("all-dropped Claude messages must never fail-open with poisoned sig, got %s", gotC)
+	}
+}
+
+// P1-R04: Non-stream Gemini response without candidate index 0 must be ignored.
+func TestGeminiNonStreamWithoutCandidateZeroIgnored(t *testing.T) {
+	configureTest(t, "rules: [{auth-indexes: [vtx-1], models: ['gemini-4-neon']}]")
+	sigIdx1 := fakeGeminiSig("nonstream-cand1")
+	r := pluginapi.RequestInterceptRequest{
+		RequestID:    "nscand-1",
+		CallerScope:  "u-nsc",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     map[string]any{"selected_auth_index": "vtx-1"},
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
+	}
+	after(r)
+	capture("nscand-1", []byte(`{"candidates":[{"index":1,"content":{"role":"model","parts":[{"functionCall":{"name":"f","args":{}},"thoughtSignature":"`+sigIdx1+`"}]},"finishReason":"STOP"}]}`), false)
+	mu.Lock()
+	_, recorded := sigOwner[sigDigest(sigIdx1)]
+	savedCnt := len(saved)
+	mu.Unlock()
+	if recorded || savedCnt != 0 {
+		t.Fatalf("non-stream response without candidate index 0 must be ignored: recorded=%v saved=%d", recorded, savedCnt)
+	}
+}
+
+// P1-R03: geminiTurnComplete rejects invalid roles and asymmetric single-sided IDs.
+func TestGeminiTurnCompleteRejectsInvalidRoleAndMissingIDs(t *testing.T) {
+	if isGeminiToolResponseRole("system") || isGeminiToolResponseRole("model") {
+		t.Fatal("system/model roles must not pass isGeminiToolResponseRole")
+	}
+	if !isGeminiToolResponseRole("user") || !isGeminiToolResponseRole("function") || !isGeminiToolResponseRole("") {
+		t.Fatal("user/function/empty roles must pass isGeminiToolResponseRole")
+	}
+	// Calls have IDs, responses omit IDs -> MUST reject!
+	callsWithIDs := []any{obj{"functionCall": obj{"id": "c1", "name": "f", "args": obj{}}}}
+	respsNoIDs := []any{obj{"functionResponse": obj{"name": "f", "response": obj{}}}}
+	if geminiTurnComplete(callsWithIDs, respsNoIDs) {
+		t.Fatal("asymmetric IDs (calls have IDs, responses omit IDs) must be rejected")
+	}
+	// Calls omit IDs, responses have IDs -> MUST reject!
+	callsNoIDs := []any{obj{"functionCall": obj{"name": "f", "args": obj{}}}}
+	respsWithIDs := []any{obj{"functionResponse": obj{"id": "c1", "name": "f", "response": obj{}}}}
+	if geminiTurnComplete(callsNoIDs, respsWithIDs) {
+		t.Fatal("asymmetric IDs (calls omit IDs, responses have IDs) must be rejected")
+	}
+	// Both omit IDs -> allowed!
+	if !geminiTurnComplete(callsNoIDs, respsNoIDs) {
+		t.Fatal("symmetric no-ID calls/responses should pass")
+	}
+}
+
+// P1-R05: Signed non-trailing text and signed structured parts are marked lossy (provenance only, no lossy replay cache).
+func TestGeminiSignedNonTrailingTextIsLossy(t *testing.T) {
+	sig1 := fakeGeminiSig("non-trailing-text")
+	_, _, sigs, _, lossy := extractGeminiTurnFromParts([]any{
+		obj{"text": "first", "thoughtSignature": sig1},
+		obj{"text": "second"},
+	})
+	if !lossy || len(sigs) != 1 {
+		t.Fatalf("signed non-trailing text must be marked lossy while preserving provenance: lossy=%v sigs=%d", lossy, len(sigs))
+	}
+
+	sig2 := fakeGeminiSig("structured-part-sig")
+	_, _, sigs2, _, lossy2 := extractGeminiTurnFromParts([]any{
+		obj{"inlineData": obj{"mimeType": "text/plain", "data": "YQ=="}, "thoughtSignature": sig2},
+		obj{"text": "caption"},
+	})
+	if !lossy2 || len(sigs2) != 1 {
+		t.Fatalf("signed structured part must be marked lossy while preserving provenance: lossy=%v sigs=%d", lossy2, len(sigs2))
+	}
+}
+
+// P1-R06: Frame containing a large structured part + short text parts respects tight streaming budget.
+func TestGeminiStreamUnevenPartSizesRespectBudget(t *testing.T) {
+	bigVal := strings.Repeat("x", 2048)
+	frame := []byte(`{"candidates":[{"index":0,"content":{"parts":[{"text":"a"},{"text":"b"},{"text":"c"},{"functionCall":{"name":"big","args":{"blob":"` + bigVal + `"}}}]}}]}`)
+	p := &geminiStreamParser{}
+	// Tight budget smaller than raw frame: rejected BEFORE JSON decode!
+	_, _, exceeded := p.feed(frame, 1024, 4096)
+	if !exceeded {
+		t.Fatal("frame exceeding available budget must be rejected before decoding")
+	}
+	// Budget slightly larger than frame but smaller than frame + overhead: still caught accurately!
+	p2 := &geminiStreamParser{}
+	_, _, exceeded2 := p2.feed(frame, len(frame)+64, 8192)
+	if !exceeded2 {
+		t.Fatal("uneven frame with large functionCall must charge full frame size and trip tight budget")
+	}
+}
+
+// P1-R07: Policy reload during NormalizeRequest still scrubs foreign signatures under latest policy.
+func TestPolicyReloadDuringNormalizeStillScrubs(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: auto
+rules:
+  - auth-indexes: [claude-relay, vertex-prod]
+    models: ['*']
+`)
+	foreignSig := fakeGeminiSig("reload-race-foreign")
+	req := pluginapi.RequestInterceptRequest{
+		RequestID:    "reload-norm-1",
+		CallerScope:  "u-rn",
+		Model:        "gemini-4-neon",
+		SourceFormat: "claude",
+		ToFormat:     "gemini",
+		Metadata:     map[string]any{"selected_auth_index": "vertex-prod"},
+		Body:         []byte(`{"tools":[{"name":"search","description":"d","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"go"}]}`),
+	}
+	tagged := after(req)
+	var src struct {
+		Tools []obj `json:"tools"`
+	}
+	_ = json.Unmarshal(tagged, &src)
+	descJSON, _ := json.Marshal(src.Tools[0]["description"])
+
+	// Hot-reconfigure cross-protocol-fallback to strict right before NormalizeRequest runs!
+	var newCfg config
+	newRules, err := newCfg.parseRules([]byte("cross-protocol-fallback: strict\nrules: [{auth-indexes: [claude-relay, vertex-prod], models: ['*']}]\n"))
+	if err != nil {
+		t.Fatalf("parseRules: %v", err)
+	}
+	reconfigure(newRules, newCfg)
+
+	translated := []byte(`{
+		"tools":[{"functionDeclarations":[{"name":"search","description":` + string(descJSON) + `}]}],
+		"contents":[
+			{"role":"user","parts":[{"text":"go"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"search","args":{}},"thoughtSignature":"` + foreignSig + `"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"search","response":{"ok":1}}}]}
+		]
+	}`)
+	got := normalize(pluginapi.RequestTransformRequest{FromFormat: "claude", ToFormat: "gemini", Model: "gemini-4-neon", Body: translated})
+	if bytes.Contains(got, []byte("[rsc:")) || bytes.Contains(got, []byte(foreignSig)) || !bytes.Contains(got, []byte(geminiBypassSentinel)) {
+		t.Fatalf("normalize after hot policy switch to strict must still strip ticket and scrub foreignSig: %s", got)
+	}
+}
+
+// P1-R02: When a restored cached payload pushes the marshaled request over maxRequestBytes,
+// marshalGeminiWithScrubFallback must retain the pure-scrubbed version instead of returning nil!
+func TestGeminiRestoreOversizeRetainsScrubbedBody(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: strict
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	foreignSig := fakeGeminiSig("oversize-foreign-sig")
+	rawOrig := []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"go"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + foreignSig + `"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}
+		]
+	}`)
+	var body obj
+	if !decode(rawOrig, &body) {
+		t.Fatal("decode failed")
+	}
+	contents := body["contents"].([]any)
+
+	// Craft a huge savedTurn (> maxRequestBytes) alongside a valid scrubbed patch.
+	hugeSaved, _ := json.Marshal(geminiSavedTurn{
+		LeadingThoughts: []obj{{"thought": true, "text": strings.Repeat("Z", maxRequestBytes+1024)}},
+		FirstFuncSig:    fakeGeminiSig("huge-valid-sig"),
+	})
+	mu.Lock()
+	fbParts, changed, drop := buildGeminiFallbackPartsLocked(contents[1].(obj)["parts"].([]any), "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
+	mu.Unlock()
+	if !changed || drop {
+		t.Fatalf("expected fallback scrub parts: changed=%v drop=%v", changed, drop)
+	}
+	patches := []geminiTurnPatch{{
+		msgIdx:      1,
+		restored:    hugeSaved,
+		scrubbed:    fbParts,
+		scrubDrop:   false,
+		scrubActive: true,
+	}}
+	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, contents, patches)
+	if out == nil || didRestore || !didFallback {
+		t.Fatalf("oversize restore must fall back to pure-scrubbed body: outLen=%d restored=%v fallback=%v", len(out), didRestore, didFallback)
+	}
+	if bytes.Contains(out, []byte(foreignSig)) || !bytes.Contains(out, []byte(geminiBypassSentinel)) {
+		t.Fatalf("pure-scrubbed fallback must scrub foreignSig and inject bypass sentinel: %s", out)
 	}
 }
