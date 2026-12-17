@@ -37,6 +37,18 @@
       "tags": ["management-ui", "monitoring", "usage", "local-runtime"]
     },
     {
+      "id": "cpa-credential-splitter",
+      "name": "CPA Credential Importer",
+      "description": "Extracts JSON credential objects and object arrays from mixed text, then optionally imports them into CPA local auth storage through the host callback.",
+      "author": "JemmyIndex",
+      "version": "0.2.0",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter",
+      "license": "MIT",
+      "tags": ["management-api", "credential-import", "json", "codex"]
+    },
+    {
       "id": "codex-oauth-base-url",
       "name": "Codex OAuth Base URL",
       "description": "Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream.",

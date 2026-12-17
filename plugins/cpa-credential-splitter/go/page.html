@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CPA Credential Importer</title>
+<style nonce="{{nonce}}">
+:root {
+  color-scheme:light;
+  --bg:#fff; --ink:#17253b; --muted:#526479; --line:#c6d1dd;
+  --accent:#195cc2; --tint:#edf4ff; --error:#aa261d; --warn:#8b4b04;
+  font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+}
+:root[data-theme="dark"] {
+  color-scheme:dark;
+  --bg:#161c26; --ink:#edf3fa; --muted:#b2c1d5; --line:#52627a;
+  --accent:#93c2ff; --tint:#243852; --error:#ffaaa1; --warn:#ffce83;
+}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink)}
+main {max-width:980px;margin:auto;padding:clamp(16px,4vw,36px)}
+h1 {display:flex;align-items:center;gap:12px;font-size:clamp(20px,3vw,26px);line-height:1.3;margin:0 0 26px}
+svg {color:var(--accent);flex:none}
+label,strong {font-weight:600}
+.row {display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px;margin:6px 0 20px}
+#key,textarea {display:block;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit}
+#key {flex:1 1 270px;min-width:0;max-width:440px}
+.keep,small {color:var(--muted);font-size:13px;font-weight:400}
+.keep {display:flex;align-items:center;gap:5px;cursor:pointer}
+#keep {accent-color:var(--accent);width:16px;height:16px;margin:0}
+.caption,.actions {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
+textarea {width:100%;margin:7px 0 16px;resize:vertical;min-height:145px;height:clamp(160px,28vh,330px);font:14px/1.6 Consolas,monospace}
+textarea::placeholder {color:var(--muted)}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+button {font:inherit;font-weight:600;cursor:pointer;border-radius:8px;padding:10px 18px;border:0}
+#preview {color:var(--accent);background:var(--tint)}
+#import {background:#195cc2;color:white}
+button:enabled:hover {filter:brightness(1.1)}
+button:disabled,#import:disabled {background:var(--line);color:var(--ink);cursor:not-allowed;opacity:.65}
+#result,#error,#skip {overflow-wrap:anywhere;margin-top:16px;white-space:pre-wrap}
+#error {color:var(--error);font-weight:600}
+#skip {color:var(--warn)}
+.record {display:grid;grid-template-columns:3em 1fr;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.record small {display:block}
+@media(max-width:480px){button {width:100%} .row {gap:12px} main{padding:16px}}
+</style>
+</head>
+<body>
+<main>
+<h1><svg aria-hidden="true" width="28" height="30" viewBox="0 0 28 30" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M5 3h11l6 6v5M16 3v7h6M5 3v23h10M10 15h5m-5 5h3M22 18v9m-4-4 4 4 4-4"/></svg>认证文件导入 / Credential Importer</h1>
+<label for="key">CPA 管理密钥 / Management key</label>
+<div class="row">
+  <input id="key" type="password" autocomplete="off" spellcheck="false">
+  <label class="keep"><input id="keep" type="checkbox">仅本页保留密钥 / Keep key on this page</label>
+</div>
+<div class="caption">
+  <label for="input">认证文本 / Credential text</label>
+  <small>2 MiB · 最多 200 个对象 / Up to 200 objects</small>
+</div>
+<textarea autocomplete="off" id="input" spellcheck="false" placeholder="粘贴 JSON、日志或带编号的凭证，先预览再导入。&#10;Paste JSON, logs or numbered credentials to preview."></textarea>
+<div class="actions">
+  <button id="preview" type="button">预览拆分 / Preview</button>
+  <button id="import" type="button" disabled>导入 CPA / Import to CPA</button>
+</div>
+<div id="error" role="alert" hidden></div>
+<div id="skip" role="status" hidden></div>
+<div id="result" aria-live="polite"></div>
+</main>
+<script nonce="{{nonce}}">
+const byId = id => document.getElementById(id);
+const input = byId('input'), key = byId('key'), keep = byId('keep');
+const preview = byId('preview'), importer = byId('import');
+const result = byId('result'), error = byId('error'), skip = byId('skip');
+const resource = '{{pagePath}}';
+const path = location.pathname.replace(/\/+$/, '');
+const endpoint = path.slice(0, -resource.length) + '{{postPath}}';
+
+function followTheme() {
+  const root = document.documentElement;
+  if (window.parent !== window) {
+    try {
+      const host = window.parent.document.documentElement;
+      const update = () => { root.dataset.theme = host.dataset.theme || 'light'; };
+      update();
+      new MutationObserver(update).observe(host, {attributes:true, attributeFilter:['data-theme']});
+      return;
+    } catch { /* Separate CPAMC origin. Use the browser theme. */ }
+  }
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const update = () => { root.dataset.theme = dark.matches ? 'dark' : 'light'; };
+  update();
+  dark.addEventListener('change', update);
+}
+followTheme();
+
+function reset() {
+  importer.disabled = true;
+  error.hidden = skip.hidden = true;
+  result.replaceChildren();
+}
+
+function showPreview(data) {
+  result.textContent = '可导入 / Ready to import · ' + data.count;
+  for (const record of data.records) {
+    const row = document.createElement('div');
+    row.className = 'record';
+    const index = document.createElement('small');
+    index.textContent = '#' + record.index;
+    const account = document.createElement('div');
+    account.textContent = [record.type, record.email].filter(Boolean).join('  ·  ');
+    const fields = document.createElement('small');
+    fields.textContent = record.keys.join(', ');
+    account.append(fields);
+    row.append(index, account);
+    result.append(row);
+  }
+  importer.disabled = false;
+}
+
+async function run(importMode) {
+  if (importMode && importer.disabled) return;
+  reset();
+  try {
+    if (!path.endsWith(resource)) throw new Error('请从插件菜单打开 / Open from the plugin menu.');
+    if (!key.value.trim()) {
+      key.focus();
+      throw new Error('请输入 CPA 管理密钥 / Enter the CPA management key.');
+    }
+    if (!input.value.trim()) throw new Error('请先粘贴内容 / Paste content first.');
+    if (new Blob([input.value]).size > 2*1024*1024) throw new Error('文本超过 2 MiB / Text exceeds 2 MiB');
+    input.disabled = key.disabled = keep.disabled = preview.disabled = true;
+    result.textContent = '处理中 / Processing…';
+    const response = await fetch(endpoint, {
+      method:'POST', mode:'same-origin', redirect:'error', cache:'no-store',
+      headers:{'Content-Type':'application/json', Authorization:'Bearer '+key.value.trim()},
+      body:JSON.stringify({text:input.value, import:importMode})
+    });
+    if (response.status === 401 || response.status === 403) throw new Error('请检查管理密钥和权限 / Check your management key and permissions.');
+    if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('管理接口不可用 / Management API unavailable (HTTP '+response.status+')');
+    const data = await response.json();
+    if (data.skipped?.length) {
+      skip.textContent = '已跳过缺少有效 type 的记录 / Skipped invalid or missing type · #' + data.skipped.join(', #');
+      skip.hidden = false;
+    }
+    if (importMode && Array.isArray(data.imported)) {
+      result.textContent = '已导入 / Imported · ' + data.imported.length + '\n' + data.imported.join('\n');
+    }
+    if (data.failed_index) {
+      throw new Error('第 '+data.failed_index+' 条失败 / Failed at #'+data.failed_index+' · '+data.error+
+        '\n请先核对认证文件，仅重试未保存项。 / Check Auth Files and retry only unsaved records.');
+    }
+    if (!response.ok) throw new Error(data.error || 'HTTP '+response.status);
+    if (!data.records?.length || (importMode && !Array.isArray(data.imported))) throw new Error('无效响应 / Invalid response');
+    if (!importMode) {
+      showPreview(data);
+    } else {
+      input.value = '';
+      if (!keep.checked) key.value = '';
+    }
+  } catch (cause) {
+    if (result.textContent === '处理中 / Processing…') result.replaceChildren();
+    error.hidden = false;
+    error.textContent = cause.message;
+  } finally {
+    input.disabled = key.disabled = keep.disabled = preview.disabled = false;
+  }
+}
+input.addEventListener('input', reset);
+key.addEventListener('input', reset);
+preview.addEventListener('click', () => run(false));
+importer.addEventListener('click', () => run(true));
+window.addEventListener('pagehide', () => { key.value = input.value = ''; reset(); });
+</script>
+</body>
+</html>
