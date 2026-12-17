@@ -1791,6 +1791,7 @@
       resetOk: "已重置诊断计数与事件缓冲",
       reqFilterTip: "点击按此请求摘要筛选",
       oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
       apiKeyTag: "API Key",
       enabledTag: "启用中",
       disabledTag: "已禁用",
@@ -1810,6 +1811,7 @@
         restored: "已向发往上游的请求补回原始签名",
         cross_protocol_fallback: "检测到跨协议/外源签名，已清洗并安全降级兜底",
         captured: "成功采集并缓存带签名思考块",
+        provenance_recorded: "已记录签名归属来源（供跨协议切换识别，不写入回放缓存）",
         cache_miss: "未命中签名缓存（可能为普通对话或缓存已过期）",
         cache_miss_empty: "当前签名缓存为空（如刚重启或已手动清空），未能命中",
         result_mismatch: "工具调用结果校验不匹配，已安全跳过兜底恢复",
@@ -1961,6 +1963,7 @@
       resetOk: "已重設診斷計數與事件緩衝",
       reqFilterTip: "點擊依此請求摘要篩選",
       oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
       apiKeyTag: "API Key",
       enabledTag: "啟用中",
       disabledTag: "已停用",
@@ -1980,6 +1983,7 @@
         restored: "已向發往上游的請求補回原始簽名",
         cross_protocol_fallback: "偵測到跨協議/外源簽名，已清洗並安全降級兜底",
         captured: "成功擷取並快取帶簽名思考塊",
+        provenance_recorded: "已記錄簽名歸屬來源（供跨協議切換識別，不寫入回放快取）",
         cache_miss: "未命中簽名快取（可能為一般對話或快取已過期）",
         cache_miss_empty: "目前簽名快取為空（如剛重啟或已手動清空），未能命中",
         result_mismatch: "工具呼叫結果驗證不符，已安全跳過兜底還原",
@@ -2131,6 +2135,7 @@
       resetOk: "Diagnostic counters and event buffer reset",
       reqFilterTip: "Click to filter by this request digest",
       oauthTag: "OAuth",
+      serviceAccountTag: "Service Account",
       apiKeyTag: "API Key",
       enabledTag: "Enabled",
       disabledTag: "Disabled",
@@ -2150,6 +2155,7 @@
         restored: "Restored original signature into upstream request",
         cross_protocol_fallback: "Detected foreign/cross-protocol signature; scrubbed and safely degraded",
         captured: "Captured and cached signed thinking block",
+        provenance_recorded: "Recorded signature provenance for cross-protocol detection (not cached for replay)",
         cache_miss: "No cached signature found (normal turn or expired entry)",
         cache_miss_empty: "Signature cache is empty (after restart or manual clear)",
         result_mismatch: "Tool result check mismatched; skipped fallback safely",
@@ -2225,7 +2231,7 @@
 
   function eventCategory(ev) {
     if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
-    if (ev === "captured" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
+    if (ev === "captured" || ev === "provenance_recorded" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
     if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
     return "skip";
   }
@@ -2728,20 +2734,20 @@
     return out;
   }
 
-  async function fetchRedactedClaudeKeys() {
+  async function fetchRedactedProviderKeys() {
     const sources = [
       ["/v0/management/claude-api-key", "claude-api-key", "claude"],
       ["/v0/management/gemini-api-key", "gemini-api-key", "gemini"],
       ["/v0/management/vertex-api-key", "vertex-api-key", "vertex"]
     ];
-    const results = await Promise.all(sources.map(([url]) => apiFetch(url)));
+    const settled = await Promise.allSettled(sources.map(([url]) => apiFetch(url)));
     const combined = [];
     let anyOk = false;
     for (let i = 0; i < sources.length; i++) {
-      const res = results[i];
-      if (res && res.ok && res.data) {
+      const item = settled[i];
+      if (item.status === "fulfilled" && item.value && item.value.ok && item.value.data) {
         anyOk = true;
-        combined.push(...extractRedactedProviderKeys(res.data, sources[i][1], sources[i][2]));
+        combined.push(...extractRedactedProviderKeys(item.value.data, sources[i][1], sources[i][2]));
       }
     }
     return anyOk ? combined : null;
@@ -2871,7 +2877,7 @@
     const [stRes, cfgRes, keyMeta] = await Promise.all([
       apiFetch(buildStatusURL()),
       apiFetch(`/v0/management/plugins/${PLUGIN_ID}/config`),
-      fetchRedactedClaudeKeys()
+      fetchRedactedProviderKeys()
     ]);
     if (seq !== state.fetchSeq) return;
     if (stRes.status === 401 || stRes.status === 403 || cfgRes.status === 401 || cfgRes.status === 403) {
@@ -2909,7 +2915,7 @@
     try {
       const [stRes, keyMeta] = await Promise.all([
         apiFetch(buildStatusURL()),
-        fetchRedactedClaudeKeys()
+        fetchRedactedProviderKeys()
       ]);
       if (stRes.status === 401 || stRes.status === 403) {
         setConnBadge("auth");
@@ -3397,7 +3403,7 @@
 
           const kindTag = document.createElement("span");
           kindTag.className = "badge";
-          kindTag.textContent = c.kind === "oauth" ? t("oauthTag") : t("apiKeyTag");
+          kindTag.textContent = c.kind === "oauth" ? t("oauthTag") : (c.kind === "service_account" ? t("serviceAccountTag") : t("apiKeyTag"));
           nameRow.appendChild(kindTag);
 
           const stTag = document.createElement("span");

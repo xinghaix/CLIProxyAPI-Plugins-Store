@@ -135,52 +135,83 @@ func candidateTools(body obj, source string) []obj {
 	return out
 }
 
-func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope digest, startGen uint64) []byte {
-	for _, t := range candidateTools(body, r.SourceFormat) {
-		desc, ok := t["description"].(string)
-		// CPA omits null descriptions when translating to Claude.
-		if (!ok && t["description"] != nil) || t["defer_loading"] == true {
-			continue
-		}
-		var nonce [24]byte
-		if _, err := rand.Read(nonce[:]); err != nil {
-			break
-		}
-		suffix := "d]"
-		if !ok {
-			suffix = "n]"
-		}
-		token := ticketPrefix + hex.EncodeToString(nonce[:]) + suffix
-		t["description"] = desc + token
-		out, err := json.Marshal(body)
-		if err != nil || len(out) > maxRequestBytes {
-			break
-		}
-		mu.Lock()
-		if configGen != startGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) || len(active) >= maxActiveAttempts {
-			if configGen == startGen && a.ruleGen > authInvalidGen[a.authID] && rules.matches(a.authID, a.model) && len(active) >= maxActiveAttempts {
-				traceLocked(r.RequestID, "inflight_limit")
+func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope digest, startPolicyGen uint64, inflightFull bool) []byte {
+	if !inflightFull {
+		for _, t := range candidateTools(body, r.SourceFormat) {
+			origVal, hadDescKey := t["description"]
+			desc, ok := origVal.(string)
+			// CPA omits null descriptions when translating to Claude.
+			if (!ok && origVal != nil) || t["defer_loading"] == true {
+				continue
 			}
+			var nonce [24]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				break
+			}
+			suffix := "d]"
+			if !ok {
+				suffix = "n]"
+			}
+			token := ticketPrefix + hex.EncodeToString(nonce[:]) + suffix
+			t["description"] = desc + token
+			out, err := json.Marshal(body)
+			restoreDesc := func() {
+				if hadDescKey {
+					t["description"] = origVal
+				} else {
+					delete(t, "description")
+				}
+			}
+			if err != nil || len(out) > maxRequestBytes {
+				restoreDesc()
+				break
+			}
+			now := time.Now()
+			mu.Lock()
+			if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
+				mu.Unlock()
+				restoreDesc()
+				return nil
+			}
+			if len(active) >= maxActiveAttempts {
+				traceLocked(r.RequestID, "inflight_limit")
+				mu.Unlock()
+				restoreDesc()
+				inflightFull = true
+				break
+			}
+			if maxExp := now.Add(limit.Timeout); a.expires.After(maxExp) {
+				a.expires = maxExp
+			}
+			ticketsIssued.Add(1)
+			a.link = &translation{scope: scope, token: token, source: r.SourceFormat, target: r.ToFormat}
+			setActiveLocked(r.RequestID, a)
+			traceLocked(r.RequestID, "translation_pending")
+			mu.Unlock()
+			return out
+		}
+	}
+
+	// Safety net for tool-less or inflight-saturated cross-protocol requests:
+	// still scrub known-foreign / strict-unverified signatures before CPA translates.
+	if (r.SourceFormat == targetFormatClaude && r.ToFormat == targetFormatGemini) ||
+		(r.SourceFormat == targetFormatGemini && r.ToFormat == targetFormatClaude) {
+		mu.Lock()
+		if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 			mu.Unlock()
 			return nil
 		}
-		ticketsIssued.Add(1)
-		a.link = &translation{scope: scope, token: token, source: r.SourceFormat, target: r.ToFormat}
-		setActiveLocked(r.RequestID, a)
-		traceLocked(r.RequestID, "translation_pending")
-		mu.Unlock()
-		return out
-	}
-
-	// Tool-less safety net: when switching a Claude client to a Gemini/Vertex channel
-	// on a turn without function tools, still scrub foreign thinking blocks before translation.
-	if r.SourceFormat == targetFormatClaude && r.ToFormat == targetFormatGemini {
-		mu.Lock()
 		fbMode := currentCfg.CrossProtocolFallback
-		scrubbed := scrubForeignClaudeForGeminiLocked(body, a.authID, fbMode, time.Now())
+		now := time.Now()
+		var scrubbed bool
+		if r.SourceFormat == targetFormatClaude && r.ToFormat == targetFormatGemini {
+			scrubbed = scrubForeignClaudeForGeminiLocked(body, a.authID, fbMode, now)
+		} else {
+			scrubbed = scrubForeignGeminiForClaudeLocked(body, a.authID, fbMode, now)
+		}
 		if scrubbed {
 			traceLocked(r.RequestID, "cross_protocol_fallback")
-		} else {
+		} else if !inflightFull {
 			traceLocked(r.RequestID, "no_function_tool")
 		}
 		mu.Unlock()
@@ -193,7 +224,9 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, scope dig
 		return nil
 	}
 
-	trace(r.RequestID, "no_function_tool")
+	if !inflightFull {
+		trace(r.RequestID, "no_function_tool")
+	}
 	return nil
 }
 
@@ -278,7 +311,8 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	callerKey := a.callerKey
 	scope := a.link.scope
 	authID := a.authID
-	curGen := configGen
+	startPolicyGen := policyGen
+	alreadyNormalized := a.link.normalized
 	fbMode := currentCfg.CrossProtocolFallback
 	scrubbedClaude := false
 	if r.ToFormat == targetFormatClaude {
@@ -290,7 +324,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		plan := prepareGeminiReplay(body, callerKey, scope)
 
 		mu.Lock()
-		if configGen != curGen {
+		if policyGen != startPolicyGen {
 			mu.Unlock()
 			clean, _ := json.Marshal(body)
 			return clean
@@ -301,16 +335,19 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			clean, _ := json.Marshal(body)
 			return clean
 		}
+		recordMetrics := !alreadyNormalized && !a.link.normalized
 		markNormalizedLocked(a)
-		traceLocked(id, "translated")
+		if recordMetrics {
+			traceLocked(id, "translated")
+		}
 		if !plan.valid {
 			deleteActiveLocked(id)
 			mu.Unlock()
 			clean, _ := json.Marshal(body)
 			return clean
 		}
-		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, currentCfg.CrossProtocolFallback, plan, time.Now())
-		if miss {
+		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, currentCfg.CrossProtocolFallback, plan, time.Now(), recordMetrics)
+		if miss && recordMetrics {
 			if len(saved) == 0 {
 				traceLocked(id, "cache_miss_empty")
 			} else {
@@ -318,15 +355,19 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			}
 		}
 		a.prefix = plan.prefix
+		a.firstUserAnchor = plan.firstUserAnchor
+		a.prevUserAnchor = plan.prevUserAnchor
 		mu.Unlock()
 
 		if len(patches) > 0 {
-			didRestore, didFallback := applyGeminiPatches(plan.contents, patches)
-			if didRestore {
-				trace(id, "restored")
-			}
-			if didFallback {
-				trace(id, "cross_protocol_fallback")
+			didRestore, didFallback := applyGeminiPatches(body, plan.contents, patches)
+			if recordMetrics {
+				if didRestore {
+					trace(id, "restored")
+				}
+				if didFallback {
+					trace(id, "cross_protocol_fallback")
+				}
 			}
 		}
 		out, err := json.Marshal(body)
@@ -340,7 +381,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	plan := prepareReplay(body, callerKey, scope)
 
 	mu.Lock()
-	if configGen != curGen {
+	if policyGen != startPolicyGen {
 		mu.Unlock()
 		clean, _ := json.Marshal(body)
 		return clean
@@ -351,16 +392,19 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		clean, _ := json.Marshal(body)
 		return clean
 	}
+	recordMetrics := !alreadyNormalized && !a.link.normalized
 	markNormalizedLocked(a)
-	traceLocked(id, "translated")
+	if recordMetrics {
+		traceLocked(id, "translated")
+	}
 	if !plan.valid {
 		deleteActiveLocked(id)
 		mu.Unlock()
 		clean, _ := json.Marshal(body)
 		return clean
 	}
-	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now())
-	if miss {
+	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now(), recordMetrics)
+	if miss && recordMetrics {
 		if len(saved) == 0 {
 			traceLocked(id, "cache_miss_empty")
 		} else {
@@ -371,11 +415,13 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	mu.Unlock()
 
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
-	if didRestore {
-		trace(id, "restored")
-	}
-	if scrubbedClaude {
-		trace(id, "cross_protocol_fallback")
+	if recordMetrics {
+		if didRestore {
+			trace(id, "restored")
+		}
+		if scrubbedClaude {
+			trace(id, "cross_protocol_fallback")
+		}
 	}
 	out, err := json.Marshal(body)
 	if err != nil {
@@ -413,7 +459,7 @@ func observeRaw(raw []byte) error {
 		mu.Lock()
 		id, exists := byToken[token]
 		a := active[id]
-		if !exists || a == nil || a.link == nil || !a.link.normalized || a.link.source != parsed.toFormat || a.link.target != parsed.fromFormat {
+		if !exists || a == nil || a.link == nil || !a.link.normalized || a.link.target != parsed.fromFormat {
 			mu.Unlock()
 			return nil
 		}
@@ -517,7 +563,7 @@ func observeByToken(token, fromFormat, toFormat string, stream bool, body []byte
 		return
 	}
 	a := active[id]
-	if a == nil || a.link == nil || !a.link.normalized || a.link.source != toFormat || a.link.target != fromFormat {
+	if a == nil || a.link == nil || !a.link.normalized || a.link.target != fromFormat {
 		mu.Unlock()
 		return
 	}

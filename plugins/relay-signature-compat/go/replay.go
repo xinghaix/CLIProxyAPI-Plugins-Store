@@ -31,25 +31,28 @@ const (
 )
 
 type attempt struct {
-	link         *translation
-	stream       bool
-	targetFormat string
-	authID       string
-	model        string
-	callerKey    digest
-	scope        digest
-	prefix       digest
-	cacheGen     uint64
-	ruleGen      uint64
-	expires      time.Time
-	rawBytes     int
-	sse          *sseParser
-	geminiSSE    *geminiStreamParser
+	link            *translation
+	stream          bool
+	targetFormat    string
+	authID          string
+	model           string
+	callerKey       digest
+	scope           digest
+	prefix          digest
+	firstUserAnchor digest
+	prevUserAnchor  digest
+	cacheGen        uint64
+	ruleGen         uint64
+	expires         time.Time
+	rawBytes        int
+	sse             *sseParser
+	geminiSSE       *geminiStreamParser
 }
 
 type entry struct {
 	expires      time.Time
 	signed       []byte
+	sigDigests   []digest
 	seq          uint64
 	authID       string
 	model        string
@@ -78,12 +81,13 @@ var (
 	byToken                    map[string]string
 	saved                      map[digest]entry
 	byTurn                     map[digest]turnSlot
-	sigOwner                   map[digest]sigOwnerEntry
+	sigOwner                   map[digest]sigOwnerRecord
 	scopeBlockedUntil          map[digest]time.Time
 	globalFallbackBlockedUntil time.Time
 	savedBytes                 int
 	lruSeq                     uint64
 	configGen                  uint64
+	policyGen                  uint64
 	cacheGen                   uint64
 	ruleGen                    uint64
 	authInvalidGen             map[string]uint64
@@ -112,7 +116,7 @@ func init() {
 	byToken = map[string]string{}
 	saved = map[digest]entry{}
 	byTurn = map[digest]turnSlot{}
-	sigOwner = map[digest]sigOwnerEntry{}
+	sigOwner = map[digest]sigOwnerRecord{}
 	scopeBlockedUntil = map[digest]time.Time{}
 	authInvalidGen = map[string]uint64{}
 	ruleGen = 1
@@ -222,6 +226,7 @@ func shutdownReset() {
 
 func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	configGen++
+	policyGen++
 	cacheGen++
 	ruleGen++
 	authInvalidGen = map[string]uint64{}
@@ -239,7 +244,7 @@ func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	byToken = map[string]string{}
 	saved = map[digest]entry{}
 	byTurn = map[digest]turnSlot{}
-	sigOwner = map[digest]sigOwnerEntry{}
+	sigOwner = map[digest]sigOwnerRecord{}
 	scopeBlockedUntil = map[digest]time.Time{}
 	globalFallbackBlockedUntil = time.Time{}
 	savedBytes = 0
@@ -267,6 +272,7 @@ func reconfigure(next ruleSet, cfg config) {
 		eventCounts["reconfigure_noop"]++
 		return
 	}
+	policyGen++
 	narrowed := narrowedAuthIndexes(currentCfg, cfg)
 	if len(narrowed) > 0 {
 		ruleGen++
@@ -309,12 +315,22 @@ func reconfigure(next ruleSet, cfg config) {
 			byTurn[k] = s
 		}
 	}
-	for k, own := range sigOwner {
-		if !next.matches(own.authID, own.model) {
+	for k, rec := range sigOwner {
+		kept := rec.owners[:0]
+		for _, own := range rec.owners {
+			if !next.matches(own.authID, own.model) {
+				continue
+			}
+			if own.expires.After(maxSaveExp) {
+				own.expires = maxSaveExp
+			}
+			kept = append(kept, own)
+		}
+		if len(kept) == 0 {
 			delete(sigOwner, k)
-		} else if own.expires.After(maxSaveExp) {
-			own.expires = maxSaveExp
-			sigOwner[k] = own
+		} else {
+			rec.owners = kept
+			sigOwner[k] = rec
 		}
 	}
 	// Cancel in-flight captures whose rule was removed, advance ruleGen on still-matching
@@ -545,9 +561,12 @@ func sweepExpiredLocked(id string, now time.Time) {
 			delete(scopeBlockedUntil, k)
 		}
 	}
-	for k, own := range sigOwner {
-		if !now.Before(own.expires) {
+	for k, rec := range sigOwner {
+		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) == 0 {
 			delete(sigOwner, k)
+		} else {
+			sigOwner[k] = rec
 		}
 	}
 }
@@ -604,16 +623,13 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	traceLocked(r.RequestID, "rule_hit")
 	now := time.Now()
 	sweepExpiredLocked(r.RequestID, now)
-	curGen := configGen
+	curPolicyGen := policyGen
 	curCacheGen := cacheGen
 	curRuleGen := ruleGen
 	curTimeout := limit.Timeout
-	if len(active) >= maxActiveAttempts {
+	inflightFull := len(active) >= maxActiveAttempts
+	if inflightFull {
 		traceLocked(r.RequestID, "inflight_limit")
-		if r.SourceFormat != r.ToFormat {
-			mu.Unlock()
-			return nil
-		}
 	}
 	mu.Unlock()
 
@@ -637,12 +653,12 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 	}
 
 	if r.SourceFormat != r.ToFormat {
-		return bridge(r, body, a, scope, curGen)
+		return bridge(r, body, a, scope, curPolicyGen, inflightFull)
 	}
 	if r.ToFormat == targetFormatGemini {
-		return replayGeminiDirect(r.RequestID, body, a, callerKey, scope, curGen)
+		return replayGeminiDirect(r.RequestID, body, a, callerKey, scope, curPolicyGen)
 	}
-	return replayDirect(r.RequestID, body, a, callerKey, scope, curGen)
+	return replayDirect(r.RequestID, body, a, callerKey, scope, curPolicyGen)
 }
 
 type replayCandidate struct {
@@ -710,7 +726,7 @@ type matchedRestore struct {
 	raw    []byte
 }
 
-func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time) ([]matchedRestore, bool) {
+func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time, recordMetrics bool) ([]matchedRestore, bool) {
 	var matched []matchedRestore
 	miss := false
 	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
@@ -732,7 +748,9 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 		v, ok := saved[cand.prefix]
 		if ok && !now.Before(v.expires) {
 			deleteSavedLocked(cand.prefix)
-			traceLocked(requestID, "cache_expired")
+			if recordMetrics {
+				traceLocked(requestID, "cache_expired")
+			}
 			ok = false
 		}
 		if !ok && !fallbackBlocked && turnFreq[cand.turnKey] <= 1 {
@@ -743,7 +761,9 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 					if fv, fok := saved[slot.prefixKey]; fok {
 						if !now.Before(fv.expires) {
 							deleteSavedLocked(slot.prefixKey)
-							traceLocked(requestID, "cache_expired")
+							if recordMetrics {
+								traceLocked(requestID, "cache_expired")
+							}
 						} else {
 							v = fv
 							hitKey = slot.prefixKey
@@ -769,26 +789,30 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 		if next["role"] != "user" || len(blocks) == 0 {
 			continue
 		}
-		if hitEvent == "cache_hit_turn" {
-			if !tracedTurnHit {
-				traceLocked(requestID, hitEvent)
-				tracedTurnHit = true
-			} else {
-				eventCounts[hitEvent]++
-			}
-		} else {
-			if !tracedHit {
-				traceLocked(requestID, hitEvent)
-				tracedHit = true
-			} else {
-				eventCounts[hitEvent]++
-			}
-		}
 		results, _ := next["content"].([]any)
 		if complete(blocks, results) {
 			if restoredBytes+len(v.signed) > maxRequestBytes {
-				traceLocked(requestID, "ineligible_body_size")
+				if recordMetrics {
+					traceLocked(requestID, "ineligible_body_size")
+				}
 				continue
+			}
+			if recordMetrics {
+				if hitEvent == "cache_hit_turn" {
+					if !tracedTurnHit {
+						traceLocked(requestID, hitEvent)
+						tracedTurnHit = true
+					} else {
+						eventCounts[hitEvent]++
+					}
+				} else {
+					if !tracedHit {
+						traceLocked(requestID, hitEvent)
+						tracedHit = true
+					} else {
+						eventCounts[hitEvent]++
+					}
+				}
 			}
 			restoredBytes += len(v.signed)
 			lruSeq++
@@ -806,14 +830,12 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time)
 						}
 					}
 				}
-				var signedBlocks []any
-				if decode(v.signed, &signedBlocks) {
-					recordSigOwnerLocked(extractClaudeSignatures(signedBlocks), v.authID, targetFormatClaude, v.model, v.expires)
-				}
+				// Renew sigOwner via precomputed digests (zero JSON decoding under mu).
+				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.expires, now)
 			}
 			saved[hitKey] = v
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
-		} else {
+		} else if recordMetrics {
 			traceLocked(requestID, "result_mismatch")
 		}
 	}
@@ -835,10 +857,10 @@ func applyRestores(msgs []any, matched []matchedRestore) bool {
 	return changed
 }
 
-func replayDirect(requestID string, body obj, a *attempt, callerKey, scope digest, startGen uint64) []byte {
+func replayDirect(requestID string, body obj, a *attempt, callerKey, scope digest, startPolicyGen uint64) []byte {
 	now := time.Now()
 	mu.Lock()
-	if configGen != startGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
+	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 		mu.Unlock()
 		return nil
 	}
@@ -849,18 +871,20 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	if !plan.valid {
 		if scrubbedForeign {
 			trace(requestID, "cross_protocol_fallback")
-			out, _ := json.Marshal(body)
-			return out
+			out, err := json.Marshal(body)
+			if err == nil && len(out) <= maxRequestBytes {
+				return out
+			}
 		}
 		return nil
 	}
 	now = time.Now()
 	mu.Lock()
-	if configGen != startGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
+	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] || !rules.matches(a.authID, a.model) {
 		mu.Unlock()
 		return nil
 	}
-	matched, miss := lookupReplayMatchesLocked(requestID, plan, now)
+	matched, miss := lookupReplayMatchesLocked(requestID, plan, now, true)
 	if miss {
 		if len(saved) == 0 {
 			traceLocked(requestID, "cache_miss_empty")
@@ -869,6 +893,9 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 		}
 	}
 	a.prefix = plan.prefix
+	if maxExp := now.Add(limit.Timeout); a.expires.After(maxExp) {
+		a.expires = maxExp
+	}
 	if len(active) < maxActiveAttempts {
 		setActiveLocked(requestID, a)
 	}
@@ -884,7 +911,10 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	if !didRestore && !scrubbedForeign {
 		return nil
 	}
-	out, _ := json.Marshal(body)
+	out, err := json.Marshal(body)
+	if err != nil || len(out) > maxRequestBytes {
+		return nil
+	}
 	return out
 }
 
@@ -974,19 +1004,21 @@ func complete(blocks, results []any) bool {
 func chunk(id string, b []byte) { capture(id, b, true) }
 
 type consumeResult struct {
-	finished       bool
-	targetFormat   string
-	authID         string
-	model          string
-	callerKey      digest
-	scope          digest
-	prefix         digest
-	blocks         []any
-	finishReason   string
-	hasPartialArgs bool
-	curGen         uint64
-	startRuleGen   uint64
-	ttl            time.Duration
+	finished        bool
+	targetFormat    string
+	authID          string
+	model           string
+	callerKey       digest
+	scope           digest
+	prefix          digest
+	firstUserAnchor digest
+	prevUserAnchor  digest
+	blocks          []any
+	finishReason    string
+	hasPartialArgs  bool
+	curGen          uint64
+	startRuleGen    uint64
+	ttl             time.Duration
 }
 
 func capture(id string, b []byte, stream bool) {
@@ -1012,23 +1044,30 @@ func capture(id string, b []byte, stream bool) {
 
 func completeRequest(id string) {
 	var res consumeResult
+	now := time.Now()
 	mu.Lock()
 	a := active[id]
 	if a != nil && a.targetFormat == targetFormatGemini && a.stream && a.geminiSSE != nil && a.geminiSSE.sawFinish {
-		res = consumeResult{
-			finished:       true,
-			targetFormat:   targetFormatGemini,
-			authID:         a.authID,
-			model:          a.model,
-			callerKey:      a.callerKey,
-			scope:          a.scope,
-			prefix:         a.prefix,
-			blocks:         a.geminiSSE.parts,
-			finishReason:   a.geminiSSE.finishReason,
-			hasPartialArgs: a.geminiSSE.hasPartialArgs,
-			curGen:         a.cacheGen,
-			startRuleGen:   a.ruleGen,
-			ttl:            limit.TTL,
+		if !now.Before(a.expires) {
+			traceLocked(id, "capture_timeout")
+		} else if len(bytes.TrimSpace(a.geminiSSE.pending)) == 0 {
+			res = consumeResult{
+				finished:        true,
+				targetFormat:    targetFormatGemini,
+				authID:          a.authID,
+				model:           a.model,
+				callerKey:       a.callerKey,
+				scope:           a.scope,
+				prefix:          a.prefix,
+				firstUserAnchor: a.firstUserAnchor,
+				prevUserAnchor:  a.prevUserAnchor,
+				blocks:          a.geminiSSE.materializeParts(),
+				finishReason:    a.geminiSSE.finishReason,
+				hasPartialArgs:  a.geminiSSE.hasPartialArgs,
+				curGen:          a.cacheGen,
+				startRuleGen:    a.ruleGen,
+				ttl:             limit.TTL,
+			}
 		}
 	}
 	deleteActiveLocked(id)
@@ -1040,7 +1079,7 @@ func completeRequest(id string) {
 
 func finalizeAttemptCapture(id string, res consumeResult, rawNonStream []byte, stream bool) {
 	if res.targetFormat == targetFormatGemini {
-		finalizeGeminiCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
+		finalizeGeminiCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.firstUserAnchor, res.prevUserAnchor, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
 		return
 	}
 	finalizeCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.blocks, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
@@ -1092,7 +1131,7 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) consumeResult {
 			if !done {
 				return consumeResult{}
 			}
-			blocks = a.geminiSSE.parts
+			blocks = a.geminiSSE.materializeParts()
 			finishReason = a.geminiSSE.finishReason
 			hasPartialArgs = a.geminiSSE.hasPartialArgs
 		} else {
@@ -1117,37 +1156,65 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) consumeResult {
 		}
 	}
 	res := consumeResult{
-		finished:       true,
-		targetFormat:   a.targetFormat,
-		authID:         a.authID,
-		model:          a.model,
-		callerKey:      a.callerKey,
-		scope:          a.scope,
-		prefix:         a.prefix,
-		blocks:         blocks,
-		finishReason:   finishReason,
-		hasPartialArgs: hasPartialArgs,
-		curGen:         a.cacheGen,
-		startRuleGen:   a.ruleGen,
-		ttl:            limit.TTL,
+		finished:        true,
+		targetFormat:    a.targetFormat,
+		authID:          a.authID,
+		model:           a.model,
+		callerKey:       a.callerKey,
+		scope:           a.scope,
+		prefix:          a.prefix,
+		firstUserAnchor: a.firstUserAnchor,
+		prevUserAnchor:  a.prevUserAnchor,
+		blocks:          blocks,
+		finishReason:    finishReason,
+		hasPartialArgs:  hasPartialArgs,
+		curGen:          a.cacheGen,
+		startRuleGen:    a.ruleGen,
+		ttl:             limit.TTL,
 	}
 	deleteActiveLocked(id)
 	return res
 }
 
 func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
+	allBlocks := blocks
+	isToolStop := stream
 	if !stream {
 		var msg struct {
 			Type, Role string
 			Stop       string `json:"stop_reason"`
 			Content    []any
 		}
-		if decode(rawNonStream, &msg) && msg.Type == "message" && msg.Role == "assistant" && msg.Stop == "tool_use" {
-			blocks = msg.Content
+		if decode(rawNonStream, &msg) && msg.Type == "message" && msg.Role == "assistant" {
+			allBlocks = msg.Content
+			isToolStop = msg.Stop == "tool_use"
+		} else {
+			allBlocks = nil
 		}
 	}
-	signed, visible := split(blocks)
+
+	// P1-01: Record provenance for ANY completed Claude thinking response (including
+	// non-tool end_turn replies) so auto cross-protocol switch to Vertex recognizes them.
+	allSigs := extractClaudeSignatures(allBlocks)
+	var signed, visible []any
+	if isToolStop {
+		signed, visible = split(allBlocks)
+	}
 	if len(signed) == 0 {
+		if len(allSigs) > 0 {
+			mu.Lock()
+			if cacheGen == startCacheGen && startRuleGen > authInvalidGen[authID] && rules.matches(authID, model) {
+				now := time.Now()
+				if limit.TTL > 0 && limit.TTL < ttl {
+					ttl = limit.TTL
+				}
+				sweepExpiredLocked(id, now)
+				recordSigOwnerLocked(allSigs, authID, targetFormatClaude, model, now.Add(ttl), now)
+				traceLocked(id, "provenance_recorded")
+			}
+			mu.Unlock()
+			return
+		}
 		trace(id, "no_signed_tool")
 		return
 	}
@@ -1160,6 +1227,7 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 		return
 	}
 	sigs := extractClaudeSignatures(signed)
+	savedDigests := sigDigests(sigs)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -1172,26 +1240,33 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 	}
 	sweepExpiredLocked(id, now)
 	exp := now.Add(ttl)
-	recordSigOwnerLocked(sigs, authID, targetFormatClaude, model, exp)
-	storeSavedEntryLocked(id, authID, model, targetFormatClaude, callerKey, key, turnKey, raw, exp, now)
+	recordSigOwnerLocked(sigs, authID, targetFormatClaude, model, exp, now)
+	storeSavedEntryLocked(id, authID, model, targetFormatClaude, callerKey, key, turnKey, raw, savedDigests, exp, now)
 }
 
-func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, key, turnKey digest, raw []byte, exp, now time.Time) {
-	existingSlot, hasTurnSlot := byTurn[turnKey]
-	// Exact-prefix cache keeps v0.3.0 live-key ambiguity & LRU semantics so normal churn
-	// never locks out exact replay; fallback (byTurn) strictly fails closed on any turn collision.
+func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, key, turnKey digest, raw []byte, digests []digest, exp, now time.Time) {
+	hasTurnKey := turnKey != (digest{})
+	var existingSlot turnSlot
+	var hasTurnSlot bool
+	if hasTurnKey {
+		existingSlot, hasTurnSlot = byTurn[turnKey]
+	}
+	// Exact-prefix cache keeps live-key ambiguity & LRU semantics so duplicate captures
+	// fail closed cleanly and reclaim savedBytes.
 	if _, exists := saved[key]; exists {
 		deleteSavedLocked(key)
-		later := exp
-		if hasTurnSlot && existingSlot.expires.After(later) {
-			later = existingSlot.expires
-		}
-		if hasTurnSlot {
-			byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: later}
-		} else if !isFallbackBlockedLocked(callerKey, now) {
-			setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: later}, now)
-		} else {
-			blockScopeFallbackLocked(callerKey, later, now)
+		if hasTurnKey {
+			later := exp
+			if hasTurnSlot && existingSlot.expires.After(later) {
+				later = existingSlot.expires
+			}
+			if hasTurnSlot {
+				byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: later}
+			} else if !isFallbackBlockedLocked(callerKey, now) {
+				setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: later}, now)
+			} else {
+				blockScopeFallbackLocked(callerKey, later, now)
+			}
 		}
 		traceLocked(id, "ambiguous")
 		return
@@ -1204,20 +1279,22 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 	// cannot erase its byTurn pointer and make the new entry appear unambiguous for fallback.
 	conflictExp := exp
 	hasConflict := false
-	for k, v := range saved {
-		if k != key && v.turnKey == turnKey {
-			hasConflict = true
-			if v.expires.After(conflictExp) {
-				conflictExp = v.expires
+	if hasTurnKey {
+		for k, v := range saved {
+			if k != key && v.turnKey == turnKey {
+				hasConflict = true
+				if v.expires.After(conflictExp) {
+					conflictExp = v.expires
+				}
 			}
 		}
-	}
-	if hasTurnSlot {
-		if existingSlot.expires.After(conflictExp) {
-			conflictExp = existingSlot.expires
-		}
-		if existingSlot.ambiguous || existingSlot.evicted || existingSlot.prefixKey != key {
-			hasConflict = true
+		if hasTurnSlot {
+			if existingSlot.expires.After(conflictExp) {
+				conflictExp = existingSlot.expires
+			}
+			if existingSlot.ambiguous || existingSlot.evicted || existingSlot.prefixKey != key {
+				hasConflict = true
+			}
 		}
 	}
 	// Evict least-recently-used entries instead of failing with a cache_full cliff under long TTLs.
@@ -1244,22 +1321,34 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 		traceLocked(id, "cache_evicted")
 	}
 	lruSeq++
-	saved[key] = entry{expires: exp, signed: raw, seq: lruSeq, authID: authID, model: model, targetFormat: targetFormat, callerKey: callerKey, turnKey: turnKey}
+	saved[key] = entry{
+		expires:      exp,
+		signed:       raw,
+		sigDigests:   digests,
+		seq:          lruSeq,
+		authID:       authID,
+		model:        model,
+		targetFormat: targetFormat,
+		callerKey:    callerKey,
+		turnKey:      turnKey,
+	}
 	savedBytes += cap(raw)
-	// Skip writing new ordinary byTurn pointers while this caller's fallback is failed-closed,
-	// but ALWAYS invalidate any existing conflicting live pointer in place (or extend the block).
-	fallbackBlocked := isFallbackBlockedLocked(callerKey, now)
-	if hasConflict {
-		if _, exists := byTurn[turnKey]; exists {
-			byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}
+	if hasTurnKey {
+		// Skip writing new ordinary byTurn pointers while this caller's fallback is failed-closed,
+		// but ALWAYS invalidate any existing conflicting live pointer in place (or extend the block).
+		fallbackBlocked := isFallbackBlockedLocked(callerKey, now)
+		if hasConflict {
+			if _, exists := byTurn[turnKey]; exists {
+				byTurn[turnKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}
+			} else if !fallbackBlocked {
+				setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}, now)
+			} else {
+				blockScopeFallbackLocked(callerKey, conflictExp, now)
+			}
+			traceLocked(id, "ambiguous")
 		} else if !fallbackBlocked {
-			setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, ambiguous: true, expires: conflictExp}, now)
-		} else {
-			blockScopeFallbackLocked(callerKey, conflictExp, now)
+			setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, prefixKey: key, expires: exp}, now)
 		}
-		traceLocked(id, "ambiguous")
-	} else if !fallbackBlocked {
-		setByTurnLocked(turnKey, turnSlot{callerKey: callerKey, prefixKey: key, expires: exp}, now)
 	}
 	traceLocked(id, "captured")
 }
@@ -1582,7 +1671,7 @@ func (p *sseParser) processLine(line []byte, available int) (done, aborted, budg
 			return false, false, true
 		}
 	case "message_stop":
-		if p.block != nil || p.thinkingCount == 0 || len(p.tools) == 0 {
+		if p.block != nil || p.thinkingCount == 0 {
 			return false, true, false
 		}
 		return true, false, false

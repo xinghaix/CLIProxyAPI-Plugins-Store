@@ -183,7 +183,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 		cacheGen++
 		saved = map[digest]entry{}
 		byTurn = map[digest]turnSlot{}
-		sigOwner = map[digest]sigOwnerEntry{}
+		sigOwner = map[digest]sigOwnerRecord{}
 		scopeBlockedUntil = map[digest]time.Time{}
 		globalFallbackBlockedUntil = time.Time{}
 		savedBytes = 0
@@ -256,7 +256,7 @@ func diagEventCategory(ev string) string {
 	switch ev {
 	case "cache_hit", "cache_hit_turn", "restored", "cross_protocol_fallback", "cache_miss", "cache_miss_empty", "result_mismatch":
 		return "replay"
-	case "captured", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
+	case "captured", "provenance_recorded", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
 		return "capture"
 	case "cache_full", "inflight_limit", "ambiguous":
 		return "issue"
@@ -452,10 +452,18 @@ func buildStatus(query url.Values) statusResponse {
 	creds := make([]credentialView, 0, len(authModels)+len(authFiles))
 	buildCred := func(idx, prov, id string, rawModels []string, f pluginapi.HostAuthFileEntry, hasFile bool) credentialView {
 		kind := "api_key"
-		if hasFile && f.AccountType != "api_key" {
-			kind = "oauth"
-		} else if !strings.Contains(id, ":apikey:") && !strings.HasPrefix(id, "claude:apikey") && hasFile {
-			kind = "oauth"
+		if hasFile {
+			acctType := strings.ToLower(strings.TrimSpace(f.AccountType))
+			switch acctType {
+			case "api_key":
+				kind = "api_key"
+			case "service_account", "vertex":
+				kind = "service_account"
+			default:
+				if !strings.Contains(id, ":apikey:") && !strings.HasSuffix(strings.ToLower(id), ":apikey") {
+					kind = "oauth"
+				}
+			}
 		}
 		shortIdx := idx
 		if len(shortIdx) > 8 {
@@ -626,10 +634,14 @@ func truncateCleanText(raw string, maxRunes int) string {
 }
 
 func kindLabel(kind string) string {
-	if kind == "oauth" {
+	switch kind {
+	case "oauth":
 		return "OAuth"
+	case "service_account":
+		return "Service Account"
+	default:
+		return "API Key"
 	}
-	return "API Key"
 }
 
 // sanitizeBaseURL strips credentials, query strings, and fragments so URLs

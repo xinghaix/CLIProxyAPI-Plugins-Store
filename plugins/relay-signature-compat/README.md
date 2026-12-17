@@ -50,6 +50,13 @@ ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
 ## 诊断事件说明
 
 - `rule_hit` → `captured`：首次命中规则并成功采集签名（及写入签名归属索引）。
+- `provenance_recorded`：已记录该轮思考签名的来源归属（如纯文本思考回复或流式 `partialArgs` 响应），不写入回放缓存但供跨协议 `auto`/`strict` 识别。
 - `cache_hit` / `cache_hit_turn` → `restored`：同协议同凭证精确/轮次兜底命中并无损恢复原始签名。
 - `cross_protocol_fallback`：检测到跨协议或外源签名，已自动清洗并在 Gemini/Vertex 活跃工具轮注入 `skip_thought_signature_validator` 兜底。
 - 其余生命周期与超限事件与 `anthropic-relay-compat` 一致（`reconfigure_noop`、`cache_expired`、`cache_evicted`、`no_signed_tool`、`result_mismatch`、`ambiguous`、`capture_timeout`、`capture_oversize` 等）。
+
+## 能力边界与迁移说明
+
+- **切勿同时在相同规则上启用旧插件**：`relay-signature-compat` 已完整覆盖 `anthropic-relay-compat` 的全部能力；请在新插件安装并核对规则生效后，及时禁用或卸载旧版 `anthropic-relay-compat`。
+- **`auto` vs `strict` 选择**：`auto` 依赖插件运行期间采集到的内存归属索引，适合从会话开始就在本插件保护下运行的场景；如果是在**已有长会话中途安装插件、或 CPA 重启后冷启动切往 Vertex/Gemini**，请切到 `strict` 模式立即清洗未验证历史签名（跑通一轮后即恢复原生 Vertex 签名链）。
+- **流式 `partialArgs` 与复杂多段签名响应**：当 Vertex 响应使用流式 `partialArgs` 或包含多组不连续签名布局时，插件会安全记录签名归属（保证不被误清洗），但不做有损回放覆盖。
