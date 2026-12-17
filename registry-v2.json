@@ -193,6 +193,70 @@
       }
     },
     {
+      "id": "cpa-credential-splitter",
+      "name": "CPA Credential Importer",
+      "description": "Extracts JSON credential objects and object arrays from mixed text, then optionally imports them into CPA local auth storage through the host callback.",
+      "author": "JemmyIndex",
+      "version": "0.2.0",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter",
+      "license": "MIT",
+      "tags": [
+        "management-api",
+        "credential-import",
+        "json",
+        "codex"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_linux_amd64.zip",
+            "sha256": "09343033b1b3843781833c31f65bc40798ee1ca1ad5fb7bee0f3379ee8248b0d",
+            "size": 3977076
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_linux_arm64.zip",
+            "sha256": "4d50b9312aee8de847f6d30194f83df0936d1b2ed7d57016ecda3a1dbc6963d0",
+            "size": 3612163
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_darwin_amd64.zip",
+            "sha256": "310284779ddb908c55422455bd88b4f763afdcc327a08c8606852b8d2ff81301",
+            "size": 2177802
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_darwin_arm64.zip",
+            "sha256": "84172806d0515fe23bf1a248a8b4e4caaa0782c5b565c31b20cabf7298a7e0d9",
+            "size": 2014552
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_windows_amd64.zip",
+            "sha256": "6c7bb72f0983d3fbe50ce7eb3a45c1940549990e9df1aaaa60491ff13057f916",
+            "size": 3860978
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.0/cpa-credential-splitter_0.2.0_windows_arm64.zip",
+            "sha256": "1f6bc05bcafdcb935041da68d312d9ecdb0f35cdd2508be8ab2c6b936f3acb63",
+            "size": 3470374
+          }
+        ]
+      }
+    },
+    {
       "id": "codex-oauth-base-url",
       "name": "Codex OAuth Base URL",
       "description": "Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream.",
