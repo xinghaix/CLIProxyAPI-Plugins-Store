@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 )
@@ -76,7 +75,52 @@ func sigDigests(sigs []string) []digest {
 		seen[d] = struct{}{}
 		out = append(out, d)
 	}
-	return slices.Clip(out)
+	if len(out) == 0 {
+		return nil
+	}
+	if len(out) == cap(out) {
+		return out
+	}
+	compact := make([]digest, len(out))
+	copy(compact, out)
+	return compact
+}
+
+// isAdmissibleGeminiReplaySig validates whether a captured Gemini signature may enter
+// replay cache or provenance (P1-F03): rejects bypass sentinels, CPA carriers,
+// commentary markers, explicit non-Gemini/Vertex provider prefixes, and implausible shapes.
+func isAdmissibleGeminiReplaySig(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || isGeminiBypassSentinel(trimmed) {
+		return false
+	}
+	if strings.HasPrefix(trimmed, cpaGeminiCarrierPfx) || trimmed == cpaCommentaryMarker {
+		return false
+	}
+	prefix, payload := splitProviderPrefix(trimmed)
+	if prefix != "" && prefix != "gemini" && prefix != "vertex" {
+		return false
+	}
+	if payload == "" || isGeminiBypassSentinel(payload) {
+		return false
+	}
+	return isPlausibleGeminiSignature(trimmed)
+}
+
+// marshalJSONCompact encodes v without HTML-escaping <, >, & so protective scrubbing
+// does not spuriously inflate payloads near maxRequestBytes.
+func marshalJSONCompact(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
 }
 
 func isGeminiBypassSentinel(sig string) bool {
@@ -658,7 +702,13 @@ func isGeminiModelRole(role any) bool {
 }
 
 func isGeminiToolResponseRole(role any) bool {
-	s, _ := role.(string)
+	if role == nil {
+		return true
+	}
+	s, ok := role.(string)
+	if !ok {
+		return false
+	}
 	s = strings.ToLower(strings.TrimSpace(s))
 	return s == "" || s == "user" || s == "function"
 }
@@ -769,15 +819,46 @@ type geminiSavedTurn struct {
 }
 
 func (g geminiSavedTurn) hasSignature() bool {
-	if g.FirstFuncSig != "" || g.TrailingTextSig != "" {
+	if isAdmissibleGeminiReplaySig(g.FirstFuncSig) || isAdmissibleGeminiReplaySig(g.TrailingTextSig) {
 		return true
 	}
 	for _, t := range g.LeadingThoughts {
-		if sig, ok := geminiPartSig(t); ok && sig != "" {
+		if sig, ok := geminiPartSig(t); ok && isAdmissibleGeminiReplaySig(sig) {
 			return true
 		}
 	}
 	return false
+}
+
+// geminiPartsHasSingleCallGroup verifies that parts contain at most one contiguous
+// functionCall group under CPA's call-group reset rules (symmetric with capture, P1-F02).
+func geminiPartsHasSingleCallGroup(parts []any) bool {
+	firstFunctionCallSeen := false
+	callGroups := 0
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			firstFunctionCallSeen = false
+			continue
+		}
+		kind := classifyGeminiPart(p)
+		switch kind {
+		case partKindThought, partKindSigOnly:
+			// Does not split call groups.
+		case partKindFunctionCall:
+			if !firstFunctionCallSeen {
+				firstFunctionCallSeen = true
+				callGroups++
+				if callGroups > 1 {
+					return false
+				}
+			}
+		default:
+			// Any non-thought visible part (including whitespace-only text) resets the call group.
+			firstFunctionCallSeen = false
+		}
+	}
+	return true
 }
 
 func (g geminiSavedTurn) signatures() []string {
@@ -1262,61 +1343,68 @@ func applyGeminiPatches(body obj, contents []any, patches []geminiTurnPatch, all
 		}
 		if allowRestore && patch.restored != nil {
 			var savedTurn geminiSavedTurn
-			if decode(patch.restored, &savedTurn) {
+			if decode(patch.restored, &savedTurn) && savedTurn.hasSignature() {
 				// Start from scrubbed parts (when available) so foreign signatures on structured
 				// or non-restored parts NEVER leak through a cache hit (P1-R01).
 				baseParts, _ := c["parts"].([]any)
 				if patch.scrubActive && !patch.scrubDrop && patch.scrubbed != nil {
 					baseParts = patch.scrubbed
 				}
-				nextParts := make([]any, 0, len(savedTurn.LeadingThoughts)+len(baseParts))
-				for _, t := range savedTurn.LeadingThoughts {
-					nextParts = append(nextParts, maps.Clone(t))
-				}
-				firstFunctionCallSeen := false
-				firstGroupRestored := false
-				lastTextIdx := -1
-				for _, raw := range baseParts {
-					p, ok := raw.(obj)
-					if !ok {
-						nextParts = append(nextParts, raw)
-						continue
+				// P1-F02: Symmetric replay call-group check. If live parts have multiple disjoint
+				// call groups (e.g. whitespace-text-separated FCs), do NOT restore; fall through
+				// to pure fallback scrubbing so every call group keeps its bypass sentinel!
+				if savedTurn.HasFunctionCall && !geminiPartsHasSingleCallGroup(baseParts) {
+					// Fall through to pure fallback below.
+				} else {
+					nextParts := make([]any, 0, len(savedTurn.LeadingThoughts)+len(baseParts))
+					for _, t := range savedTurn.LeadingThoughts {
+						nextParts = append(nextParts, maps.Clone(t))
 					}
-					kind := classifyGeminiPart(p)
-					if kind == partKindThought || kind == partKindSigOnly {
-						continue
-					}
-					pc := maps.Clone(p)
-					if kind == partKindFunctionCall {
-						isFirstFC := !firstFunctionCallSeen
-						firstFunctionCallSeen = true
-						if isFirstFC && !firstGroupRestored && savedTurn.FirstFuncSig != "" {
-							setGeminiPartSig(pc, savedTurn.FirstFuncSig)
-							firstGroupRestored = true
-						} else if savedTurn.FirstFuncSig != "" {
-							deleteGeminiPartSig(pc)
+					firstFunctionCallSeen := false
+					firstGroupRestored := false
+					lastTextIdx := -1
+					for _, raw := range baseParts {
+						p, ok := raw.(obj)
+						if !ok {
+							nextParts = append(nextParts, raw)
+							continue
 						}
-					} else {
-						firstFunctionCallSeen = false
-						if kind == partKindText {
-							if savedTurn.TrailingTextSig != "" {
+						kind := classifyGeminiPart(p)
+						if kind == partKindThought || kind == partKindSigOnly {
+							continue
+						}
+						pc := maps.Clone(p)
+						if kind == partKindFunctionCall {
+							isFirstFC := !firstFunctionCallSeen
+							firstFunctionCallSeen = true
+							if isFirstFC && !firstGroupRestored && savedTurn.FirstFuncSig != "" {
+								setGeminiPartSig(pc, savedTurn.FirstFuncSig)
+								firstGroupRestored = true
+							} else if savedTurn.FirstFuncSig != "" {
 								deleteGeminiPartSig(pc)
 							}
-							lastTextIdx = len(nextParts)
+						} else {
+							firstFunctionCallSeen = false
+							if kind == partKindText {
+								if savedTurn.TrailingTextSig != "" {
+									deleteGeminiPartSig(pc)
+								}
+								lastTextIdx = len(nextParts)
+							}
+						}
+						nextParts = append(nextParts, pc)
+					}
+					if savedTurn.TrailingTextSig != "" && lastTextIdx >= 0 {
+						if tp, ok := nextParts[lastTextIdx].(obj); ok {
+							setGeminiPartSig(tp, savedTurn.TrailingTextSig)
 						}
 					}
-					nextParts = append(nextParts, pc)
+					c["parts"] = nextParts
+					restored = true
+					continue
 				}
-				if savedTurn.TrailingTextSig != "" && lastTextIdx >= 0 {
-					if tp, ok := nextParts[lastTextIdx].(obj); ok {
-						setGeminiPartSig(tp, savedTurn.TrailingTextSig)
-					}
-				}
-				c["parts"] = nextParts
-				restored = true
-				continue
 			}
-			// If cache decode failed, fall through to scrubbed parts instead of keeping poisoned raw input!
+			// If cache decode failed or layout was incompatible, fall through to scrubbed parts!
 		}
 		if patch.scrubActive {
 			if patch.scrubDrop {
@@ -1344,19 +1432,66 @@ func applyGeminiPatches(body obj, contents []any, patches []geminiTurnPatch, all
 	return restored, fallback
 }
 
-// marshalGeminiWithScrubFallback marshals body after applying patches; if restoring
-// pushes the body over maxRequestBytes, it retries on a fresh clone with pure scrubbing
-// only so foreign-signature protection is NEVER lost due to oversize restore (P1-R02).
+// stripThoughtTextForSize removes non-essential thought text parts when a pure-scrubbed
+// payload still slightly exceeds maxRequestBytes after sentinel injection (P1-F01).
+func stripThoughtTextForSize(body obj) bool {
+	contents, ok := body["contents"].([]any)
+	if !ok {
+		return false
+	}
+	shrunk := false
+	for _, rawC := range contents {
+		c, ok := rawC.(obj)
+		if !ok || !isGeminiModelRole(c["role"]) {
+			continue
+		}
+		parts, ok := c["parts"].([]any)
+		if !ok {
+			continue
+		}
+		kept := make([]any, 0, len(parts))
+		for _, rawP := range parts {
+			if p, ok := rawP.(obj); ok && classifyGeminiPart(p) == partKindThought {
+				if _, hasSig := geminiPartSig(p); !hasSig {
+					shrunk = true
+					continue
+				}
+			}
+			kept = append(kept, rawP)
+		}
+		if len(kept) > 0 && len(kept) < len(parts) {
+			c["parts"] = kept
+		}
+	}
+	return shrunk
+}
+
+// marshalGeminiWithScrubFallback marshals body after applying patches:
+//  1. Uses HTML-unescaped compact JSON encoding to avoid spurious expansion.
+//  2. If restoring pushes the body over maxRequestBytes, retries with pure scrubbing only.
+//  3. If pure scrubbing itself still slightly exceeds maxRequestBytes (e.g. sentinel
+//     injection on a payload near 4 MiB), attempts to strip unsigned thought text and
+//     NEVER fails open back to the poisoned raw body (P1-F01).
 func marshalGeminiWithScrubFallback(rawOrig []byte, body obj, contents []any, patches []geminiTurnPatch) (out []byte, restored bool, fallback bool) {
 	didRestore, didFallback := applyGeminiPatches(body, contents, patches, true)
 	if !didRestore && !didFallback {
 		return nil, false, false
 	}
-	encoded, err := json.Marshal(body)
+	encoded, err := marshalJSONCompact(body)
 	if err == nil && len(encoded) <= maxRequestBytes {
 		return encoded, didRestore, didFallback
 	}
 	if !didRestore {
+		// Pure scrub itself slightly exceeded maxRequestBytes (e.g. sentinel expansion on ~4 MiB request):
+		// try stripping unsigned thought text to fit, and still return scrubbed output rather than failing open!
+		if stripThoughtTextForSize(body) {
+			if shrunk, err2 := marshalJSONCompact(body); err2 == nil {
+				return shrunk, false, true
+			}
+		}
+		if err == nil && len(encoded) > 0 {
+			return encoded, false, true
+		}
 		return nil, false, false
 	}
 	// Retry pure-scrub-only on a clean decode of rawOrig so we never drop scrubbing on oversize restore.
@@ -1372,9 +1507,14 @@ func marshalGeminiWithScrubFallback(rawOrig []byte, body obj, contents []any, pa
 	if !fbOnly {
 		return nil, false, false
 	}
-	encoded, err = json.Marshal(retryBody)
-	if err != nil || len(encoded) > maxRequestBytes {
+	encoded, err = marshalJSONCompact(retryBody)
+	if err != nil {
 		return nil, false, false
+	}
+	if len(encoded) > maxRequestBytes && stripThoughtTextForSize(retryBody) {
+		if shrunk, err2 := marshalJSONCompact(retryBody); err2 == nil {
+			return shrunk, false, true
+		}
 	}
 	return encoded, false, true
 }
@@ -1469,12 +1609,17 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 		}
 		kind := classifyGeminiPart(p)
 		sig, hasSig := geminiPartSig(p)
-		if hasSig && !isGeminiBypassSentinel(sig) {
+		admissibleSig := hasSig && isAdmissibleGeminiReplaySig(sig)
+		if admissibleSig {
 			observedSigs = append(observedSigs, sig)
 		}
 
 		if kind == partKindSigOnly {
-			if hasSig && !isGeminiBypassSentinel(sig) {
+			if hasSig {
+				if !admissibleSig {
+					lossy = true
+					continue
+				}
 				if seenVisible {
 					if callGroups == 0 {
 						if savedTurn.TrailingTextSig != "" {
@@ -1498,8 +1643,13 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 
 		if kind == partKindThought {
 			if !seenVisible {
+				if hasSig && !admissibleSig {
+					// P1-F03: Never cache leading thoughts carrying sentinels, carriers, or foreign prefixes.
+					lossy = true
+					continue
+				}
 				tc := maps.Clone(p)
-				if hasSig {
+				if admissibleSig {
 					setGeminiPartSig(tc, sig)
 				}
 				savedTurn.LeadingThoughts = append(savedTurn.LeadingThoughts, tc)
@@ -1535,7 +1685,9 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 				if callGroups > 1 {
 					lossy = true
 				}
-				if hasSig && !isGeminiBypassSentinel(sig) {
+				if hasSig && !admissibleSig {
+					lossy = true
+				} else if admissibleSig {
 					if pendingSig != "" && pendingSig != sig {
 						lossy = true
 					}
@@ -1546,7 +1698,7 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 					savedTurn.FirstFuncSig = pendingSig
 				}
 				pendingSig = ""
-			} else if hasSig && !isGeminiBypassSentinel(sig) {
+			} else if hasSig {
 				lossy = true
 			}
 			visible = append(visible, p)
@@ -1554,7 +1706,7 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 		}
 
 		if kind == partKindStructured {
-			if hasSig && !isGeminiBypassSentinel(sig) {
+			if hasSig {
 				lossy = true
 			}
 			firstFunctionCallSeen = false
@@ -1591,7 +1743,9 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 				// restoring onto lastTextIdx would shift the signature position!
 				lossy = true
 			}
-			if hasSig && !isGeminiBypassSentinel(sig) {
+			if hasSig && !admissibleSig {
+				lossy = true
+			} else if admissibleSig {
 				signedTextCount++
 				if signedTextCount > 1 {
 					lossy = true

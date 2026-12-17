@@ -268,6 +268,10 @@ func stripTicketFromTools(body obj, toFormat string) string {
 	return token
 }
 
+// testHookAfterNormalizePlan is nil in production; tests may set it to deterministically
+// exercise a policyGen change between normalize()'s two mutex acquisitions.
+var testHookAfterNormalizePlan func()
+
 func normalize(r pluginapi.RequestTransformRequest) []byte {
 	if !isSupportedTargetFormat(r.ToFormat) || r.FromFormat == r.ToFormat {
 		return nil
@@ -323,7 +327,10 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 
 	if r.ToFormat == targetFormatGemini {
 		plan := prepareGeminiReplay(body, callerKey, scope)
-		cleanTicketOrig, _ := json.Marshal(body)
+		cleanTicketOrig, _ := marshalJSONCompact(body)
+		if testHookAfterNormalizePlan != nil {
+			testHookAfterNormalizePlan()
+		}
 
 		mu.Lock()
 		if policyGen != startPolicyGen {

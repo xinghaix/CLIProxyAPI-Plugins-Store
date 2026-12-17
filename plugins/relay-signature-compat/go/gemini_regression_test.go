@@ -955,3 +955,250 @@ rules:
 		t.Fatalf("pure-scrubbed fallback must scrub foreignSig and inject bypass sentinel: %s", out)
 	}
 }
+
+// P1-F01: Pure scrub itself pushing a ~4 MiB request slightly over maxRequestBytes must NEVER fail-open!
+func TestGeminiPureScrubOversizeNeverFailsOpen(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: strict
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	// Foreign signature shorter than bypass sentinel so replacing it expands the body past maxRequestBytes.
+	shortForeign := fakeGeminiSig("s")
+	prefixJSON := `{"contents":[{"role":"user","parts":[{"text":"`
+	suffixJSON := `"}]},{"role":"model","parts":[{"thought":true,"text":"removable-thought-text"},{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + shortForeign + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}]}`
+	padLen := maxRequestBytes - len(prefixJSON) - len(suffixJSON) - 2
+	rawOrig := []byte(prefixJSON + strings.Repeat("a", padLen) + suffixJSON)
+	if len(rawOrig) > maxRequestBytes {
+		t.Fatalf("test setup expected rawOrig <= maxRequestBytes, got %d", len(rawOrig))
+	}
+	var body obj
+	if !decode(rawOrig, &body) {
+		t.Fatal("decode failed")
+	}
+	contents := body["contents"].([]any)
+	mu.Lock()
+	fbParts, changed, drop := buildGeminiFallbackPartsLocked(contents[1].(obj)["parts"].([]any), "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
+	mu.Unlock()
+	if !changed || drop {
+		t.Fatalf("expected scrub parts: changed=%v drop=%v", changed, drop)
+	}
+	patches := []geminiTurnPatch{{msgIdx: 1, scrubbed: fbParts, scrubActive: true}}
+	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, contents, patches)
+	if out == nil || didRestore || !didFallback {
+		t.Fatalf("pure-scrub near maxRequestBytes must NEVER fail open: outNil=%v restored=%v fallback=%v", out == nil, didRestore, didFallback)
+	}
+	if bytes.Contains(out, []byte(shortForeign)) || !bytes.Contains(out, []byte(geminiBypassSentinel)) {
+		t.Fatalf("pure-scrub output must scrub foreign sig and carry bypass sentinel")
+	}
+}
+
+// P1-F01: Even when BOTH restore AND pure scrub exceed maxRequestBytes (no strippable thoughts),
+// marshalGeminiWithScrubFallback still returns the scrubbed body instead of failing open!
+func TestGeminiRestoreAndPureScrubBothOversize(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: strict
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	shortForeign := fakeGeminiSig("x")
+	pad := strings.Repeat("b", maxRequestBytes-175)
+	rawOrig := []byte(`{"contents":[{"role":"user","parts":[{"text":"` + pad + `"}]},{"role":"model","parts":[{"functionCall":{"name":"run","args":{}},"thoughtSignature":"` + shortForeign + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":1}}}]}]}`)
+	var body obj
+	if !decode(rawOrig, &body) {
+		t.Fatal("decode failed")
+	}
+	contents := body["contents"].([]any)
+	hugeSaved, _ := json.Marshal(geminiSavedTurn{
+		LeadingThoughts: []obj{{"thought": true, "text": strings.Repeat("Z", 1024)}},
+		FirstFuncSig:    fakeGeminiSig("huge-sig"),
+		HasFunctionCall: true,
+	})
+	mu.Lock()
+	fbParts, _, _ := buildGeminiFallbackPartsLocked(contents[1].(obj)["parts"].([]any), "vtx-1", "gemini-4-neon", fallbackModeStrict, time.Now())
+	mu.Unlock()
+	patches := []geminiTurnPatch{{msgIdx: 1, restored: hugeSaved, scrubbed: fbParts, scrubActive: true}}
+	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, contents, patches)
+	if out == nil || didRestore || !didFallback {
+		t.Fatalf("both-oversize must still return scrubbed fallback instead of failing open: outNil=%v restored=%v fallback=%v", out == nil, didRestore, didFallback)
+	}
+	if bytes.Contains(out, []byte(shortForeign)) || !bytes.Contains(out, []byte(geminiBypassSentinel)) {
+		t.Fatalf("returned body must be scrubbed and carry bypass sentinel")
+	}
+}
+
+// P1-F02: Cached [FC(a, signed), FC(b)] replayed against [FC(a), text(" "), FC(b)] must
+// detect the split call groups on replay and fall back to pure scrubbing (BOTH groups get sentinel)!
+func TestGeminiReplayWhitespaceSeparatedCallGroupsFallbackOnly(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: auto
+rules:
+  - auth-indexes: [vtx-1]
+    models: ['gemini-4-neon']
+`)
+	meta := map[string]any{"selected_auth_index": "vtx-1"}
+	goodSig := fakeGeminiSig("contiguous-group-sig")
+
+	// Capture contiguous single call group [FC(a), FC(b)]
+	r1 := pluginapi.RequestInterceptRequest{
+		RequestID:    "ws-grp-1",
+		CallerScope:  "u-wsgrp",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     meta,
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"run two"}]}]}`),
+	}
+	after(r1)
+	capture("ws-grp-1", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"a","args":{}},"thoughtSignature":"`+goodSig+`"},{"functionCall":{"name":"b","args":{}}}]},"finishReason":"STOP"}]}`), false)
+
+	// Replay with whitespace text splitting FC(a) and FC(b) into TWO distinct call groups!
+	r2 := r1
+	r2.RequestID = "ws-grp-2"
+	r2.Body = []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"run two"}]},
+			{"role":"model","parts":[
+				{"functionCall":{"name":"a","args":{}}},
+				{"text":" "},
+				{"functionCall":{"name":"b","args":{}}}
+			]},
+			{"role":"user","parts":[
+				{"functionResponse":{"name":"a","response":{"ok":1}}},
+				{"functionResponse":{"name":"b","response":{"ok":2}}}
+			]}
+		]
+	}`)
+	got := after(r2)
+	if len(got) == 0 {
+		t.Fatal("expected fallback scrubbing on split call groups")
+	}
+	var dec struct {
+		Contents []struct {
+			Parts []obj `json:"parts"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(got, &dec); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	parts := dec.Contents[1].Parts
+	if len(parts) != 3 {
+		t.Fatalf("expected 3 parts preserved, got %d: %s", len(parts), got)
+	}
+	if parts[0]["thoughtSignature"] != geminiBypassSentinel || parts[2]["thoughtSignature"] != geminiBypassSentinel {
+		t.Fatalf("BOTH whitespace-separated call groups must keep bypass sentinel (no destructive restore): %s", got)
+	}
+}
+
+// P1-F03: Explicit foreign provider prefixes, CPA carriers, and commentary markers must never be cached.
+func TestGeminiCaptureRejectsExplicitForeignReplaySignatures(t *testing.T) {
+	badSigs := []string{
+		"claude#" + fakeGeminiSig("claude-pfx"),
+		cpaGeminiCarrierPfx + fakeGeminiSig("carrier"),
+		cpaCommentaryMarker,
+		geminiBypassSentinel,
+		"not-base64!!!",
+	}
+	for _, bad := range badSigs {
+		if isAdmissibleGeminiReplaySig(bad) {
+			t.Fatalf("signature %q must not be admissible for Gemini replay cache", bad)
+		}
+		savedTurn, _, obs, _, lossy := extractGeminiTurnFromParts([]any{
+			obj{"functionCall": obj{"name": "f", "args": obj{}}, "thoughtSignature": bad},
+		})
+		if !lossy || savedTurn.FirstFuncSig != "" || len(obs) != 0 {
+			t.Fatalf("inadmissible sig %q must mark lossy and stay out of FirstFuncSig/observedSigs: lossy=%v first=%q obs=%d", bad, lossy, savedTurn.FirstFuncSig, len(obs))
+		}
+	}
+}
+
+// P1-F03: Leading thought carrying bypass sentinel must NEVER be cached into replay store.
+func TestGeminiLeadingThoughtSentinelNeverCached(t *testing.T) {
+	configureTest(t, "rules: [{auth-indexes: [vtx-1], models: ['gemini-4-neon']}]")
+	r := pluginapi.RequestInterceptRequest{
+		RequestID:    "lead-sent-1",
+		CallerScope:  "u-ls",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Metadata:     map[string]any{"selected_auth_index": "vtx-1"},
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
+	}
+	after(r)
+	capture("lead-sent-1", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"plan","thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"name":"f","args":{}},"thoughtSignature":"`+fakeGeminiSig("ok-fc")+`"}]},"finishReason":"STOP"}]}`), false)
+	mu.Lock()
+	savedCnt := len(saved)
+	mu.Unlock()
+	if savedCnt != 0 {
+		t.Fatalf("leading thought with bypass sentinel must mark response lossy and not cache replay payload, saved=%d", savedCnt)
+	}
+}
+
+// P1-R07 / P2-F04: Deterministic test triggering policyGen change RIGHT BETWEEN normalize()'s two mu.Lock() calls!
+func TestPolicyGenerationChangesBetweenNormalizeLocks(t *testing.T) {
+	configureTest(t, `
+cross-protocol-fallback: auto
+rules:
+  - auth-indexes: [claude-relay, vertex-prod]
+    models: ['*']
+`)
+	foreignSig := fakeGeminiSig("mid-normalize-foreign")
+	req := pluginapi.RequestInterceptRequest{
+		RequestID:    "mid-norm-1",
+		CallerScope:  "u-mn",
+		Model:        "gemini-4-neon",
+		SourceFormat: "claude",
+		ToFormat:     "gemini",
+		Metadata:     map[string]any{"selected_auth_index": "vertex-prod"},
+		Body:         []byte(`{"tools":[{"name":"search","description":"d","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"go"}]}`),
+	}
+	tagged := after(req)
+	var src struct {
+		Tools []obj `json:"tools"`
+	}
+	_ = json.Unmarshal(tagged, &src)
+	descJSON, _ := json.Marshal(src.Tools[0]["description"])
+
+	// Inject deterministic policy reload between normalize()'s lock 1 and lock 2!
+	fired := false
+	testHookAfterNormalizePlan = func() {
+		if fired {
+			return
+		}
+		fired = true
+		var newCfg config
+		newRules, _ := newCfg.parseRules([]byte("cross-protocol-fallback: strict\nrules: [{auth-indexes: [claude-relay, vertex-prod], models: ['*']}]\n"))
+		reconfigure(newRules, newCfg)
+	}
+	t.Cleanup(func() { testHookAfterNormalizePlan = nil })
+
+	translated := []byte(`{
+		"tools":[{"functionDeclarations":[{"name":"search","description":` + string(descJSON) + `}]}],
+		"contents":[
+			{"role":"user","parts":[{"text":"go"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"search","args":{}},"thoughtSignature":"` + foreignSig + `"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"search","response":{"ok":1}}}]}
+		]
+	}`)
+	got := normalize(pluginapi.RequestTransformRequest{FromFormat: "claude", ToFormat: "gemini", Model: "gemini-4-neon", Body: translated})
+	if !fired {
+		t.Fatal("testHookAfterNormalizePlan was not invoked")
+	}
+	if bytes.Contains(got, []byte("[rsc:")) || bytes.Contains(got, []byte(foreignSig)) || !bytes.Contains(got, []byte(geminiBypassSentinel)) {
+		t.Fatalf("policy reload between normalize() locks must still scrub foreignSig under new strict policy: %s", got)
+	}
+}
+
+// P2-F01: sigDigests must compact its backing array so len == cap after deduplication.
+func TestSigDigestsCompactsBackingArray(t *testing.T) {
+	dup := fakeGeminiSig("dup-sig")
+	d := sigDigests([]string{dup, dup, dup, dup, geminiBypassSentinel, ""})
+	if len(d) != 1 || cap(d) != 1 {
+		t.Fatalf("expected compacted sigDigests len=1 cap=1, got len=%d cap=%d", len(d), cap(d))
+	}
+	if isGeminiToolResponseRole(12345) || isGeminiToolResponseRole(obj{}) {
+		t.Fatal("non-string role types must be rejected by isGeminiToolResponseRole")
+	}
+}
