@@ -338,7 +338,56 @@ func htmlResponse(status int, body []byte) managementResponse {
 }
 
 func usagePage() []byte {
-	return []byte("<!doctype html><meta charset=utf-8><title>CPA Credential Importer</title><h1>CPA Credential Importer</h1><p>POST JSON with a <code>text</code> field. The text may contain JSON objects, object arrays, code fences, labels, or surrounding log text.</p><p>Set <code>import=true</code> to save extracted objects through CPA's local auth callback. Set <code>write_files=true</code> for redacted previews.</p>")
+	return []byte(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CPA Credential Importer</title>
+<style>
+:root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{margin:0;padding:28px;background:#f7f8fa;color:#1f2937}
+main{max-width:980px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;box-shadow:0 12px 36px rgba(15,23,42,.08)}
+h1{margin:0 0 8px;font-size:26px}p{color:#667085;line-height:1.6}
+textarea{display:block;width:100%;min-height:360px;box-sizing:border-box;resize:vertical;border:1px solid #d0d5dd;border-radius:12px;padding:14px;background:#fcfcfd;color:inherit;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
+textarea:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}.button{border:0;border-radius:999px;padding:10px 18px;font-weight:600;cursor:pointer}.button:disabled{opacity:.55;cursor:not-allowed}.preview{background:#eef2ff;color:#3730a3}.import{background:#2563eb;color:#fff}
+pre{margin:18px 0 0;padding:14px;border-radius:12px;background:#101828;color:#d1e9ff;white-space:pre-wrap;overflow:auto;min-height:48px}.error{color:#b42318;background:#fef3f2;padding:10px 12px;border-radius:10px;margin-top:14px}.hint{font-size:13px}
+@media (prefers-color-scheme:dark){body{background:#111827;color:#f9fafb}main{background:#1f2937;border-color:#374151}textarea{background:#111827;border-color:#4b5563}}
+</style>
+</head>
+<body>
+<main>
+<h1>认证文件导入 / Credential Importer</h1>
+<p>把包含认证 JSON 的文本粘贴到下面。支持日志、Markdown、代码块、连续 JSON、对象数组和“第1张”这类编号内容。</p>
+<p class="hint">预览只解析不导入。点击导入后，凭证会保存到 CPA 本地认证目录。</p>
+<textarea id="input" spellcheck="false" placeholder="把认证内容粘贴到这里…&#10;Paste credential content here…"></textarea>
+<div class="actions">
+<button class="button preview" id="preview" type="button">预览拆分 / Preview</button>
+<button class="button import" id="import" type="button">导入 CPA / Import to CPA</button>
+</div>
+<div id="error" class="error" hidden></div>
+<pre id="result">等待输入 / Waiting for input.</pre>
+</main>
+<script>
+const input=document.getElementById('input'), preview=document.getElementById('preview'), importer=document.getElementById('import'), result=document.getElementById('result'), error=document.getElementById('error');
+async function run(importMode){
+  const text=input.value.trim();
+  if(!text){error.hidden=false;error.textContent='请先粘贴内容 / Paste content first.';return;}
+  error.hidden=true; preview.disabled=true; importer.disabled=true; result.textContent='处理中 / Processing…';
+  try{
+    const response=await fetch(window.location.pathname,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text,import:importMode})});
+    const body=await response.text();
+    let parsed; try{parsed=JSON.parse(body)}catch{parsed={raw:body}};
+    if(!response.ok){throw new Error(parsed.error||parsed.message||body||('HTTP '+response.status));}
+    result.textContent=JSON.stringify(parsed,null,2);
+  }catch(cause){error.hidden=false;error.textContent=cause instanceof Error?cause.message:String(cause);result.textContent='';}
+  finally{preview.disabled=false; importer.disabled=false;}
+}
+preview.addEventListener('click',()=>run(false)); importer.addEventListener('click',()=>run(true));
+</script>
+</body>
+</html>`)
 }
 
 func okEnvelope(value any) ([]byte, error) {
