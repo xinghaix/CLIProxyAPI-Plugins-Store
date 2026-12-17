@@ -11,8 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/pricing"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/responsemodel"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/store"
 )
@@ -227,7 +229,15 @@ func ToEvent(record pluginapi.UsageRecord) store.Event {
 		ResponseCorrelationKey: responsemodel.CorrelationKey(record.AuthID, record.ResponseHeaders),
 	}
 	if event.TotalTokens == 0 {
-		event.TotalTokens = event.InputTokens + event.OutputTokens + event.ReasoningTokens
+		u := pricing.Usage{Provider: event.Provider, ExecutorType: event.ExecutorType}
+		switch {
+		case pricing.IndependentCacheBuckets(u):
+			event.TotalTokens = event.InputTokens + event.CacheReadTokens + event.CacheCreationTokens + event.OutputTokens
+		case pricing.SeparateReasoningOutput(u):
+			event.TotalTokens = event.InputTokens + event.OutputTokens + event.ReasoningTokens
+		default:
+			event.TotalTokens = event.InputTokens + event.OutputTokens
+		}
 	}
 	event.Hash = eventHash(event)
 	return event
@@ -253,14 +263,18 @@ func digest(value string) string {
 func sanitize(value string, limit int) string {
 	value = strings.Join(strings.Fields(value), " ")
 	if len(value) > limit {
-		return value[:limit] + "…"
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(value[cut]) {
+			cut--
+		}
+		return value[:cut] + "…"
 	}
 	return value
 }
 
 func selectHeaders(headers map[string][]string) map[string][]string {
 	result := map[string][]string{}
-	targets := []string{"X-Request-ID", "Request-ID", "X-Goog-Request-ID", "X-Trace-ID", "X-Ratelimit-Reset", "Retry-After"}
+	targets := []string{"X-Request-ID", "Request-ID", "X-Goog-Request-ID", "X-Trace-ID", "X-Ratelimit-Reset", "X-Ratelimit-Reset-After", "Retry-After"}
 	for _, target := range targets {
 		for k, values := range headers {
 			if strings.EqualFold(k, target) && len(values) > 0 {

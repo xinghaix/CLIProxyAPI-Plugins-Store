@@ -4,7 +4,6 @@ package pricing
 
 import (
 	"math"
-	"sort"
 	"strings"
 	"time"
 )
@@ -63,6 +62,7 @@ type Usage struct {
 	Model                    string
 	InputTokens              int64
 	OutputTokens             int64
+	ReasoningTokens          int64
 	CachedTokens             int64
 	CacheReadTokens          int64
 	CacheWriteTokens         int64
@@ -281,12 +281,18 @@ func estimateFlat(usage Usage, model string, flat FlatRates) Estimate {
 
 func flatCachedRate(usage Usage, flat FlatRates) float64 {
 	if IndependentCacheBuckets(usage) {
-		return flat.CacheRead
+		if flat.CacheRead > 0 || flat.CachedInput == 0 {
+			return flat.CacheRead
+		}
+		return flat.CachedInput
 	}
 	if usage.CacheReadTokens > usage.CachedTokens {
-		return flat.CacheRead
+		if flat.CacheRead > 0 || flat.CachedInput == 0 {
+			return flat.CacheRead
+		}
+		return flat.CachedInput
 	}
-	if flat.CachedInput > 0 || usage.CacheReadTokens == 0 {
+	if flat.CachedInput > 0 {
 		return flat.CachedInput
 	}
 	return flat.CacheRead
@@ -299,12 +305,7 @@ func lookupSchedule(model string) (ModelSchedule, string, bool) {
 	}
 	// Date-pinned model IDs share the base schedule. Other suffixes are not
 	// guessed; variants with different rates have their own longer key.
-	keys := make([]string, 0, len(catalog.rates))
-	for key := range catalog.rates {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
-	for _, key := range keys {
+	for _, key := range catalog.sortedKeys {
 		if strings.HasPrefix(model, key+"-") && numericDateSuffix(strings.TrimPrefix(model, key+"-")) {
 			return catalog.rates[key], catalog.id, true
 		}
@@ -318,11 +319,31 @@ func numericDateSuffix(value string) bool {
 }
 
 func negativeTokens(usage Usage) bool {
-	return usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.CachedTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheWriteTokens < 0
+	return usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.ReasoningTokens < 0 || usage.CachedTokens < 0 || usage.CacheReadTokens < 0 || usage.CacheWriteTokens < 0
 }
 
 func hasBillableTokens(usage Usage) bool {
-	return usage.InputTokens > 0 || usage.OutputTokens > 0 || usage.CachedTokens > 0 || usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0
+	if usage.InputTokens > 0 || usage.OutputTokens > 0 || usage.CachedTokens > 0 || usage.CacheReadTokens > 0 || usage.CacheWriteTokens > 0 {
+		return true
+	}
+	return SeparateReasoningOutput(usage) && usage.ReasoningTokens > 0
+}
+
+// SeparateReasoningOutput matches CPA v7.3.9 tokenAccountingSemanticsFor:
+// Gemini / AI Studio / Antigravity / Vertex / Interactions report thinking
+// tokens in ReasoningTokens separately from OutputTokens (candidatesTokenCount).
+func SeparateReasoningOutput(usage Usage) bool {
+	provider := strings.ToLower(strings.TrimSpace(usage.Provider))
+	executor := strings.ToLower(strings.TrimSpace(usage.ExecutorType))
+	if executor == "openaicompatexecutor" || provider == "openai-compatibility" || strings.HasPrefix(provider, "openai-compatible-") {
+		return false
+	}
+	value := provider + " " + executor
+	return strings.Contains(value, "gemini") ||
+		strings.Contains(value, "aistudio") ||
+		strings.Contains(value, "antigravity") ||
+		strings.Contains(value, "vertex") ||
+		strings.Contains(value, "interaction")
 }
 
 // IndependentCacheBuckets matches CPA v7.3.9 tokenAccountingSemanticsFor,
@@ -353,11 +374,15 @@ func applyRates(result Estimate, usage Usage, cached int64, inputRate, cachedRat
 	if !IndependentCacheBuckets(usage) {
 		uncached -= cached + usage.CacheWriteTokens
 	}
+	outputTokens := usage.OutputTokens
+	if SeparateReasoningOutput(usage) {
+		outputTokens += usage.ReasoningTokens
+	}
 	divisor := float64(TokensPerPriceUnit)
 	result.UncachedInputCost = float64(uncached) / divisor * inputRate
 	result.CachedInputCost = float64(cached) / divisor * cachedRate
 	result.CacheWriteCost = float64(usage.CacheWriteTokens) / divisor * writeRate
-	result.OutputCost = float64(usage.OutputTokens) / divisor * outputRate
+	result.OutputCost = float64(outputTokens) / divisor * outputRate
 	result.Amount = result.UncachedInputCost + result.CachedInputCost + result.CacheWriteCost + result.OutputCost
 	result.Status = StatusEstimated
 	result.Note = note

@@ -85,7 +85,7 @@ func (s *Store) insertEventsCommitted(ctx context.Context, events []Event) (int,
 			event.Hash, event.TimestampMS, event.Provider, event.ExecutorType, event.Model, nullableString(event.Alias), event.APIKeyHash, event.AuthID,
 			event.AuthIndex, event.AuthType, event.Source, event.ReasoningEffort, event.ServiceTier, event.InputTokens,
 			event.OutputTokens, event.ReasoningTokens, event.CachedTokens, event.CacheReadTokens, event.CacheCreationTokens,
-			event.TotalTokens, event.LatencyMS, event.TTFTMS, boolInt(event.Failed), nullableInt(event.FailStatusCode),
+			event.TotalTokens, nullableInt64(event.LatencyMS), nullableInt64(event.TTFTMS), boolInt(event.Failed), nullableInt(event.FailStatusCode),
 			nullableString(event.FailSummary), nullableString(event.ResponseHeadersJSON), now, nullableString(event.ResponseModel), nullableString(event.ResponseCorrelationKey),
 		)
 		if err != nil {
@@ -121,6 +121,13 @@ func boolInt(value bool) int {
 
 func nullableInt(value int) any {
 	if value == 0 {
+		return nil
+	}
+	return value
+}
+
+func nullableInt64(value int64) any {
+	if value <= 0 {
 		return nil
 	}
 	return value

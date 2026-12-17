@@ -56,6 +56,7 @@ func (s *Store) EnrichCredentials(ctx context.Context, creds []CredentialIdentit
 	if err != nil {
 		return nil, err
 	}
+	lowerPrices := normalizePriceIndex(prices)
 
 	result := make(map[string]*CredentialEnrichment, len(creds))
 	lookup := make(map[string][]string) // token -> distinct credential keys
@@ -223,6 +224,9 @@ func (s *Store) EnrichCredentials(ctx context.Context, creds []CredentialIdentit
 			}
 			applyQuotaSnapshot(key, provider, planType, windowsJSON, updatedAtMS)
 		}
+		if err := snapRows.Err(); err != nil {
+			return nil, err
+		}
 		if err := snapRows.Close(); err != nil {
 			return nil, err
 		}
@@ -276,7 +280,7 @@ func (s *Store) EnrichCredentials(ctx context.Context, creds []CredentialIdentit
 			}
 		}
 
-		est := estimateEventCost(row, prices[row.Model])
+		est := estimateEventCost(row, lookupPrice(prices, lowerPrices, row.Model))
 		if est.Status == pricing.StatusEstimated {
 			h.Cost += est.Amount
 		} else {
@@ -434,6 +438,9 @@ func (s *Store) enrichFromWindowKeeper(
 			absent:        absent,
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return
+	}
 	_ = rows.Close()
 
 	for key, enr := range result {
@@ -456,14 +463,18 @@ func (s *Store) enrichFromWindowKeeper(
 			kind := "five_hour"
 			label := "5 小时限额"
 			periodHours := float64(w.periodSeconds) / 3600.0
-			if w.periodSeconds >= 6*24*3600 {
-				id = "weekly"
-				kind = "weekly"
-				label = "周限额"
-			} else if w.periodSeconds >= 25*24*3600 {
+			if w.periodSeconds >= 25*24*3600 {
 				id = "monthly"
 				kind = "monthly"
 				label = "月限额"
+			} else if w.periodSeconds >= 6*24*3600 {
+				id = "weekly"
+				kind = "weekly"
+				label = "周限额"
+			} else if w.periodSeconds >= 20*3600 {
+				id = "daily"
+				kind = "daily"
+				label = "日限额"
 			}
 			used := w.usedPercent
 			if used < 0 {

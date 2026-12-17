@@ -209,3 +209,40 @@ func TestProducerCacheBucketSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestSeparateReasoningOutputBillingAndCacheReadFallback(t *testing.T) {
+	rates := &FlatRates{Input: 1.25, Output: 10.0, CacheRead: 0.125}
+	gemini := EstimateCost(Usage{
+		Provider: "gemini", Model: "gemini-2.5-pro",
+		InputTokens: 10_000, OutputTokens: 1_000, ReasoningTokens: 20_000,
+	}, rates)
+	if gemini.Status != StatusEstimated {
+		t.Fatalf("gemini status=%s note=%s", gemini.Status, gemini.Note)
+	}
+	closeTo(t, gemini.Amount, 0.2225)
+
+	antigravity := EstimateCost(Usage{
+		Provider: "antigravity", Model: "gemini-2.5-pro",
+		InputTokens: 10_000, OutputTokens: 0, ReasoningTokens: 5_000,
+	}, rates)
+	if antigravity.Status != StatusEstimated {
+		t.Fatalf("antigravity reasoning-only status=%s note=%s", antigravity.Status, antigravity.Note)
+	}
+	closeTo(t, antigravity.Amount, 0.0625)
+
+	openai := EstimateCost(Usage{
+		Provider: "openai", Model: "custom-reasoning",
+		InputTokens: 10_000, OutputTokens: 5_000, ReasoningTokens: 4_000,
+	}, rates)
+	closeTo(t, openai.Amount, 0.0625)
+
+	// Legacy CachedTokens-only record falls back to flat.CacheRead when flat.CachedInput == 0.
+	legacyCache := EstimateCost(Usage{
+		Provider: "openai", Model: "custom-cached",
+		InputTokens: 1_000_000, CachedTokens: 1_000_000,
+	}, rates)
+	if legacyCache.Status != StatusEstimated {
+		t.Fatalf("legacyCache status=%s note=%s", legacyCache.Status, legacyCache.Note)
+	}
+	closeTo(t, legacyCache.Amount, 0.125)
+}

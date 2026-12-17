@@ -1,14 +1,33 @@
 package pricing
 
-import "sync/atomic"
+import (
+	"sort"
+	"sync/atomic"
+)
 
 // OfficialPricingURL is the machine-readable OpenAI API price page.
 // Only its flagship Standard and Fast tables are applied.
 const OfficialPricingURL = "https://developers.openai.com/api/docs/pricing.md"
 
 type officialCatalog struct {
-	id    string
-	rates map[string]ModelSchedule
+	id         string
+	rates      map[string]ModelSchedule
+	sortedKeys []string
+}
+
+func buildOfficialCatalog(id string, rates map[string]ModelSchedule) *officialCatalog {
+	cloned := cloneRates(rates)
+	keys := make([]string, 0, len(cloned))
+	for key := range cloned {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return &officialCatalog{id: id, rates: cloned, sortedKeys: keys}
 }
 
 var currentCatalog atomic.Pointer[officialCatalog]
@@ -18,7 +37,7 @@ func init() {
 }
 
 func compiledCatalog() *officialCatalog {
-	return &officialCatalog{id: ScheduleID, rates: cloneRates(officialRates)}
+	return buildOfficialCatalog(ScheduleID, officialRates)
 }
 
 func activeCatalog() *officialCatalog {
@@ -40,7 +59,7 @@ func UseOfficialCatalog(id string, rates map[string]ModelSchedule) error {
 	if id == "" || len(rates) == 0 {
 		return errEmptyCatalog
 	}
-	currentCatalog.Store(&officialCatalog{id: id, rates: cloneRates(rates)})
+	currentCatalog.Store(buildOfficialCatalog(id, rates))
 	return nil
 }
 

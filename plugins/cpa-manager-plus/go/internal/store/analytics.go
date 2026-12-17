@@ -480,14 +480,45 @@ func includesFold(values []string, got string) bool {
 }
 
 type stats struct {
-	Calls, Success, Failure, Input, Output, Reasoning, Cached, CacheRead, CacheCreation, CacheTokens, Tokens int64
-	CacheHitTokens, CacheHitInputTokens                                                                      int64
-	Latency                                                                                                  int64
-	LatencySamples                                                                                           int64
-	Cost                                                                                                     float64
-	PricedCalls, UnpricedCalls                                                                               int64
-	Last                                                                                                     int64
-	Provider, AccountSnapshot, Source, AuthIndex, AuthID, AuthType                                           string
+	Calls, Success, Failure, ZeroTokenCalls, Input, UncachedInput, Output, Reasoning, SeparateReasoning, Cached, CacheRead, CacheCreation, CacheTokens, Tokens int64
+	CacheHitTokens, CacheHitInputTokens                                                                                                                        int64
+	Latency                                                                                                                                                    int64
+	LatencySamples                                                                                                                                             int64
+	Cost                                                                                                                                                       float64
+	PricedCalls, UnpricedCalls                                                                                                                                 int64
+	Last                                                                                                                                                       int64
+	Provider, AccountSnapshot, Source, AuthIndex, AuthID, AuthType                                                                                             string
+}
+
+func normalizePriceIndex(prices map[string]Price) map[string]Price {
+	if len(prices) == 0 {
+		return nil
+	}
+	lower := make(map[string]Price, len(prices))
+	for model, price := range prices {
+		key := strings.ToLower(strings.TrimSpace(model))
+		if key != "" {
+			if _, exists := lower[key]; !exists {
+				lower[key] = price
+			}
+		}
+	}
+	return lower
+}
+
+func lookupPrice(prices, lowerPrices map[string]Price, model string) Price {
+	if len(prices) == 0 {
+		return Price{}
+	}
+	if price, ok := prices[model]; ok {
+		return price
+	}
+	if key := strings.ToLower(strings.TrimSpace(model)); key != "" && lowerPrices != nil {
+		if price, ok := lowerPrices[key]; ok {
+			return price
+		}
+	}
+	return Price{}
 }
 
 type accountAPIKeyStats struct {
@@ -506,18 +537,31 @@ func (s *stats) add(row eventRow, price Price) {
 	} else {
 		s.Success++
 	}
+	if row.TotalTokens <= 0 {
+		s.ZeroTokenCalls++
+	}
 	s.Input += row.InputTokens
 	s.Output += row.OutputTokens
 	s.Reasoning += row.ReasoningTokens
 	s.Cached += row.CachedTokens
 	s.CacheRead += row.CacheReadTokens
 	s.CacheCreation += row.CacheCreationTokens
-	s.CacheTokens += rowCacheTokens(row)
+	rowCache := rowCacheTokens(row)
+	s.CacheTokens += rowCache
+	usage := pricing.Usage{Provider: row.Provider, ExecutorType: row.ExecutorType}
+	if pricing.IndependentCacheBuckets(usage) {
+		s.UncachedInput += max64(row.InputTokens, 0)
+	} else {
+		s.UncachedInput += max64(max64(row.InputTokens, 0)-rowCache, 0)
+	}
+	if pricing.SeparateReasoningOutput(usage) {
+		s.SeparateReasoning += max64(row.ReasoningTokens, 0)
+	}
 	hitTokens, inputTokens := cacheHitTotals(row)
 	s.CacheHitTokens += hitTokens
 	s.CacheHitInputTokens += inputTokens
 	s.Tokens += row.TotalTokens
-	if row.LatencyMS.Valid {
+	if row.LatencyMS.Valid && row.LatencyMS.Int64 > 0 {
 		s.Latency += row.LatencyMS.Int64
 		s.LatencySamples++
 	}
@@ -570,63 +614,64 @@ func (s *stats) add(row eventRow, price Price) {
 
 func (s stats) json() map[string]any {
 	rate := float64(0)
-	avgCost := float64(0)
 	if s.Calls > 0 {
 		rate = float64(s.Success) / float64(s.Calls)
-		avgCost = s.Cost / float64(s.Calls)
 	}
-	avg := float64(0)
+	avgCost := float64(0)
+	if s.PricedCalls > 0 {
+		avgCost = s.Cost / float64(s.PricedCalls)
+	}
+	var avg any
 	if s.LatencySamples > 0 {
 		avg = float64(s.Latency) / float64(s.LatencySamples)
 	}
 	return map[string]any{
-		"calls":                 s.Calls,
-		"total_calls":           s.Calls,
-		"success_calls":         s.Success,
-		"failure_calls":         s.Failure,
-		"success_rate":          rate,
-		"input_tokens":          s.Input,
-		"output_tokens":         s.Output,
-		"reasoning_tokens":      s.Reasoning,
-		"cached_tokens":         s.Cached,
-		"cache_read_tokens":     s.CacheRead,
-		"cache_creation_tokens": s.CacheCreation,
-		"cache_tokens":          s.CacheTokens,
-		"cache_hit_tokens":      s.CacheHitTokens,
-		"cache_hit_input_tokens": s.CacheHitInputTokens,
-		"cache_hit_rate":        cacheHitRate(s.CacheHitTokens, s.CacheHitInputTokens),
-		"total_tokens":          s.Tokens,
-		"tokens":                s.Tokens,
-		"average_latency_ms":    avg,
-		"cost":                  s.Cost,
-		"total_cost":            s.Cost,
-		"average_cost_per_call": avgCost,
-		"cost_currency":         "USD",
-		"cost_basis":            "openai_api_equivalent",
-		"priced_calls":          s.PricedCalls,
-		"unpriced_calls":        s.UnpricedCalls,
-		"cost_complete":         s.UnpricedCalls == 0,
-		"last_seen_ms":          s.Last,
+		"calls":                     s.Calls,
+		"total_calls":               s.Calls,
+		"success_calls":             s.Success,
+		"failure_calls":             s.Failure,
+		"zero_token_calls":          s.ZeroTokenCalls,
+		"success_rate":              rate,
+		"input_tokens":              s.Input,
+		"uncached_input_tokens":     s.UncachedInput,
+		"output_tokens":             s.Output,
+		"reasoning_tokens":          s.Reasoning,
+		"separate_reasoning_tokens": s.SeparateReasoning,
+		"cached_tokens":             s.Cached,
+		"cache_read_tokens":         s.CacheRead,
+		"cache_creation_tokens":     s.CacheCreation,
+		"cache_tokens":              s.CacheTokens,
+		"cache_hit_tokens":          s.CacheHitTokens,
+		"cache_hit_input_tokens":    s.CacheHitInputTokens,
+		"cache_hit_rate":            cacheHitRate(s.CacheHitTokens, s.CacheHitInputTokens),
+		"total_tokens":              s.Tokens,
+		"tokens":                    s.Tokens,
+		"average_latency_ms":        avg,
+		"cost":                      s.Cost,
+		"total_cost":                s.Cost,
+		"average_cost_per_call":     avgCost,
+		"cost_currency":             "USD",
+		"cost_basis":                "openai_api_equivalent",
+		"priced_calls":              s.PricedCalls,
+		"unpriced_calls":            s.UnpricedCalls,
+		"cost_complete":             s.UnpricedCalls == 0,
+		"last_seen_ms":              s.Last,
 	}
 }
 
 func cacheHitTotals(row eventRow) (hitTokens, inputTokens int64) {
+	input := max64(row.InputTokens, 0)
 	cached := max64(row.CachedTokens, 0)
 	cacheRead := max64(row.CacheReadTokens, 0)
 	cacheCreation := max64(row.CacheCreationTokens, 0)
-	if cached > 0 && cached == cacheRead {
-		// When CachedTokens and CacheReadTokens are equal on a single record,
-		// they mirror the same cache-read count rather than two separate read buckets.
-		hit := cached
-		if pricing.IndependentCacheBuckets(pricing.Usage{Provider: row.Provider, ExecutorType: row.ExecutorType}) {
-			return cacheRead, max64(row.InputTokens, 0) + cacheRead + cacheCreation
-		}
-		return hit, max64(max64(row.InputTokens, 0), hit) + cacheCreation
+	if pricing.IndependentCacheBuckets(pricing.Usage{Provider: row.Provider, ExecutorType: row.ExecutorType}) {
+		// Independent cache buckets (Claude/Anthropic): InputTokens excludes cache
+		// read/creation, and legacy CachedTokens may alias CacheCreationTokens when
+		// CacheReadTokens == 0; only CacheReadTokens counts as a cache hit.
+		return cacheRead, input + cacheRead + cacheCreation
 	}
-	// Keep the historical monitoring KPI denominator so the new event field is
-	// consistent with the existing summary cards across the plugin.
-	inputTokens = max64(max64(row.InputTokens, 0), cached) + cacheRead + cacheCreation
-	return cached + cacheRead, inputTokens
+	hit := max64(cached, cacheRead)
+	return hit, max64(input, hit+cacheCreation)
 }
 
 func cacheHitRate(hitTokens, inputTokens int64) float64 {
@@ -651,6 +696,8 @@ type heatCellStats struct {
 	stats
 	byModel      map[string]*stats
 	byCredential map[string]*stats
+	byAPIKey     map[string]*stats
+	byProvider   map[string]*stats
 }
 
 func aggregate(rows []eventRow, prices map[string]Price, request AnalyticsRequest) map[string]any {
@@ -661,8 +708,10 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 	if len(windowRows) == 0 && len(rows) > 0 {
 		windowRows = rows
 	}
+	lowerPrices := normalizePriceIndex(prices)
 	total := stats{}
 	byModel := map[string]*stats{}
+	byProvider := map[string]*stats{}
 	byAccount := map[string]*stats{}
 	byKey := map[string]*stats{}
 	byAccountAPIKey := map[string]*accountAPIKeyStats{}
@@ -690,9 +739,12 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 	events := make([]map[string]any, 0, min(len(rows), request.Limit))
 	drilldownItems := []map[string]any{}
 	for _, row := range rows {
-		price := prices[row.Model]
+		price := lookupPrice(prices, lowerPrices, row.Model)
 		total.add(row, price)
 		addStats(byModel, row.Model, row, price)
+		if provider := normalizeProvider(row.Provider); provider != "" {
+			addStats(byProvider, provider, row, price)
+		}
 		account := accountSnapshot(row)
 		apiKey := apiKeySnapshot(row)
 		addStats(byAccount, account, row, price)
@@ -709,12 +761,19 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 		heatKey := fmt.Sprintf("%d-%02d", int(heatAt.Weekday()), heatAt.Hour())
 		cell := byHeat[heatKey]
 		if cell == nil {
-			cell = &heatCellStats{byModel: map[string]*stats{}, byCredential: map[string]*stats{}}
+			cell = &heatCellStats{
+				byModel:      map[string]*stats{},
+				byCredential: map[string]*stats{},
+				byAPIKey:     map[string]*stats{},
+				byProvider:   map[string]*stats{},
+			}
 			byHeat[heatKey] = cell
 		}
 		cell.add(row, price)
 		addStats(cell.byModel, row.Model, row, price)
 		addStats(cell.byCredential, account, row, price)
+		addStats(cell.byAPIKey, apiKey, row, price)
+		addStats(cell.byProvider, normalizeProvider(row.Provider), row, price)
 		if len(events) < request.Limit {
 			events = append(events, eventJSON(row, price))
 		}
@@ -734,6 +793,7 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 	}
 	timelineRows := statsRowsWithShare(byBucket, "bucket_ms", total.Cost)
 	modelRows := statsRowsWithShare(byModel, "model", total.Cost)
+	providerRows := statsRowsWithShare(byProvider, "provider", total.Cost)
 	accountRows := statsRowsWithShare(byAccount, "account_snapshot", total.Cost)
 	credentialRows := statsRowsWithShare(byAccount, "auth_file", total.Cost)
 	apiKeyRows := statsRowsWithShare(byKey, "api_key_hash", total.Cost)
@@ -742,6 +802,7 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 		"timeline":              timelineRows,
 		"model_stats":           modelRows,
 		"model_share":           modelRows,
+		"provider_stats":        providerRows,
 		"account_stats":         accountRows,
 		"credential_stats":      credentialRows,
 		"credential_timeline":   buildCredentialTimeline(byCredBucket),
@@ -754,8 +815,8 @@ func aggregateWithWindow(rows []eventRow, windowRows []eventRow, prices map[stri
 		"time_zone":             tzName,
 		"generated_at_ms":       time.Now().UnixMilli(),
 		"heatmap":               heatmapRowsWithBreakdown(byHeat),
-		"anomaly_points":        buildAnomalyPoints(timelineRows),
-		"recent_failures":       failureRows(rows, prices),
+		"anomaly_points":        buildAnomalyPoints(timelineRows, location, granularity),
+		"recent_failures":       failureRows(rows, prices, lowerPrices),
 	}
 }
 
@@ -925,7 +986,15 @@ func buildCredentialTimeline(byCredBucket map[string]map[string]*stats) []map[st
 	return out
 }
 
-func buildAnomalyPoints(timeline []map[string]any) []map[string]any {
+func buildAnomalyPoints(timeline []map[string]any, location *time.Location, granularity string) []map[string]any {
+	if location == nil {
+		location = time.UTC
+	}
+	maxStepMS := int64(3600 * 1000)
+	if granularity == "day" {
+		// Allow 25h for DST fall-back days.
+		maxStepMS = 25 * 3600 * 1000
+	}
 	out := []map[string]any{}
 	for i, point := range timeline {
 		calls, _ := point["calls"].(int64)
@@ -933,11 +1002,13 @@ func buildAnomalyPoints(timeline []map[string]any) []map[string]any {
 		if calls <= 0 {
 			continue
 		}
+		bucketMS, _ := point["bucket_ms"].(int64)
 		failureRate := float64(failures) / float64(calls)
 		reqChange := 0.0
 		if i > 0 {
+			prevBucketMS, _ := timeline[i-1]["bucket_ms"].(int64)
 			prevCalls, _ := timeline[i-1]["calls"].(int64)
-			if prevCalls > 0 {
+			if prevCalls > 0 && bucketMS > prevBucketMS && bucketMS-prevBucketMS <= maxStepMS {
 				reqChange = float64(calls-prevCalls) / float64(prevCalls)
 			}
 		}
@@ -946,11 +1017,10 @@ func buildAnomalyPoints(timeline []map[string]any) []map[string]any {
 			if failureRate >= 0.5 || failures >= 10 {
 				severity = "high"
 			}
-			bucketMS, _ := point["bucket_ms"].(int64)
 			cost, _ := point["cost"].(float64)
 			out = append(out, map[string]any{
 				"bucket_ms":      bucketMS,
-				"label":          time.UnixMilli(bucketMS).UTC().Format("01-02 15:04"),
+				"label":          time.UnixMilli(bucketMS).In(location).Format("01-02 15:04"),
 				"severity":       severity,
 				"calls":          calls,
 				"failure_rate":   failureRate,
@@ -1068,8 +1138,13 @@ func heatmapRowsWithBreakdown(group map[string]*heatCellStats) []map[string]any 
 		} else {
 			row["failure_rate"] = 0.0
 		}
-		row["top_models"] = topHeatBreakdown(value.byModel, value.Calls)
-		row["top_credentials"] = topHeatBreakdown(value.byCredential, value.Calls)
+		topModels := topHeatBreakdown(value.byModel, value.Calls)
+		topCreds := topHeatBreakdown(value.byCredential, value.Calls)
+		row["top_models"] = topModels
+		row["model_contributors"] = topModels
+		row["top_credentials"] = topCreds
+		row["api_key_contributors"] = topHeatBreakdown(value.byAPIKey, value.Calls)
+		row["provider_contributors"] = topHeatBreakdown(value.byProvider, value.Calls)
 		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1206,7 +1281,7 @@ func requestProtocol(executorType string) string {
 	return "http"
 }
 
-func parseResponseHeadersMeta(rawJSON string) (map[string]any, string, any) {
+func parseResponseHeadersMeta(rawJSON string, eventTimestampMS int64) (map[string]any, string, any) {
 	trimmed := strings.TrimSpace(rawJSON)
 	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
 		return nil, "", nil
@@ -1236,10 +1311,14 @@ func parseResponseHeadersMeta(rawJSON string) (map[string]any, string, any) {
 			if traceID == "" || strings.EqualFold(k, "x-trace-id") {
 				traceID = first
 			}
-		case "x-ratelimit-reset", "retry-after":
+		case "x-ratelimit-reset", "x-ratelimit-reset-after", "retry-after":
 			if n, err := strconv.ParseInt(first, 10, 64); err == nil && n > 0 {
 				if n < 1_000_000_000 {
-					recoverAtMS = n * 1000
+					base := eventTimestampMS
+					if base <= 0 {
+						base = time.Now().UnixMilli()
+					}
+					recoverAtMS = base + n*1000
 				} else if n < 1_000_000_000_000 {
 					recoverAtMS = n * 1000
 				} else {
@@ -1267,7 +1346,7 @@ func eventJSON(row eventRow, price Price) map[string]any {
 	if eventHash == "" {
 		eventHash = fmt.Sprint(row.ID)
 	}
-	headersMap, traceID, recoverAtMS := parseResponseHeadersMeta(row.ResponseHeadersJSON)
+	headersMap, traceID, recoverAtMS := parseResponseHeadersMeta(row.ResponseHeadersJSON, row.TimestampMS)
 	responseMetadata := map[string]any{
 		"response_model":          response.Model,
 		"host_response_model":     response.Host,
@@ -1316,7 +1395,7 @@ func eventJSON(row eventRow, price Price) map[string]any {
 		"cache_hit_input_tokens":  inputTokens,
 		"cache_hit_rate":          cacheHitRate(hitTokens, inputTokens),
 		"total_tokens":            row.TotalTokens,
-		"latency_ms":              row.LatencyMS.Int64,
+		"latency_ms":              positiveInt64OrNil(row.LatencyMS),
 		"ttft_ms":                 positiveInt64OrNil(row.TTFTMS),
 		"failed":                  row.Failed != 0,
 		"fail_status_code":        positiveInt64OrNil(row.FailStatus),
@@ -1336,11 +1415,11 @@ func eventJSON(row eventRow, price Price) map[string]any {
 	}
 	return out
 }
-func failureRows(rows []eventRow, prices map[string]Price) []map[string]any {
+func failureRows(rows []eventRow, prices, lowerPrices map[string]Price) []map[string]any {
 	out := []map[string]any{}
 	for _, row := range rows {
 		if row.Failed != 0 {
-			out = append(out, eventJSON(row, prices[row.Model]))
+			out = append(out, eventJSON(row, lookupPrice(prices, lowerPrices, row.Model)))
 			if len(out) == 30 {
 				break
 			}

@@ -511,3 +511,87 @@ func TestEventJSONPopulatesMetadataAndDeduplicatesMirroredCacheTokens(t *testing
 		t.Fatalf("zero ttft_ms and fail_status_code should be nil: %#v", item)
 	}
 }
+
+func TestCacheHitRateHandlesClaudeCreationMissAndSubsetReadOnly(t *testing.T) {
+	rows := []eventRow{
+		// Claude cache-creation miss: CachedTokens aliases CacheCreationTokens with CacheReadTokens == 0.
+		{ID: 1, TimestampMS: 100, Provider: "claude", Model: "claude-sonnet", InputTokens: 100, CachedTokens: 5000, CacheReadTokens: 0, CacheCreationTokens: 5000, TotalTokens: 5100},
+		// OpenAI/Codex subset event with CacheReadTokens only.
+		{ID: 2, TimestampMS: 200, Provider: "codex", Model: "gpt-5.4", InputTokens: 1000, CachedTokens: 0, CacheReadTokens: 800, TotalTokens: 1000},
+		// Subset event with cache write included in InputTokens.
+		{ID: 3, TimestampMS: 300, Provider: "openai", Model: "gpt-5.6-sol", InputTokens: 1000, CachedTokens: 200, CacheReadTokens: 200, CacheCreationTokens: 100, TotalTokens: 1000},
+	}
+	result := aggregate(rows, nil, AnalyticsRequest{Limit: 10, Granularity: "hour"})
+	events := result["events"].(map[string]any)["items"].([]map[string]any)
+	if events[0]["cache_hit_rate"] != 0.0 {
+		t.Fatalf("claude cache-creation miss must be 0%%, got %#v", events[0]["cache_hit_rate"])
+	}
+	if events[1]["cache_hit_rate"] != 0.8 {
+		t.Fatalf("subset read-only cache hit rate = %#v, want 0.8", events[1]["cache_hit_rate"])
+	}
+	if events[2]["cache_hit_rate"] != 0.2 {
+		t.Fatalf("subset write+read cache hit rate = %#v, want 0.2", events[2]["cache_hit_rate"])
+	}
+}
+
+func TestAnalyticsAvgCostLatencyRetryAfterAndChannelHealth(t *testing.T) {
+	ctx := context.Background()
+	database, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := database.ReplacePrices(ctx, map[string]Price{
+		"claude-sonnet-4-6": {Prompt: 3, Completion: 15},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nowMS := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := database.InsertEvents(ctx, []Event{
+		{
+			Hash: "priced-1", TimestampMS: nowMS - 10_000, Provider: "claude", Model: "Claude-Sonnet-4-6",
+			InputTokens: 1_000_000, OutputTokens: 0, TotalTokens: 1_000_000, LatencyMS: 2000,
+			ResponseHeadersJSON: `{"Retry-After":["30"]}`,
+		},
+		{
+			Hash: "unpriced-zero-lat", TimestampMS: nowMS - 5_000, Provider: "codex", Model: "unknown-unpriced",
+			InputTokens: 0, OutputTokens: 0, TotalTokens: 0, LatencyMS: 0, Failed: true,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := database.Analytics(ctx, AnalyticsRequest{FromMS: nowMS - 60_000, ToMS: nowMS, IncludeFailed: true, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := result["summary"].(map[string]any)
+	if summary["priced_calls"] != int64(1) || summary["unpriced_calls"] != int64(1) {
+		t.Fatalf("unexpected priced counts: %#v", summary)
+	}
+	// Average cost per call must divide by PricedCalls (1 -> $3.00), not all Calls (2 -> $1.50).
+	if summary["average_cost_per_call"] != 3.0 {
+		t.Fatalf("average_cost_per_call = %#v, want 3.0", summary["average_cost_per_call"])
+	}
+	// Unmeasured 0ms latency must not pull average_latency_ms down to 1000ms.
+	if summary["average_latency_ms"] != 2000.0 {
+		t.Fatalf("average_latency_ms = %#v, want 2000.0", summary["average_latency_ms"])
+	}
+	if summary["zero_token_calls"] != int64(1) {
+		t.Fatalf("zero_token_calls = %#v, want 1", summary["zero_token_calls"])
+	}
+	events := result["events"].(map[string]any)["items"].([]map[string]any)
+	if events[0]["latency_ms"] != nil {
+		t.Fatalf("zero latency_ms should serialize as nil, got %#v", events[0]["latency_ms"])
+	}
+	if events[1]["header_quota_recover_at_ms"] != (nowMS-10_000)+30_000 {
+		t.Fatalf("relative Retry-After recover_at = %#v, want %d", events[1]["header_quota_recover_at_ms"], (nowMS-10_000)+30_000)
+	}
+	dash, err := database.Dashboard(ctx, nowMS-60_000, nowMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels, _ := dash["channel_health"].([]map[string]any)
+	if len(channels) != 2 {
+		t.Fatalf("expected 2 channel_health entries, got %#v", channels)
+	}
+}

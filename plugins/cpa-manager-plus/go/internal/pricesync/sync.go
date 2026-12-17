@@ -270,6 +270,7 @@ func modelsDevPrice(cost *modelsDevCost) (store.Price, priceFields, bool) {
 	if !assign(cost.Input, &price.Prompt, fieldPrompt) ||
 		!assign(cost.Output, &price.Completion, fieldCompletion) ||
 		!assign(cost.CacheRead, &price.CacheRead, fieldCacheRead) ||
+		!assign(cost.CacheRead, &price.Cache, fieldCache) ||
 		!assign(cost.CacheWrite, &price.CacheCreation, fieldCacheCreation) {
 		return store.Price{}, 0, false
 	}

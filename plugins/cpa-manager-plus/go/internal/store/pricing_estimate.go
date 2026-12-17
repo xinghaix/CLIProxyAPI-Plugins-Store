@@ -19,6 +19,7 @@ func estimateEventCost(row eventRow, price Price) pricing.Estimate {
 		ExecutorType:             row.ExecutorType,
 		InputTokens:              row.InputTokens,
 		OutputTokens:             row.OutputTokens,
+		ReasoningTokens:          row.ReasoningTokens,
 		CachedTokens:             row.CachedTokens,
 		CacheReadTokens:          row.CacheReadTokens,
 		CacheWriteTokens:         row.CacheCreationTokens,

@@ -7,13 +7,28 @@ import (
 )
 
 func (s *Store) Dashboard(ctx context.Context, todayStartMS, nowMS int64) (map[string]any, error) {
+	return s.DashboardWithTimeZone(ctx, todayStartMS, nowMS, "")
+}
+
+func (s *Store) DashboardWithTimeZone(ctx context.Context, todayStartMS, nowMS int64, timeZone string) (map[string]any, error) {
 	if nowMS <= 0 {
 		nowMS = time.Now().UnixMilli()
 	}
-	if todayStartMS < 0 || todayStartMS > nowMS {
+	if todayStartMS <= 0 || todayStartMS >= nowMS {
 		todayStartMS = nowMS - 24*60*60*1000
 	}
-	analytics, err := s.Analytics(ctx, AnalyticsRequest{FromMS: todayStartMS, ToMS: nowMS, IncludeFailed: true, Limit: 5, Granularity: "hour"})
+	analyticsReq := AnalyticsRequest{
+		FromMS:        todayStartMS,
+		ToMS:          nowMS,
+		IncludeFailed: true,
+		Limit:         5,
+		Granularity:   "hour",
+		TimeZone:      timeZone,
+	}
+	if timeZone != "" {
+		analyticsReq.Location = ResolveAnalyticsLocation(timeZone)
+	}
+	analytics, err := s.Analytics(ctx, analyticsReq)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +45,9 @@ func (s *Store) Dashboard(ctx context.Context, todayStartMS, nowMS int64) (map[s
 		if leftCalls != rightCalls {
 			return leftCalls > rightCalls
 		}
-		return topModels[i]["cost"].(float64) > topModels[j]["cost"].(float64)
+		leftCost, _ := topModels[i]["cost"].(float64)
+		rightCost, _ := topModels[j]["cost"].(float64)
+		return leftCost > rightCost
 	})
 	if len(topModels) > 5 {
 		topModels = topModels[:5]
@@ -49,6 +66,21 @@ func (s *Store) Dashboard(ctx context.Context, todayStartMS, nowMS int64) (map[s
 	if len(costModels) > 5 {
 		costModels = costModels[:5]
 	}
+	providerRows, _ := analytics["provider_stats"].([]map[string]any)
+	channelHealth := make([]map[string]any, 0, len(providerRows))
+	for _, p := range providerRows {
+		name, _ := p["provider"].(string)
+		if name == "" {
+			continue
+		}
+		channelHealth = append(channelHealth, map[string]any{
+			"channel":      name,
+			"provider":     name,
+			"calls":        p["calls"],
+			"success_rate": p["success_rate"],
+			"failure_calls": p["failure_calls"],
+		})
+	}
 	failures, _ := analytics["recent_failures"].([]map[string]any)
 	return map[string]any{
 		"today":            today,
@@ -57,7 +89,7 @@ func (s *Store) Dashboard(ctx context.Context, todayStartMS, nowMS int64) (map[s
 		"top_models_today": topModels,
 		"model_cost_rank":  costModels,
 		"recent_failures":  failures,
-		"channel_health":   []any{},
+		"channel_health":   channelHealth,
 		"token_mix":        []any{},
 		"config_summary":   map[string]any{},
 	}, nil

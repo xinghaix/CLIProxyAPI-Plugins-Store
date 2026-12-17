@@ -82,9 +82,31 @@ func (s *Store) AccountWindowUsage(ctx context.Context, windows []AccountWindowU
 	if err != nil {
 		return nil, err
 	}
+	lowerPrices := normalizePriceIndex(prices)
+	type rangeKey struct{ from, to int64 }
+	type rangeSlice struct {
+		candidates     []eventRow
+		providerLookup map[string][]providerSnapshot
+	}
+	rangeCache := make(map[rangeKey]*rangeSlice, len(windows))
 	items := make([]AccountWindowUsageItem, 0, len(windows))
 	for _, window := range windows {
-		item, err := accountWindowUsageOne(window, prices, rows)
+		rk := rangeKey{from: window.FromMS, to: window.ToMS}
+		rs := rangeCache[rk]
+		if rs == nil {
+			var candidates []eventRow
+			for _, row := range rows {
+				if row.TimestampMS >= window.FromMS && row.TimestampMS < window.ToMS {
+					candidates = append(candidates, row)
+				}
+			}
+			rs = &rangeSlice{
+				candidates:     candidates,
+				providerLookup: providerSnapshots(candidates),
+			}
+			rangeCache[rk] = rs
+		}
+		item, err := accountWindowUsageOne(window, prices, lowerPrices, rs.candidates, rs.providerLookup)
 		if err != nil {
 			return nil, err
 		}
@@ -93,7 +115,7 @@ func (s *Store) AccountWindowUsage(ctx context.Context, windows []AccountWindowU
 	return items, nil
 }
 
-func accountWindowUsageOne(window AccountWindowUsageTarget, prices map[string]Price, rows []eventRow) (AccountWindowUsageItem, error) {
+func accountWindowUsageOne(window AccountWindowUsageTarget, prices, lowerPrices map[string]Price, candidates []eventRow, providerLookup map[string][]providerSnapshot) (AccountWindowUsageItem, error) {
 	window.RowKey = strings.TrimSpace(window.RowKey)
 	window.ProviderWindowID = strings.TrimSpace(window.ProviderWindowID)
 	if window.ProviderWindowID == "" {
@@ -138,21 +160,12 @@ func accountWindowUsageOne(window AccountWindowUsageTarget, prices map[string]Pr
 	}
 	// 未指定精确子模型列表时，配额窗口流量默认直接跟随凭证本身统计。
 	total := stats{}
-	// ponytail: O(events * windows), capped at 200 windows; index in memory
-	// by credential if large batches become costly. Aggregate inputs are uncapped.
-	var candidates []eventRow
-	for _, row := range rows {
-		if row.TimestampMS >= window.FromMS && row.TimestampMS < window.ToMS {
-			candidates = append(candidates, row)
-		}
-	}
-	providerLookup := providerSnapshots(candidates)
 	for _, row := range candidates {
 		row.Provider = resolvedProvider(row, providerLookup)
 		if !accountWindowRowMatches(row, window) || !includes(window.ModelScopeModels, row.Model) {
 			continue
 		}
-		total.add(row, prices[row.Model])
+		total.add(row, lookupPrice(prices, lowerPrices, row.Model))
 	}
 	item.Matched = true
 	item.TotalRequests = total.Calls
