@@ -1,35 +1,33 @@
 # CPA Credential Importer
 
+[中文](#中文) · [English](#english)
+
 ## 中文
 
-从混杂文本中提取 JSON 凭证对象或对象数组，并按条目导入 CPA 本地认证目录。
+在 CPAMC 的独立插件页面中粘贴包含凭证的文本，预览拆分结果，然后将每条记录保存为一个 CPA 认证文件。所有操作都可以在浏览器中完成，文本由当前 CPA 实例解析。
 
-提交到资源 `/v0/resource/plugins/cpa-credential-splitter/split` 的 JSON 示例：
+### 使用步骤
 
-```json
-{
-  "text": "日志前缀 [{\"type\":\"codex\"},{\"type\":\"codex\"}] 日志后缀",
-  "import": true,
-  "write_files": true,
-  "output_dir": "C:\\temp\\cpa-preview"
-}
-```
+1. 安装并启用 `cpa-credential-splitter` 后，在 CPAMC 左侧的 **插件** 分组中点击 **Credential Import**。页面标题为 **认证文件导入 / Credential Importer**。
+2. 输入 **CPA 管理密钥**，再将整段文本粘贴到下方的文本框。
+3. 点击 **预览拆分 / Preview**，核对记录数量和每条记录的字段名。预览不会保存文件，也不会验证凭证是否有效。
+4. 点击 **导入 CPA / Import to CPA**。成功后，页面显示已保存的文件名，并清空两个输入框。打开 **认证文件** 即可查看结果。
 
-`import=true` 才会调用 CPA 的本地 `host.auth.save` 回调。插件不会访问外部上传接口。
+支持单个 JSON 对象、多个连续对象、对象数组，以及夹在编号、日志或 Markdown 代码块中的 JSON。无需添加“第 1 张”之类的标记。普通 JSON 对象也会被识别，若预览中出现无关记录，请删去对应内容后再次预览。
+
+如果导入中途失败，已保存的文件会保留。请先在 **认证文件** 中核对，只重试剩余记录。
 
 ## English
 
-Extracts JSON credential objects or arrays of objects from mixed text and imports them into CPA local auth storage.
+Paste text into the standalone CPAMC plugin page, preview the extracted records, and save each record as a separate CPA auth file. You can do this from your browser. Your CPA instance parses the text.
 
-Example request for `/v0/resource/plugins/cpa-credential-splitter/split`:
+### How to use
 
-```json
-{
-  "text": "log prefix [{\"type\":\"codex\"},{\"type\":\"codex\"}] log suffix",
-  "import": true,
-  "write_files": true,
-  "output_dir": "C:\\temp\\cpa-preview"
-}
-```
+1. Install and enable `cpa-credential-splitter`. In the CPAMC sidebar, click **Credential Import** under **Plugins**. The page title is **认证文件导入 / Credential Importer**.
+2. Enter your **CPA management key** and paste the full text into the box below it.
+3. Click **预览拆分 / Preview** to check the record count and field names. Preview does not save files or verify credential validity.
+4. Click **导入 CPA / Import to CPA**. On success, the page lists the saved filenames and clears both fields. Open **Auth Files** to see the results.
 
-`import=true` calls CPA's local `host.auth.save` callback. The plugin does not use external upload endpoints.
+The plugin recognizes individual JSON objects, adjacent objects, arrays of objects, and JSON surrounded by labels, logs, or Markdown fences. Numbering is optional. Unrelated JSON objects may also appear in the preview. Remove those from the input and preview again before importing.
+
+If an import stops partway through, earlier files remain saved. Check **Auth Files** and retry only the remaining records.
