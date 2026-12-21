@@ -6,7 +6,7 @@
       "name": "Relay Signature Compat",
       "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.27.",
       "author": "xinghaix",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/relay-signature-compat/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
@@ -26,44 +26,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_linux_amd64.zip",
-            "sha256": "c3ec61647e46cc15cd2d2ab1f2309a933eee93444dec962f87ea8954578080bb",
-            "size": 4637225
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_linux_amd64.zip",
+            "sha256": "26787218e4f3a7fe2b37789db9137b76989a13ad2e6192327284a24141739998",
+            "size": 4647609
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_linux_arm64.zip",
-            "sha256": "15345fafa47d3213dca6c111c3d0f4624d995ba1054f5fda04c64cc74edc180c",
-            "size": 4203377
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_linux_arm64.zip",
+            "sha256": "52f461411d97a0334563f28acdc27432cddf599b2e661856ccae9c4796fc42b7",
+            "size": 4210638
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_darwin_amd64.zip",
-            "sha256": "868b19e30df9ea0b224dda82db184e818dd03685bc4fbf895e6b96a16ecaff2e",
-            "size": 2558018
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_darwin_amd64.zip",
+            "sha256": "6a3990b65ad3a0f7265cb8a4314b1e34555aca591bc3902b0c11f7e00927ae9a",
+            "size": 2563638
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_darwin_arm64.zip",
-            "sha256": "08d3f2b0738434ec88616e55f1d6aab0a72885be054bccaa65cb87844904540a",
-            "size": 2361771
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_darwin_arm64.zip",
+            "sha256": "871ee9134b6046c0d94ded39e0237ae6811e879a27b6bf3bab6dab72e505437b",
+            "size": 2364489
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_windows_amd64.zip",
-            "sha256": "09e669809fdb4cd0b4efab07fbb5982e0e34c34aa201e6e824517050bf936164",
-            "size": 4480719
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_windows_amd64.zip",
+            "sha256": "07a11e99740c06b5f97317dedb784db76ab7e7e8908a69d1d5f459d1f80a98a2",
+            "size": 4491010
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.10/relay-signature-compat_0.3.10_windows_arm64.zip",
-            "sha256": "3cf9e461f9a3a4d30df3582e8b888e7d94d10081c01f5d3717671f65cb7daa24",
-            "size": 4023458
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/relay-signature-compat-v0.3.11/relay-signature-compat_0.3.11_windows_arm64.zip",
+            "sha256": "410f512da7de85816509547941b92ba3e944465920554728b81c16658a186cdb",
+            "size": 4032273
           }
         ]
       }
