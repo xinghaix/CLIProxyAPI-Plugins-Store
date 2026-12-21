@@ -15,8 +15,9 @@ const (
 	targetFormatClaude = "claude"
 	targetFormatGemini = "gemini"
 
-	geminiBypassSentinel    = "skip_thought_signature_validator"
-	geminiContextBypass     = "context_engineering_is_the_way_to_go"
+	geminiBypassSentinel           = "skip_thought_signature_validator"
+	geminiContextBypass            = "context_engineering_is_the_way_to_go"
+	claudeGeminiBypassThinkingText = "..."
 	cpaGeminiCarrierPfx     = "cpa-gemini-carrier-v1:"
 	cpaGeminiRespCarrierPfx = "cpa-gemini-responses-carrier-v1:"
 	cpaCommentaryMarker     = "cpa:commentary:v1"
@@ -1001,7 +1002,7 @@ func claudeBlocksHaveNonEmptyThinking(blocks []any) bool {
 		if !ok || b["type"] != "thinking" {
 			continue
 		}
-		if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+		if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" && strings.TrimSpace(txt) != claudeGeminiBypassThinkingText {
 			return true
 		}
 	}
@@ -1373,13 +1374,29 @@ func applyClaudeGeminiFallback(body obj, model, requestedModel, fallbackMode str
 			continue
 		}
 		// Already carries a single leading bypass sentinel and no unsigned fragments to fold:
-		// upgrade its empty thinking text only if cross-channel cache recovered the thought;
-		// otherwise keep untouched for strict idempotency.
+		// ensure thinking text is non-empty (so upstream Claude->Gemini relays never serialize
+		// a bare {"thought":true} Part rejected by Vertex AI), and upgrade placeholder text if
+		// cross-channel cache recovered the real thought; otherwise stay strictly idempotent.
 		if !hasUnsignedThinking && sentinelCount == 1 && leadingCleanSentinel {
-			if len(placeholderTexts) == 0 && crossThoughts != nil && strings.TrimSpace(crossThoughts[msgIdx]) != "" {
-				b0, _ := blocks[0].(obj)
+			b0, _ := blocks[0].(obj)
+			curText, _ := b0["thinking"].(string)
+			trimmedCur := strings.TrimSpace(curText)
+			recovered := ""
+			if crossThoughts != nil {
+				recovered = strings.TrimSpace(crossThoughts[msgIdx])
+			}
+			var nextText string
+			switch {
+			case trimmedCur == "" && recovered != "":
+				nextText = crossThoughts[msgIdx]
+			case trimmedCur == "":
+				nextText = claudeGeminiBypassThinkingText
+			case trimmedCur == claudeGeminiBypassThinkingText && recovered != "" && recovered != claudeGeminiBypassThinkingText:
+				nextText = crossThoughts[msgIdx]
+			}
+			if nextText != "" {
 				bc := maps.Clone(b0)
-				bc["thinking"] = crossThoughts[msgIdx]
+				bc["thinking"] = nextText
 				bc["signature"] = geminiBypassSentinel
 				nextBlocks := slices.Clone(blocks)
 				nextBlocks[0] = bc
@@ -1390,8 +1407,11 @@ func applyClaudeGeminiFallback(body obj, model, requestedModel, fallbackMode str
 		}
 		if hasUnsignedThinking || sentinelCount > 0 {
 			joinedText := strings.Join(placeholderTexts, "\n\n")
-			if joinedText == "" && crossThoughts != nil {
+			if strings.TrimSpace(joinedText) == "" && crossThoughts != nil {
 				joinedText = crossThoughts[msgIdx]
+			}
+			if strings.TrimSpace(joinedText) == "" {
+				joinedText = claudeGeminiBypassThinkingText
 			}
 			rebuilt := make([]any, 0, len(blocks))
 			rebuilt = append(rebuilt, obj{
@@ -1412,6 +1432,9 @@ func applyClaudeGeminiFallback(body obj, model, requestedModel, fallbackMode str
 		thoughtText := ""
 		if crossThoughts != nil {
 			thoughtText = crossThoughts[msgIdx]
+		}
+		if strings.TrimSpace(thoughtText) == "" {
+			thoughtText = claudeGeminiBypassThinkingText
 		}
 		sentinelBlock := obj{
 			"type":      "thinking",
@@ -2152,17 +2175,19 @@ func buildGeminiFallbackPartsLocked(parts []any, authID, model, fallbackMode str
 			changed = true
 			continue
 		}
-		if kind == partKindThought && scrubSig {
+		if kind == partKindThought {
 			txt, _ := pc["text"].(string)
-			if strings.TrimSpace(txt) == "" {
+			if (scrubSig || !hasSig) && strings.TrimSpace(txt) == "" {
 				changed = true
 				continue
 			}
-			if deleteGeminiPartSig(pc) {
-				changed = true
+			if scrubSig {
+				if deleteGeminiPartSig(pc) {
+					changed = true
+				}
+				out = append(out, pc)
+				continue
 			}
-			out = append(out, pc)
-			continue
 		}
 		if isFC {
 			if isFirstFC {

@@ -691,4 +691,53 @@ rules:
 	if bytes.Contains(outCompacted, []byte("thought-status-before")) || bytes.Contains(outCompacted, []byte("thought-status-after")) {
 		t.Fatalf("ambiguous zero-arg turn after compaction must fail closed and not guess thought: %s", outCompacted)
 	}
+
+	// 5. Uncached Gemini-backed Claude relay turns MUST NEVER emit empty `"thinking":""` alongside
+	// skip_thought_signature_validator (otherwise upstream Claude->Gemini relays with `text,omitempty`
+	// serialize bare `{"thought":true}`, which Vertex AI rejects with "Unsupported input part type: thought: true").
+	if bytes.Contains(outCallerB, []byte(`"thinking":""`)) {
+		t.Fatalf("uncached Gemini-backed Claude fallback must not emit empty thinking text: %s", outCallerB)
+	}
+	if !bytes.Contains(outCallerB, []byte(`"thinking":"`+claudeGeminiBypassThinkingText+`"`)) {
+		t.Fatalf("expected non-empty fallback thinking placeholder %q, got: %s", claudeGeminiBypassThinkingText, outCallerB)
+	}
+	// Repeat pass on outCallerB must stay strictly idempotent (no duplicate rewrite).
+	rCallerBRepeat := rCallerB
+	rCallerBRepeat.RequestID = "xc-caller-b-repeat"
+	rCallerBRepeat.Body = outCallerB
+	if dup := after(rCallerBRepeat); len(dup) != 0 {
+		t.Fatalf("expected non-empty sentinel thinking block to be idempotent on repeat pass, got: %s", dup)
+	}
+	// Incoming empty-text sentinel on Gemini-backed Claude relay must be upgraded to non-empty placeholder,
+	// AND incoming bare unsigned {"thought":true,"text":""} on Gemini target must be stripped.
+	rEmptySentinel := rCallerB
+	rEmptySentinel.RequestID = "xc-empty-sentinel-upgrade"
+	rEmptySentinel.Body = []byte(`{"messages":[
+		{"role":"user","content":"start"},
+		{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"skip_thought_signature_validator"},{"type":"tool_use","id":"id2","name":"read_unique","input":{"p":"a.go"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"id2","content":"ok"}]}
+	]}`)
+	upgraded := after(rEmptySentinel)
+	if len(upgraded) == 0 || bytes.Contains(upgraded, []byte(`"thinking":""`)) || !bytes.Contains(upgraded, []byte(`"thinking":"`+claudeGeminiBypassThinkingText+`"`)) {
+		t.Fatalf("expected incoming empty-text sentinel block to be upgraded to non-empty placeholder, got: %s", upgraded)
+	}
+
+	rGemBareThought := pluginapi.RequestInterceptRequest{
+		RequestID:    "xc-gem-bare-thought",
+		CallerScope:  "caller-B",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Stream:       false,
+		Metadata:     map[string]any{"selected_auth_index": "gem-b"},
+		Body: []byte(`{"contents":[
+			{"role":"user","parts":[{"text":"hi"}]},
+			{"role":"model","parts":[{"thought":true,"text":""},{"functionCall":{"name":"fn","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"fn","response":{"ok":true}}}]}
+		]}`),
+	}
+	strippedGem := after(rGemBareThought)
+	if len(strippedGem) == 0 || bytes.Contains(strippedGem, []byte(`"thought":true`)) {
+		t.Fatalf("expected bare unsigned empty thought part to be stripped on Gemini target, got: %s", strippedGem)
+	}
 }
