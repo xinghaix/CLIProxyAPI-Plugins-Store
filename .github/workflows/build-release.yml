@@ -305,6 +305,9 @@ jobs:
     name: Refresh schema v2 direct registry
     runs-on: ubuntu-latest
     needs: [discover, release]
+    concurrency:
+      group: refresh-registry-v2-main
+      cancel-in-progress: false
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -329,8 +332,14 @@ jobs:
       - name: Generate registry-v2.json from released assets
         env:
           GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          scripts/generate-registry-v2.py
+          set -euo pipefail
+          args=(--fallback-registry registry-v2.json)
+          for pid in ${{ needs.discover.outputs.plugin_ids }}; do
+            args+=(--require-plugin "$pid")
+          done
+          scripts/generate-registry-v2.py "${args[@]}"
 
       - name: Commit registry-v2.json and create pull request
         env:
@@ -404,6 +413,9 @@ jobs:
     name: Publish jsDelivr CDN branch
     runs-on: ubuntu-latest
     needs: [discover, update-v2-registry]
+    concurrency:
+      group: publish-cdn-branch
+      cancel-in-progress: false
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -427,9 +439,15 @@ jobs:
           test -s "$RELEASE_FILES/checksums.txt"
           ls -lh "$RELEASE_FILES"
 
-          scripts/generate-registry-v2.py \
-            --output "$RUNNER_TEMP/registry-v2-cdn.json" \
+          args=(
+            --output "$RUNNER_TEMP/registry-v2-cdn.json"
+            --fallback-registry registry-v2.json
             --artifact-url-template "https://cdn.jsdelivr.net/gh/${GITHUB_REPOSITORY}@cdn/{tag}/{asset_name}"
+          )
+          for pid in ${{ needs.discover.outputs.plugin_ids }}; do
+            args+=(--require-plugin "$pid")
+          done
+          scripts/generate-registry-v2.py "${args[@]}"
 
       - name: Publish cdn branch
         env:
