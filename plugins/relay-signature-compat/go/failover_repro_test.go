@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"testing"
 	"time"
 
@@ -810,4 +812,496 @@ rules:
 	if !bytes.Contains(got2, []byte(`"signature":"real-claude-sig-pos40"`)) {
 		t.Fatalf("expected round-trip canonicalized tool turn to restore real-claude-sig-pos40, got: %s", got2)
 	}
+}
+
+func TestSharedPoolBidirectionalRealSignatureSharing(t *testing.T) {
+	// Real base64-shaped Gemini signatures (pass isAdmissibleGeminiReplaySig).
+	gemSigReal := base64.StdEncoding.EncodeToString([]byte("real-gemini-pool-sig-turn-1-payload"))
+	claudeSigReal := base64.StdEncoding.EncodeToString([]byte("real-claude-pool-sig-turn-2-payload"))
+	gemSigBad := base64.StdEncoding.EncodeToString([]byte("revoked-gemini-pool-sig-payload-999"))
+	opusSig := base64.StdEncoding.EncodeToString([]byte("isolated-claude-opus-sig-payload-01"))
+
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [gem-neon, claude-neon]
+   models: ['gemini-4-neon*']
+   shared-pool: true
+ - auth-indexes: [claude-neon, claude-other]
+   models: ['claude-opus-*']`)
+
+	sendDirectResp := func(reqID string, body []byte) {
+		t.Helper()
+		raw, _ := json.Marshal(pluginapi.ResponseInterceptRequest{
+			RequestID:  reqID,
+			Kind:       "execution",
+			StatusCode: 200,
+			Body:       body,
+		})
+		if _, err := handleMethod(pluginabi.MethodResponseInterceptAfter, raw); err != nil {
+			t.Fatalf("MethodResponseInterceptAfter(%s) failed: %v", reqID, err)
+		}
+	}
+	sendComplete := func(reqID string, status int, errMsg string) {
+		t.Helper()
+		raw, _ := json.Marshal(pluginapi.RequestCompletion{
+			RequestID:  reqID,
+			StatusCode: status,
+			Error:      errMsg,
+		})
+		if _, err := handleMethod(pluginabi.MethodRequestComplete, raw); err != nil {
+			t.Fatalf("MethodRequestComplete(%s) failed: %v", reqID, err)
+		}
+	}
+
+	// Verify status API reflects shared-pool: true on rule 1 and false on rule 2.
+	st := buildStatus(url.Values{})
+	if len(st.Config.Rules) != 2 || !st.Config.Rules[0].SharedPool || st.Config.Rules[1].SharedPool {
+		t.Fatalf("expected rule[0].SharedPool=true and rule[1].SharedPool=false, got: %+v", st.Config.Rules)
+	}
+
+	// 1. GEMINI -> CLAUDE (with alias model name on CLAUDE credential):
+	// Turn 1 captured on gem-neon (gemini, gemini-4-neon).
+	reqGem1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-gem-1",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body:           []byte(`{"contents":[{"role":"user","parts":[{"text":"run step 1"}]}]}`),
+	}
+	_ = after(reqGem1)
+	sendDirectResp("sp-gem-1", []byte(`{"candidates":[{"content":{"role":"model","parts":[`+
+		`{"thought":true,"text":"analyze neon pool"},`+
+		`{"functionCall":{"name":"mcp__edge_hunt__hybrid_tool_call","args":{"limit":10}},"thoughtSignature":"`+gemSigReal+`"}`+
+		`]}}]}`))
+
+	// Turn 2 switches to claude-neon (upstream aliased model without "gemini" substring, RequestedModel="gemini-4-neon").
+	reqCld2 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-cld-2",
+		CallerScope:    "caller-A",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"run step 1"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"mcp__edge_hunt__hybrid_tool_call","input":{"limit":10}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok-1"}]}
+		]}`),
+	}
+	mu.Lock()
+	poolHitsBefore1 := eventCounts["cache_hit_pool"]
+	fbBefore1 := eventCounts["cross_protocol_fallback"]
+	mu.Unlock()
+	outCld2 := after(reqCld2)
+	if !bytes.Contains(outCld2, []byte(`"signature":"`+gemSigReal+`"`)) {
+		t.Fatalf("expected GEMINI->CLAUDE shared-pool to restore real signature %s, got: %s", gemSigReal, outCld2)
+	}
+	if !bytes.Contains(outCld2, []byte(`"thinking":"analyze neon pool"`)) {
+		t.Fatalf("expected GEMINI->CLAUDE shared-pool to restore original thinking text, got: %s", outCld2)
+	}
+	if bytes.Contains(outCld2, []byte(geminiBypassSentinel)) {
+		t.Fatalf("shared-pool hit must NOT emit bypass sentinel: %s", outCld2)
+	}
+	mu.Lock()
+	poolDelta1 := eventCounts["cache_hit_pool"] - poolHitsBefore1
+	fbDelta1 := eventCounts["cross_protocol_fallback"] - fbBefore1
+	mu.Unlock()
+	if poolDelta1 != 1 || fbDelta1 != 0 {
+		t.Fatalf("expected cache_hit_pool delta=1 and cross_protocol_fallback delta=0, got pool=%d fb=%d", poolDelta1, fbDelta1)
+	}
+
+	// 2. CLAUDE -> GEMINI reverse direction (including stripping internal "gemini#" prefix):
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"claude-side step 2"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"gemini#` + claudeSigReal + `"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_2","name":"search_code","input":{"q":"pool"}}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
+	} {
+		chunk("sp-cld-2", []byte("data: "+ev+"\n\n"))
+	}
+
+	reqGem3 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-gem-3",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body: []byte(`{"contents":[
+			{"role":"user","parts":[{"text":"run step 1"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"mcp__edge_hunt__hybrid_tool_call","args":{"limit":10}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"mcp__edge_hunt__hybrid_tool_call","response":{"ok":1}}}]},
+			{"role":"model","parts":[{"functionCall":{"name":"search_code","args":{"q":"pool"}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"search_code","response":{"ok":2}}}]}
+		]}`),
+	}
+	outGem3 := after(reqGem3)
+	if !bytes.Contains(outGem3, []byte(`"thoughtSignature":"`+claudeSigReal+`"`)) {
+		t.Fatalf("expected CLAUDE->GEMINI shared-pool to restore bare real signature %s, got: %s", claudeSigReal, outGem3)
+	}
+	if bytes.Contains(outGem3, []byte(`gemini#`+claudeSigReal)) {
+		t.Fatalf("CLAUDE->GEMINI shared-pool must strip provider prefix, got: %s", outGem3)
+	}
+	if !bytes.Contains(outGem3, []byte(`"text":"claude-side step 2"`)) {
+		t.Fatalf("expected CLAUDE->GEMINI shared-pool to restore thinking text, got: %s", outGem3)
+	}
+	if bytes.Contains(outGem3, []byte(geminiBypassSentinel)) {
+		t.Fatalf("CLAUDE->GEMINI shared-pool hit must NOT emit bypass sentinel: %s", outGem3)
+	}
+
+	// Verify status HitRate includes cache_hit_pool.
+	stHits := buildStatus(url.Values{})
+	if stHits.Counters["cache_hit_pool"] < 2 || stHits.Runtime.HitRate <= 0 {
+		t.Fatalf("expected status HitRate > 0 and cache_hit_pool >= 2, got rate=%v counters=%v", stHits.Runtime.HitRate, stHits.Counters)
+	}
+
+	// 3. CallerScope isolation: caller-B MUST NEVER read caller-A's shared-pool real signature.
+	reqCallerB := reqCld2
+	reqCallerB.RequestID = "sp-caller-b"
+	reqCallerB.CallerScope = "caller-B"
+	outCallerB := after(reqCallerB)
+	if bytes.Contains(outCallerB, []byte(gemSigReal)) || bytes.Contains(outCallerB, []byte("analyze neon pool")) {
+		t.Fatalf("caller-B leaked caller-A shared-pool signature or thinking: %s", outCallerB)
+	}
+
+	// 4. Non-shared model on SAME credential (claude-opus-4-6) remains strictly isolated.
+	reqOpus1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-opus-1",
+		CallerScope:    "caller-A",
+		Model:          "claude-opus-4-6",
+		RequestedModel: "claude-opus-4-6",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"opus task"}]}`),
+	}
+	_ = after(reqOpus1)
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"opus secret"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + opusSig + `"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"op_1","name":"read_file","input":{"p":"x"}}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
+	} {
+		chunk("sp-opus-1", []byte("data: "+ev+"\n\n"))
+	}
+	reqOpusOther := reqOpus1
+	reqOpusOther.RequestID = "sp-opus-other"
+	reqOpusOther.Metadata = map[string]any{"selected_auth_index": "claude-other"}
+	reqOpusOther.Body = []byte(`{"messages":[
+		{"role":"user","content":"opus task"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"op_1","name":"read_file","input":{"p":"x"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"op_1","content":"done"}]}
+	]}`)
+	if outOpusOther := after(reqOpusOther); bytes.Contains(outOpusOther, []byte(opusSig)) {
+		t.Fatalf("non-shared rule leaked signature across credentials: %s", outOpusOther)
+	}
+
+	// 5. Cold-restart CPA Gemini Responses carrier unwrapping:
+	// Wipe RAM hot cache (saved / byCrossSeq / byCrossTurn), keeping only sigOwner provenance!
+	mu.Lock()
+	saved = map[digest]entry{}
+	byTurn = map[digest]turnSlot{}
+	byCrossSeq = map[digest]turnSlot{}
+	byCrossTurn = map[digest]turnSlot{}
+	savedBytes = 0
+	mu.Unlock()
+
+	carrier := cpaGeminiRespCarrierPfx + "a1:t:" + base64.StdEncoding.EncodeToString([]byte(gemSigReal))
+	reqCarrierSamePool := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-carrier-unwrap",
+		CallerScope:    "caller-A",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"cold restart"},
+			{"role":"assistant","content":[
+				{"type":"thinking","thinking":"","signature":"` + carrier + `"},
+				{"type":"tool_use","id":"c_cold","name":"run_cmd","input":{"cmd":"ls"}}
+			]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c_cold","content":"ok"}]}
+		]}`),
+	}
+	outUnwrap := after(reqCarrierSamePool)
+	if !bytes.Contains(outUnwrap, []byte(`"signature":"`+gemSigReal+`"`)) || bytes.Contains(outUnwrap, []byte(cpaGeminiRespCarrierPfx)) {
+		t.Fatalf("expected same-pool Responses carrier to unwrap to bare %s, got: %s", gemSigReal, outUnwrap)
+	}
+	if bytes.Contains(outUnwrap, []byte(`"thinking":""`)) {
+		t.Fatalf("unwrapped carrier with empty thinking must fill non-empty placeholder, got: %s", outUnwrap)
+	}
+	// Non-pool credential MUST scrub the carrier (never leak carrier envelope or gemSigReal).
+	reqCarrierOther := reqCarrierSamePool
+	reqCarrierOther.RequestID = "sp-carrier-foreign"
+	reqCarrierOther.Model = "claude-opus-4-6"
+	reqCarrierOther.RequestedModel = "claude-opus-4-6"
+	reqCarrierOther.Metadata = map[string]any{"selected_auth_index": "claude-other"}
+	outCarrierOther := after(reqCarrierOther)
+	if bytes.Contains(outCarrierOther, []byte(cpaGeminiRespCarrierPfx)) || bytes.Contains(outCarrierOther, []byte(gemSigReal)) {
+		t.Fatalf("non-pool credential must scrub foreign Gemini Responses carrier, got: %s", outCarrierOther)
+	}
+
+	// 6. Pool-wide 400 Invalid thought signature revocation & hot-cache eviction:
+	reqGemBad := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-bad-1",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body:           []byte(`{"contents":[{"role":"user","parts":[{"text":"bad sig test"}]}]}`),
+	}
+	_ = after(reqGemBad)
+	sendDirectResp("sp-bad-1", []byte(`{"candidates":[{"content":{"role":"model","parts":[`+
+		`{"thought":true,"text":"bad thought"},`+
+		`{"functionCall":{"name":"bad_fn","args":{}},"thoughtSignature":"`+gemSigBad+`"}`+
+		`]}}]}`))
+
+	reqCldBad := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-bad-2",
+		CallerScope:    "caller-A",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"bad sig test"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"bad_1","name":"bad_fn","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"bad_1","content":"ok"}]}
+		]}`),
+	}
+	outCldBad := after(reqCldBad)
+	if !bytes.Contains(outCldBad, []byte(gemSigBad)) {
+		t.Fatalf("expected pool hit before revocation, got: %s", outCldBad)
+	}
+	// Upstream rejects gemSigBad on claude-neon with 400 Invalid thought signature.
+	sendComplete("sp-bad-2", 502, `Upstream HTTP 400: {"error":{"message":"Invalid thought signature.","status":"INVALID_ARGUMENT","code":400}}`)
+	// Retry on BOTH claude-neon and gem-neon must NOT replay revoked gemSigBad!
+	reqCldRetry := reqCldBad
+	reqCldRetry.RequestID = "sp-bad-retry-cld"
+	outCldRetry := after(reqCldRetry)
+	if bytes.Contains(outCldRetry, []byte(gemSigBad)) {
+		t.Fatalf("revoked pool signature must not replay on claude-neon: %s", outCldRetry)
+	}
+	reqGemRetry := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-bad-retry-gem",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body: []byte(`{"contents":[
+			{"role":"user","parts":[{"text":"bad sig test"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"bad_fn","args":{}},"thoughtSignature":"`+gemSigBad+`"}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"bad_fn","response":{"ok":true}}}]}
+		]}`),
+	}
+	outGemRetry := after(reqGemRetry)
+	if bytes.Contains(outGemRetry, []byte(gemSigBad)) || !bytes.Contains(outGemRetry, []byte(geminiBypassSentinel)) {
+		t.Fatalf("pool-wide revocation must scrub revoked sig on gem-neon and inject sentinel, got: %s", outGemRetry)
+	}
+
+	// 7. Hot-reload toggling shared-pool: true -> false stops cross-credential sharing while keeping local cache intact.
+	gemSigKeep := base64.StdEncoding.EncodeToString([]byte("hot-reload-local-keep-sig-payload-7"))
+	reqKeep1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-keep-1",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body:           []byte(`{"contents":[{"role":"user","parts":[{"text":"hot reload keep"}]}]}`),
+	}
+	_ = after(reqKeep1)
+	sendDirectResp("sp-keep-1", []byte(`{"candidates":[{"content":{"role":"model","parts":[`+
+		`{"thought":true,"text":"keep local thought"},`+
+		`{"functionCall":{"name":"keep_fn","args":{}},"thoughtSignature":"`+gemSigKeep+`"}`+
+		`]}}]}`))
+
+	var nextCfg config
+	nextRules, err := nextCfg.parseRules([]byte(`cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [gem-neon, claude-neon]
+   models: ['gemini-4-neon*']
+   shared-pool: false`))
+	if err != nil {
+		t.Fatalf("parseRules hot reload failed: %v", err)
+	}
+	reconfigure(nextRules, nextCfg)
+
+	// claude-neon must NO LONGER get gemSigKeep after shared-pool turned off.
+	reqCldAfterOff := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-keep-cld-off",
+		CallerScope:    "caller-A",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"hot reload keep"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"k1","name":"keep_fn","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"ok"}]}
+		]}`),
+	}
+	outCldOff := after(reqCldAfterOff)
+	if bytes.Contains(outCldOff, []byte(gemSigKeep)) {
+		t.Fatalf("after hot-reloading shared-pool=false, claude-neon must not receive gemSigKeep: %s", outCldOff)
+	}
+	// gem-neon itself MUST still hit its own preserved hot cache!
+	reqGemAfterOff := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-keep-gem-still",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body: []byte(`{"contents":[
+			{"role":"user","parts":[{"text":"hot reload keep"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"keep_fn","args":{}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"keep_fn","response":{"ok":true}}}]}
+		]}`),
+	}
+	outGemStill := after(reqGemAfterOff)
+	if !bytes.Contains(outGemStill, []byte(gemSigKeep)) {
+		t.Fatalf("gem-neon own hot cache should survive toggling shared-pool=false, got: %s", outGemStill)
+	}
+
+	// 8. Cross-protocol translated path (openai -> gemini -> openai -> claude) & tool-less Responses carrier unwrap:
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [gem-neon, claude-neon]
+   models: ['gemini-4-neon*']
+   shared-pool: true`)
+	gemSigTrans := base64.StdEncoding.EncodeToString([]byte("translated-shared-pool-sig-payload-88"))
+	rOpen1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-trans-1",
+		CallerScope:    "caller-T",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-neon"},
+		Body:           []byte(`{"tools":[{"type":"function","function":{"name":"hybrid_call","description":"run"}}],"messages":[{"role":"user","content":"go"}]}`),
+	}
+	taggedOpen1 := after(rOpen1)
+	if len(taggedOpen1) == 0 {
+		t.Fatalf("expected ticket injected on openai->gemini request")
+	}
+	var mOpen1 obj
+	if !decode(taggedOpen1, &mOpen1) {
+		t.Fatalf("decode taggedOpen1 failed")
+	}
+	toolDesc1 := mOpen1["tools"].([]any)[0].(obj)["function"].(obj)["description"].(string)
+	_ = normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "gemini",
+		Body:       []byte(`{"tools":[{"functionDeclarations":[{"name":"hybrid_call","description":` + mustJSONString(t, toolDesc1) + `}]}],"contents":[{"role":"user","parts":[{"text":"go"}]}]}`),
+	})
+	rawObs1, _ := json.Marshal(pluginapi.ResponseTransformRequest{
+		FromFormat:      "gemini",
+		ToFormat:        "openai",
+		Model:           "gemini-4-neon",
+		Stream:          false,
+		OriginalRequest: taggedOpen1,
+		Body: []byte(`{"candidates":[{"content":{"role":"model","parts":[` +
+			`{"thought":true,"text":"translated pool thought"},` +
+			`{"functionCall":{"name":"hybrid_call","args":{"x":1}},"thoughtSignature":"` + gemSigTrans + `"}` +
+			`]}}]}`),
+	})
+	if err := observeRaw(rawObs1); err != nil {
+		t.Fatalf("observe translated turn 1 failed: %v", err)
+	}
+
+	// Turn 2: openai -> claude on claude-neon (aliased model).
+	rOpen2 := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-trans-2",
+		CallerScope:    "caller-T",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body:           []byte(`{"tools":[{"type":"function","function":{"name":"hybrid_call","description":"run"}}],"messages":[{"role":"user","content":"go"}]}`),
+	}
+	taggedOpen2 := after(rOpen2)
+	var mOpen2 obj
+	if !decode(taggedOpen2, &mOpen2) {
+		t.Fatalf("decode taggedOpen2 failed")
+	}
+	toolDesc2 := mOpen2["tools"].([]any)[0].(obj)["function"].(obj)["description"].(string)
+	normOut2 := normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "claude",
+		Body: []byte(`{"tools":[{"name":"hybrid_call","description":` + mustJSONString(t, toolDesc2) + `,"input_schema":{"type":"object"}}],"messages":[` +
+			`{"role":"user","content":"go"},` +
+			`{"role":"assistant","content":[{"type":"tool_use","id":"call_t1","name":"hybrid_call","input":{"x":1}}]},` +
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_t1","content":"ok"}]}` +
+			`]}`),
+	})
+	if !bytes.Contains(normOut2, []byte(`"signature":"`+gemSigTrans+`"`)) {
+		t.Fatalf("expected translated openai->claude shared-pool hit to restore real sig %s, got: %s", gemSigTrans, normOut2)
+	}
+	if !bytes.Contains(normOut2, []byte(`"thinking":"translated pool thought"`)) || bytes.Contains(normOut2, []byte(geminiBypassSentinel)) {
+		t.Fatalf("expected translated openai->claude shared-pool hit with thought and no sentinel, got: %s", normOut2)
+	}
+
+	// Tool-less openai-response -> claude with same-pool carrier unwraps to bare gemSigTrans.
+	carrierTrans := cpaGeminiRespCarrierPfx + "a2:t:" + base64.StdEncoding.EncodeToString([]byte(gemSigTrans))
+	rRespToolless := pluginapi.RequestInterceptRequest{
+		RequestID:      "sp-resp-toolless",
+		CallerScope:    "caller-T",
+		Model:          "upstream-aliased-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai-response",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-neon"},
+		Body:           []byte(`{"input":[{"type":"reasoning","encrypted_content":"` + carrierTrans + `"},{"type":"message","role":"user","content":"hi"}]}`),
+	}
+	outRespToolless := after(rRespToolless)
+	if !bytes.Contains(outRespToolless, []byte(`"encrypted_content":"`+gemSigTrans+`"`)) || bytes.Contains(outRespToolless, []byte(cpaGeminiRespCarrierPfx)) {
+		t.Fatalf("expected tool-less openai-response->claude same-pool carrier to unwrap to bare %s, got: %s", gemSigTrans, outRespToolless)
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("marshal string: %v", err)
+	}
+	return string(b)
 }

@@ -203,24 +203,28 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, exactScop
 	}
 	fbMode := currentCfg.CrossProtocolFallback
 	now := time.Now()
-	var scrubbed bool
+	var scrubbed, unwrapped bool
 	switch r.SourceFormat {
 	case targetFormatClaude:
 		if r.ToFormat == targetFormatGemini {
-			scrubbed = scrubForeignClaudeForGeminiLocked(body, a.authID, a.model, fbMode, now)
+			scrubbed = scrubForeignClaudeForGeminiLocked(body, a.authID, a.model, a.requestedModel, fbMode, now)
 		}
 	case targetFormatGemini:
 		if r.ToFormat == targetFormatClaude {
-			scrubbed = scrubForeignGeminiForClaudeLocked(body, a.authID, a.model, fbMode, now)
+			scrubbed = scrubForeignGeminiForClaudeLocked(body, a.authID, a.model, a.requestedModel, fbMode, now)
 		}
 	case "openai":
-		scrubbed = scrubForeignOpenAIChatLocked(body, a.authID, r.ToFormat, a.model, fbMode, now)
+		scrubbed = scrubForeignOpenAIChatLocked(body, a.authID, r.ToFormat, a.model, a.requestedModel, fbMode, now)
 	case "openai-response", "codex":
-		scrubbed = scrubForeignResponsesLocked(body, a.authID, r.ToFormat, a.model, fbMode, now)
+		scrubbed, unwrapped = scrubForeignResponsesLocked(body, a.authID, r.ToFormat, a.model, a.requestedModel, fbMode, now)
+	}
+	if unwrapped {
+		traceLocked(r.RequestID, "cache_hit_pool")
+		traceLocked(r.RequestID, "restored")
 	}
 	if scrubbed {
 		traceLocked(r.RequestID, "cross_protocol_fallback")
-	} else if !inflightFull {
+	} else if !unwrapped && !inflightFull {
 		traceLocked(r.RequestID, "no_function_tool")
 	}
 	mu.Unlock()
@@ -238,7 +242,7 @@ func bridge(r pluginapi.RequestInterceptRequest, body obj, a *attempt, exactScop
 	}
 	recordPendingSentSigs(r.RequestID, a.authID, r.ToFormat, a.model, a.requestedModel, trackedDigests, now)
 
-	if scrubbed {
+	if scrubbed || unwrapped {
 		out, err := json.Marshal(body)
 		if err == nil && len(out) <= maxRequestBytes {
 			return out
@@ -339,8 +343,9 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	alreadyNormalized := a.link.normalized
 	fbMode := currentCfg.CrossProtocolFallback
 	scrubbedClaude := false
+	unwrappedClaude := false
 	if r.ToFormat == targetFormatClaude {
-		scrubbedClaude = scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, fbMode, now)
+		scrubbedClaude, unwrappedClaude = scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, fbMode, now)
 	}
 	mu.Unlock()
 
@@ -355,7 +360,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		if policyGen != startPolicyGen {
 			// P1-R07: Policy changed while hashing; skip old replay, but still scrub under latest policy!
 			if matchesRequestWithAliasesLocked(rules, authID, model, reqModel) && plan.valid {
-				scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, authID, model, currentCfg.CrossProtocolFallback, time.Now())
+				scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, authID, model, reqModel, currentCfg.CrossProtocolFallback, time.Now())
 				mu.Unlock()
 				if len(scrubPatches) > 0 {
 					if out, _, didFallback := marshalGeminiWithScrubFallback(cleanTicketOrig, body, plan.contents, scrubPatches); didFallback && out != nil {
@@ -385,7 +390,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			mu.Unlock()
 			return cleanTicketOrig
 		}
-		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, a.model, currentCfg.CrossProtocolFallback, plan, time.Now(), recordMetrics)
+		patches, miss, _, _ := lookupGeminiMatchesLocked(id, a.authID, a.model, a.requestedModel, currentCfg.CrossProtocolFallback, plan, time.Now(), recordMetrics)
 		if miss && recordMetrics {
 			if len(saved) == 0 {
 				traceLocked(id, "cache_miss_empty")
@@ -426,8 +431,12 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		curFB := currentCfg.CrossProtocolFallback
 		stillMatches := matchesRequestWithAliasesLocked(rules, authID, model, reqModel)
 		if stillMatches {
-			if scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, curFB, time.Now()) {
+			sc, uw := scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, curFB, time.Now())
+			if sc {
 				scrubbedClaude = true
+			}
+			if uw {
+				unwrappedClaude = true
 			}
 		}
 		mu.Unlock()
@@ -436,8 +445,14 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			injected = applyClaudeGeminiFallback(body, model, reqModel, curFB, nil)
 		}
 		recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(body), time.Now())
-		if scrubbedClaude || injected {
-			trace(id, "cross_protocol_fallback")
+		if scrubbedClaude || unwrappedClaude || injected {
+			if unwrappedClaude {
+				trace(id, "cache_hit_pool")
+				trace(id, "restored")
+			}
+			if scrubbedClaude || injected {
+				trace(id, "cross_protocol_fallback")
+			}
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
 				return out
 			}
@@ -460,9 +475,15 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		mu.Unlock()
 		injected := applyClaudeGeminiFallback(body, model, reqModel, fbMode, nil)
 		recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(body), time.Now())
-		if scrubbedClaude || injected {
+		if scrubbedClaude || unwrappedClaude || injected {
 			if recordMetrics {
-				trace(id, "cross_protocol_fallback")
+				if unwrappedClaude {
+					trace(id, "cache_hit_pool")
+					trace(id, "restored")
+				}
+				if scrubbedClaude || injected {
+					trace(id, "cross_protocol_fallback")
+				}
 			}
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
 				return out
@@ -471,7 +492,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		return cleanTicketOrig
 	}
 	allowCross := fbMode != fallbackModeOff && isGeminiBackedClaudeTarget(model, reqModel)
-	matched, crossThoughts, miss := lookupReplayMatchesLocked(id, plan, allowCross, time.Now(), recordMetrics)
+	matched, crossThoughts, miss := lookupReplayMatchesLocked(id, a.authID, a.model, a.requestedModel, plan, allowCross, time.Now(), recordMetrics)
 	if miss && recordMetrics {
 		if len(saved) == 0 {
 			traceLocked(id, "cache_miss_empty")
@@ -493,24 +514,39 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 			var fbBody obj
 			if decode(cleanTicketOrig, &fbBody) && fbBody != nil {
 				fbOnly := applyClaudeGeminiFallback(fbBody, model, reqModel, fbMode, nil)
-				if scrubbedClaude || fbOnly {
+				if scrubbedClaude || unwrappedClaude || fbOnly {
 					if fbOut, errFB := json.Marshal(fbBody); errFB == nil && len(fbOut) <= maxRequestBytes {
 						recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(fbBody), time.Now())
 						if recordMetrics {
-							trace(id, "cross_protocol_fallback")
+							if unwrappedClaude {
+								trace(id, "cache_hit_pool")
+								trace(id, "restored")
+							}
+							if scrubbedClaude || fbOnly {
+								trace(id, "cross_protocol_fallback")
+							}
 						}
 						return fbOut
 					}
 				}
 			}
 		}
-		if (scrubbedClaude || didFallback) && recordMetrics {
-			trace(id, "cross_protocol_fallback")
+		if recordMetrics {
+			if unwrappedClaude {
+				trace(id, "cache_hit_pool")
+				trace(id, "restored")
+			}
+			if scrubbedClaude || didFallback {
+				trace(id, "cross_protocol_fallback")
+			}
 		}
 		return cleanTicketOrig
 	}
 	if recordMetrics {
-		if didRestore {
+		if unwrappedClaude {
+			trace(id, "cache_hit_pool")
+		}
+		if didRestore || unwrappedClaude {
 			trace(id, "restored")
 		}
 		if scrubbedClaude || didFallback {

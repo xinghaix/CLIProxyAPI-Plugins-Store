@@ -406,10 +406,11 @@ func revokeSigDigestsLocked(digests []digest, authID, targetFormat, model, reque
 		revokedCount++
 	}
 
-	// 3. Evict any cached hot replay entries containing these rejected signatures for this scope.
+	// 3. Evict any cached hot replay entries containing these rejected signatures for this scope (or shared pool).
 	var toEvict []digest
 	for sk, sv := range saved {
-		if sv.authID != authID || sv.targetFormat != targetFormat || sv.model != model {
+		sameExact := sv.authID == authID && sv.targetFormat == targetFormat && sv.model == model
+		if !sameExact && !sameSharedPoolLocked(authID, model, requestedModel, sv.authID, sv.model, sv.requestedModel) {
 			continue
 		}
 		for _, sd := range sv.sigDigests {
@@ -472,6 +473,10 @@ func renewSigOwnerDigestsLocked(digests []digest, authID, targetFormat, model st
 }
 
 func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time) sigClassification {
+	return classifySigForTargetLocked(rawSig, authID, targetFormat, model, "", now)
+}
+
+func classifySigForTargetLocked(rawSig, authID, targetFormat, model, requestedModel string, now time.Time) sigClassification {
 	trimmed := strings.TrimSpace(rawSig)
 	if trimmed == "" {
 		return sigClassUnknown
@@ -511,7 +516,9 @@ func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time
 		} else {
 			matchedRev := false
 			for i := range rrec.owners {
-				if rrec.owners[i].targetFormat == targetFormat && rrec.owners[i].authID == authID && rrec.owners[i].model == model {
+				o := rrec.owners[i]
+				if (o.targetFormat == targetFormat && o.authID == authID && o.model == model) ||
+					sameSharedPoolLocked(authID, model, requestedModel, o.authID, o.model, o.requestedModel) {
 					matchedRev = true
 					break
 				}
@@ -538,7 +545,9 @@ func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time
 			matchedLocal := false
 			provTTL := limit.effectiveProvenanceTTL()
 			for i := range rec.owners {
-				if rec.owners[i].targetFormat == targetFormat && rec.owners[i].authID == authID && rec.owners[i].model == model {
+				o := rec.owners[i]
+				if (o.targetFormat == targetFormat && o.authID == authID && o.model == model) ||
+					sameSharedPoolLocked(authID, model, requestedModel, o.authID, o.model, o.requestedModel) {
 					matchedLocal = true
 					if provTTL > 0 {
 						if newExp := now.Add(provTTL); newExp.After(rec.owners[i].expires) {
@@ -777,7 +786,7 @@ func extractResponsesSignatureDigests(body obj) []digest {
 
 // scrubForeignOpenAIChatLocked scrubs foreign/revoked/strict-unproven thought signatures
 // on OpenAI Chat Completions requests when bridge() takes the tool-less/inflight-saturated path.
-func scrubForeignOpenAIChatLocked(body obj, authID, targetFormat, model, fallbackMode string, now time.Time) bool {
+func scrubForeignOpenAIChatLocked(body obj, authID, targetFormat, model, requestedModel, fallbackMode string, now time.Time) bool {
 	if fallbackMode == fallbackModeOff || body == nil {
 		return false
 	}
@@ -786,7 +795,7 @@ func scrubForeignOpenAIChatLocked(body obj, authID, targetFormat, model, fallbac
 		return false
 	}
 	shouldScrub := func(sig string) bool {
-		cls := classifySigLocked(sig, authID, targetFormat, model, now)
+		cls := classifySigForTargetLocked(sig, authID, targetFormat, model, requestedModel, now)
 		if cls == sigClassKnownForeign || cls == sigClassExplicitForeign {
 			return true
 		}
@@ -830,16 +839,18 @@ func scrubForeignOpenAIChatLocked(body obj, authID, targetFormat, model, fallbac
 }
 
 // scrubForeignResponsesLocked drops foreign/revoked/strict-unproven CPA Gemini reasoning
-// carrier items from OpenAI Responses / Codex requests on the tool-less/inflight-saturated path.
-func scrubForeignResponsesLocked(body obj, authID, targetFormat, model, fallbackMode string, now time.Time) bool {
-	if fallbackMode == fallbackModeOff || body == nil {
-		return false
+// carrier items from OpenAI Responses / Codex requests on the tool-less/inflight-saturated path,
+// and unwraps same-pool carriers heading to a Claude target so compat mode never forwards the
+// internal carrier envelope string verbatim.
+func scrubForeignResponsesLocked(body obj, authID, targetFormat, model, requestedModel, fallbackMode string, now time.Time) (scrubbed bool, unwrapped bool) {
+	allowUnwrap := targetFormat == targetFormatClaude && hasSharedPoolLocked(authID, model, requestedModel)
+	if (fallbackMode == fallbackModeOff && !allowUnwrap) || body == nil {
+		return false, false
 	}
 	items, ok := body["input"].([]any)
 	if !ok || len(items) == 0 {
-		return false
+		return false, false
 	}
-	changed := false
 	nextItems := make([]any, 0, len(items))
 	for _, rawItem := range items {
 		it, ok := rawItem.(obj)
@@ -848,36 +859,61 @@ func scrubForeignResponsesLocked(body obj, authID, targetFormat, model, fallback
 			continue
 		}
 		enc, _ := it["encrypted_content"].(string)
-		if strings.TrimSpace(enc) == "" {
+		trimmedEnc := strings.TrimSpace(enc)
+		if trimmedEnc == "" {
 			nextItems = append(nextItems, rawItem)
 			continue
 		}
-		sig, isCarrier := extractCPAResponsesCarrierSig(enc)
+		sig, isCarrier := extractCPAResponsesCarrierSig(trimmedEnc)
 		if !isCarrier {
-			// Only inspect/scrub Gemini carriers or known-foreign signatures; avoid touching unrelated native blobs unless known foreign.
-			cls := classifySigLocked(enc, authID, targetFormat, model, now)
-			if cls == sigClassKnownForeign {
-				changed = true
+			if fallbackMode != fallbackModeOff {
+				if targetFormat == targetFormatClaude && (strings.HasPrefix(trimmedEnc, cpaGeminiRespCarrierPfx) || strings.HasPrefix(trimmedEnc, cpaGeminiCarrierPfx)) {
+					scrubbed = true
+					continue
+				}
+				// Only inspect/scrub Gemini carriers or known-foreign signatures; avoid touching unrelated native blobs unless known foreign.
+				cls := classifySigForTargetLocked(trimmedEnc, authID, targetFormat, model, requestedModel, now)
+				if cls == sigClassKnownForeign {
+					scrubbed = true
+					continue
+				}
+			}
+			nextItems = append(nextItems, rawItem)
+			continue
+		}
+		cls := classifySigForTargetLocked(sig, authID, targetFormat, model, requestedModel, now)
+		if targetFormat == targetFormatClaude {
+			if allowUnwrap && cls == sigClassLocal && isAdmissibleGeminiReplaySig(sig) {
+				if bare := normalizeSigPayload(sig); bare != "" {
+					itCopy := maps.Clone(it)
+					itCopy["encrypted_content"] = bare
+					nextItems = append(nextItems, itCopy)
+					unwrapped = true
+					continue
+				}
+			}
+			if fallbackMode != fallbackModeOff {
+				scrubbed = true
 				continue
 			}
 			nextItems = append(nextItems, rawItem)
 			continue
 		}
-		cls := classifySigLocked(sig, authID, targetFormat, model, now)
-		scrub := cls == sigClassKnownForeign || cls == sigClassExplicitForeign ||
-			(targetFormat == targetFormatClaude && cls == sigClassSentinel) ||
-			(targetFormat == targetFormatGemini && fallbackMode == fallbackModeStrict && cls == sigClassUnknown)
-		if scrub {
-			changed = true
-			continue
+		if fallbackMode != fallbackModeOff {
+			scrub := cls == sigClassKnownForeign || cls == sigClassExplicitForeign ||
+				(targetFormat == targetFormatGemini && fallbackMode == fallbackModeStrict && cls == sigClassUnknown)
+			if scrub {
+				scrubbed = true
+				continue
+			}
 		}
 		nextItems = append(nextItems, rawItem)
 	}
-	if !changed {
-		return false
+	if !scrubbed && !unwrapped {
+		return false, false
 	}
 	body["input"] = nextItems
-	return true
+	return scrubbed, unwrapped
 }
 
 // isSignatureRejectionError detects upstream HTTP 400 (or 502 wrapping 400) errors
@@ -1205,24 +1241,26 @@ func extractThoughtsFromRaw(targetFormat string, raw []byte) []string {
 // scrubForeignClaudeLocked removes thinking blocks whose signature belongs to
 // another protocol/credential/model or carries a Gemini sentinel/carrier marker.
 func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
-	return scrubForeignClaudeForTargetLocked(body, authID, model, "", fallbackMode, now)
+	scrubbed, unwrapped := scrubForeignClaudeForTargetLocked(body, authID, model, "", fallbackMode, now)
+	return scrubbed || unwrapped
 }
 
 // scrubForeignClaudeForTargetLocked scrubs foreign/revoked (and in strict mode on
-// Gemini-backed relays, unproven) thinking blocks on Claude-format requests.
+// Gemini-backed relays, unproven) thinking blocks on Claude-format requests, and
+// unwraps same-pool CPA Gemini Responses carriers to their bare real signature.
 // On Gemini-backed Claude relays, a single clean leading bypass sentinel on a tool_use
 // turn is preserved in place so repeated passes stay idempotent; on native Claude
 // targets, Gemini sentinels are always stripped.
-func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, fallbackMode string, now time.Time) bool {
-	if fallbackMode == fallbackModeOff || body == nil {
-		return false
+func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, fallbackMode string, now time.Time) (scrubbed bool, unwrapped bool) {
+	allowUnwrap := hasSharedPoolLocked(authID, model, requestedModel)
+	if (fallbackMode == fallbackModeOff && !allowUnwrap) || body == nil {
+		return false, false
 	}
 	msgs, ok := body["messages"].([]any)
 	if !ok {
-		return false
+		return false, false
 	}
 	geminiBacked := isGeminiBackedClaudeTarget(model, requestedModel)
-	changed := false
 	nextMsgs := make([]any, 0, len(msgs))
 	for _, rawMsg := range msgs {
 		m, ok := rawMsg.(obj)
@@ -1240,6 +1278,8 @@ func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, 
 		keptLeadingSentinel := false
 		filtered := make([]any, 0, len(blocks))
 		turnChanged := false
+		turnScrubbed := false
+		turnUnwrapped := false
 		for _, rawBlock := range blocks {
 			b, ok := rawBlock.(obj)
 			if !ok {
@@ -1250,24 +1290,64 @@ func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, 
 			bType, _ := b["type"].(string)
 			if bType == "thinking" {
 				sig, _ := b["signature"].(string)
-				cls := classifySigLocked(sig, authID, targetFormatClaude, model, now)
-				scrub := false
-				switch cls {
-				case sigClassKnownForeign, sigClassExplicitForeign:
-					scrub = true
-				case sigClassSentinel:
-					if geminiBacked && hasToolUse && !seenNonThinking && !keptLeadingSentinel {
-						keptLeadingSentinel = true
-					} else {
-						scrub = true
+				trimmedSig := strings.TrimSpace(sig)
+				if innerSig, isCarrier := extractCPAResponsesCarrierSig(trimmedSig); isCarrier {
+					cls := classifySigForTargetLocked(innerSig, authID, targetFormatClaude, model, requestedModel, now)
+					if allowUnwrap && cls == sigClassLocal && isAdmissibleGeminiReplaySig(innerSig) {
+						if bare := normalizeSigPayload(innerSig); bare != "" {
+							bc := maps.Clone(b)
+							bc["signature"] = bare
+							if txt, _ := bc["thinking"].(string); strings.TrimSpace(txt) == "" {
+								bc["thinking"] = claudeGeminiBypassThinkingText
+							}
+							filtered = append(filtered, bc)
+							turnChanged = true
+							turnUnwrapped = true
+							continue
+						}
 					}
-				case sigClassUnknown:
-					if geminiBacked && fallbackMode == fallbackModeStrict && strings.TrimSpace(sig) != "" {
+					if fallbackMode != fallbackModeOff {
+						turnChanged = true
+						turnScrubbed = true
+						if geminiBacked && hasToolUse {
+							if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+								bc := maps.Clone(b)
+								bc["signature"] = ""
+								filtered = append(filtered, bc)
+							}
+						}
+						continue
+					}
+					filtered = append(filtered, rawBlock)
+					continue
+				}
+				if fallbackMode == fallbackModeOff {
+					filtered = append(filtered, rawBlock)
+					continue
+				}
+				scrub := false
+				if strings.HasPrefix(trimmedSig, cpaGeminiRespCarrierPfx) || strings.HasPrefix(trimmedSig, cpaGeminiCarrierPfx) {
+					scrub = true
+				} else {
+					cls := classifySigForTargetLocked(sig, authID, targetFormatClaude, model, requestedModel, now)
+					switch cls {
+					case sigClassKnownForeign, sigClassExplicitForeign:
 						scrub = true
+					case sigClassSentinel:
+						if geminiBacked && hasToolUse && !seenNonThinking && !keptLeadingSentinel {
+							keptLeadingSentinel = true
+						} else {
+							scrub = true
+						}
+					case sigClassUnknown:
+						if geminiBacked && fallbackMode == fallbackModeStrict && trimmedSig != "" {
+							scrub = true
+						}
 					}
 				}
 				if scrub {
 					turnChanged = true
+					turnScrubbed = true
 					if geminiBacked && hasToolUse {
 						if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
 							bc := maps.Clone(b)
@@ -1286,22 +1366,27 @@ func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, 
 			nextMsgs = append(nextMsgs, rawMsg)
 			continue
 		}
-		changed = true
+		if turnScrubbed {
+			scrubbed = true
+		}
+		if turnUnwrapped {
+			unwrapped = true
+		}
 		if len(filtered) == 0 {
 			continue
 		}
 		m["content"] = filtered
 		nextMsgs = append(nextMsgs, m)
 	}
-	if !changed {
-		return false
+	if !scrubbed && !unwrapped {
+		return false, false
 	}
 	if len(nextMsgs) == 0 {
 		// Never fail-open with original poisoned signatures when every turn was foreign-only.
 		nextMsgs = []any{obj{"role": "assistant", "content": []any{obj{"type": "text", "text": ""}}}}
 	}
 	body["messages"] = nextMsgs
-	return true
+	return scrubbed, unwrapped
 }
 
 // applyClaudeGeminiFallback ensures every assistant tool_use turn sent to a Gemini-backed
@@ -1444,7 +1529,7 @@ func applyClaudeGeminiFallback(body obj, model, requestedModel, fallbackMode str
 
 // scrubForeignClaudeForGeminiLocked is a tool-less/overload safety net when a Claude
 // client switches to a Gemini/Vertex channel.
-func scrubForeignClaudeForGeminiLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+func scrubForeignClaudeForGeminiLocked(body obj, authID, model, requestedModel, fallbackMode string, now time.Time) bool {
 	if fallbackMode == fallbackModeOff || body == nil {
 		return false
 	}
@@ -1475,7 +1560,7 @@ func scrubForeignClaudeForGeminiLocked(body obj, authID, model, fallbackMode str
 			}
 			if b["type"] == "thinking" {
 				sig, _ := b["signature"].(string)
-				cls := classifySigLocked(sig, authID, targetFormatGemini, model, now)
+				cls := classifySigForTargetLocked(sig, authID, targetFormatGemini, model, requestedModel, now)
 				scrub := cls == sigClassKnownForeign || cls == sigClassExplicitForeign ||
 					(fallbackMode == fallbackModeStrict && cls == sigClassUnknown)
 				if scrub {
@@ -1508,7 +1593,7 @@ func scrubForeignClaudeForGeminiLocked(body obj, authID, model, fallbackMode str
 
 // scrubForeignGeminiForClaudeLocked is the symmetric tool-less/overload safety net when a
 // Gemini client switches to a Claude channel.
-func scrubForeignGeminiForClaudeLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+func scrubForeignGeminiForClaudeLocked(body obj, authID, model, requestedModel, fallbackMode string, now time.Time) bool {
 	if fallbackMode == fallbackModeOff || body == nil {
 		return false
 	}
@@ -1543,7 +1628,7 @@ func scrubForeignGeminiForClaudeLocked(body obj, authID, model, fallbackMode str
 				filtered = append(filtered, rawPart)
 				continue
 			}
-			cls := classifySigLocked(sig, authID, targetFormatClaude, model, now)
+			cls := classifySigForTargetLocked(sig, authID, targetFormatClaude, model, requestedModel, now)
 			if cls == sigClassKnownForeign || cls == sigClassExplicitForeign || cls == sigClassSentinel {
 				turnChanged = true
 				if kind == partKindSigOnly {
@@ -2121,6 +2206,10 @@ func firstGeminiFuncSig(parts []any) (string, bool) {
 // CPA-aligned Gemini call-group bypass sentinel invariants for a single model turn.
 // Returns (parts, changed, dropTurn).
 func buildGeminiFallbackPartsLocked(parts []any, authID, model, fallbackMode string, now time.Time) ([]any, bool, bool) {
+	return buildGeminiFallbackPartsForTargetLocked(parts, authID, model, "", fallbackMode, now)
+}
+
+func buildGeminiFallbackPartsForTargetLocked(parts []any, authID, model, requestedModel, fallbackMode string, now time.Time) ([]any, bool, bool) {
 	if fallbackMode == fallbackModeOff || len(parts) == 0 {
 		return nil, false, false
 	}
@@ -2148,7 +2237,7 @@ func buildGeminiFallbackPartsLocked(parts []any, authID, model, fallbackMode str
 
 		scrubSig := false
 		if hasSig {
-			cls := classifySigLocked(sig, authID, targetFormatGemini, model, now)
+			cls := classifySigForTargetLocked(sig, authID, targetFormatGemini, model, requestedModel, now)
 			switch cls {
 			case sigClassLocal:
 				// Verified native signature for this credential, protocol, and model.
@@ -2219,7 +2308,7 @@ func buildGeminiFallbackPartsLocked(parts []any, authID, model, fallbackMode str
 
 // buildGeminiPureScrubPatchesLocked generates fallback-only scrub patches for every
 // model turn under the given policy (used for hot-reload safety and oversize-restore fallback).
-func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, fallbackMode string, now time.Time) []geminiTurnPatch {
+func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, requestedModel, fallbackMode string, now time.Time) []geminiTurnPatch {
 	if fallbackMode == fallbackModeOff || len(contents) == 0 {
 		return nil
 	}
@@ -2230,7 +2319,7 @@ func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, fallbackMo
 			continue
 		}
 		parts, _ := c["parts"].([]any)
-		if fbParts, changed, dropTurn := buildGeminiFallbackPartsLocked(parts, authID, model, fallbackMode, now); changed {
+		if fbParts, changed, dropTurn := buildGeminiFallbackPartsForTargetLocked(parts, authID, model, requestedModel, fallbackMode, now); changed {
 			patches = append(patches, geminiTurnPatch{
 				msgIdx:      i,
 				scrubbed:    fbParts,
@@ -2242,15 +2331,16 @@ func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, fallbackMo
 	return patches
 }
 
-func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, plan geminiReplayPlan, now time.Time, recordMetrics bool) (patches []geminiTurnPatch, miss bool, restoredAny bool, fallbackAny bool) {
+func lookupGeminiMatchesLocked(requestID, authID, model, requestedModel, fallbackMode string, plan geminiReplayPlan, now time.Time, recordMetrics bool) (patches []geminiTurnPatch, miss bool, restoredAny bool, fallbackAny bool) {
 	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
+	allowSharedPool := hasSharedPoolLocked(authID, model, requestedModel)
 	var turnFreq map[digest]int
 	var crossTurnFreq map[digest]int
 	if len(plan.candidates) > 1 {
 		if !fallbackBlocked {
 			turnFreq = make(map[digest]int, len(plan.candidates))
 		}
-		if fallbackMode != fallbackModeOff {
+		if fallbackMode != fallbackModeOff || allowSharedPool {
 			crossTurnFreq = make(map[digest]int, len(plan.candidates))
 		}
 		for _, c := range plan.candidates {
@@ -2265,6 +2355,7 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 	restoredBytes := 0
 	tracedHit := false
 	tracedTurnHit := false
+	tracedPoolHit := false
 
 	for _, cand := range plan.candidates {
 		cObj, _ := plan.contents[cand.msgIdx].(obj)
@@ -2272,13 +2363,13 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 
 		// Stage 1 (P1-R01): Always compute fallback scrubbing independently so untrusted
 		// signatures (including on structured/text parts) NEVER bypass scrubbing on cache hit.
-		fbParts, fbChanged, fbDrop := buildGeminiFallbackPartsLocked(parts, authID, model, fallbackMode, now)
+		fbParts, fbChanged, fbDrop := buildGeminiFallbackPartsForTargetLocked(parts, authID, model, requestedModel, fallbackMode, now)
 
 		// Stage 2: Check whether this turn already carries a proven-local tool signature.
 		// P0-R01: Never overwrite a proven-local signature on EITHER exact or byTurn lookup.
 		hasLocalFirstSig := false
 		if cand.hasFunctionCall {
-			if firstSig, okSig := firstGeminiFuncSig(parts); okSig && classifySigLocked(firstSig, authID, targetFormatGemini, model, now) == sigClassLocal {
+			if firstSig, okSig := firstGeminiFuncSig(parts); okSig && classifySigForTargetLocked(firstSig, authID, targetFormatGemini, model, requestedModel, now) == sigClassLocal {
 				hasLocalFirstSig = true
 			}
 		}
@@ -2322,34 +2413,56 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 				}
 			}
 
+			var candidateRaw []byte
 			if ok && v.targetFormat == targetFormatGemini {
-				if cand.hasFunctionCall {
-					if !isGeminiToolResponseRole(nextObj["role"]) || !geminiTurnComplete(parts, nextParts) {
-						if recordMetrics {
-							traceLocked(requestID, "result_mismatch")
-						}
-						ok = false
-					}
-				}
+				candidateRaw = v.signed
 			} else {
 				ok = false
 			}
+			if !ok && cand.hasFunctionCall && allowSharedPool {
+				if pv, pKey, pOK := lookupSharedPoolEntryLocked(plan.callerKey, cand.crossSeqKey, cand.crossTurnKey, authID, targetFormatGemini, model, requestedModel, crossTurnFreq[cand.crossTurnKey] <= 1, now); pOK {
+					if convRaw, convOK := convertSavedEntryForTarget(pv, targetFormatGemini); convOK {
+						v = pv
+						hitKey = pKey
+						hitEvent = "cache_hit_pool"
+						candidateRaw = convRaw
+						ok = true
+					}
+				}
+			}
+
+			if ok && cand.hasFunctionCall {
+				if !isGeminiToolResponseRole(nextObj["role"]) || !geminiTurnComplete(parts, nextParts) {
+					if recordMetrics {
+						traceLocked(requestID, "result_mismatch")
+					}
+					ok = false
+				}
+			}
 
 			if ok {
-				if restoredBytes+len(v.signed) > maxRequestBytes {
+				if restoredBytes+len(candidateRaw) > maxRequestBytes {
 					if recordMetrics {
 						traceLocked(requestID, "ineligible_body_size")
 					}
 				} else {
 					if recordMetrics {
-						if hitEvent == "cache_hit_turn" {
+						switch hitEvent {
+						case "cache_hit_turn":
 							if !tracedTurnHit {
 								traceLocked(requestID, hitEvent)
 								tracedTurnHit = true
 							} else {
 								eventCounts[hitEvent]++
 							}
-						} else {
+						case "cache_hit_pool":
+							if !tracedPoolHit {
+								traceLocked(requestID, hitEvent)
+								tracedPoolHit = true
+							} else {
+								eventCounts[hitEvent]++
+							}
+						default:
 							if !tracedHit {
 								traceLocked(requestID, hitEvent)
 								tracedHit = true
@@ -2358,7 +2471,7 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 							}
 						}
 					}
-					restoredBytes += len(v.signed)
+					restoredBytes += len(candidateRaw)
 					lruSeq++
 					v.seq = lruSeq
 					if limit.TTL > 0 {
@@ -2376,10 +2489,14 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 						}
 						refreshCrossSlotExpiryLocked(byCrossSeq, v.crossSeqKey, hitKey, newExp)
 						refreshCrossSlotExpiryLocked(byCrossTurn, v.crossTurnKey, hitKey, newExp)
-						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatGemini, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
+						renewTargetFmt := v.targetFormat
+						if renewTargetFmt == "" {
+							renewTargetFmt = targetFormatGemini
+						}
+						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, renewTargetFmt, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 					}
 					saved[hitKey] = v
-					restoredRaw = v.signed
+					restoredRaw = candidateRaw
 					restoredAny = true
 				}
 			} else if cand.hasFunctionCall {
@@ -2619,7 +2736,7 @@ func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, 
 		// P1-R07: Policy changed mid-flight; do not commit old replay, but if the current
 		// rule still protects this request, apply pure scrubbing under the latest policy.
 		if matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
-			scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
+			scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, a.authID, a.model, a.requestedModel, currentCfg.CrossProtocolFallback, now)
 			mu.Unlock()
 			if len(scrubPatches) > 0 {
 				if out, _, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, plan.contents, scrubPatches); didFallback && out != nil {
@@ -2639,7 +2756,7 @@ func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, 
 		return nil
 	}
 	fbMode := currentCfg.CrossProtocolFallback
-	patches, miss, _, _ := lookupGeminiMatchesLocked(requestID, a.authID, a.model, fbMode, plan, now, true)
+	patches, miss, _, _ := lookupGeminiMatchesLocked(requestID, a.authID, a.model, a.requestedModel, fbMode, plan, now, true)
 	if miss {
 		if len(saved) == 0 {
 			traceLocked(requestID, "cache_miss_empty")

@@ -27,11 +27,74 @@ const (
 )
 
 type rule struct {
-	Indexes []string `yaml:"auth-indexes" json:"auth-indexes"`
-	Models  []string `yaml:"models" json:"models"`
+	Indexes    []string `yaml:"auth-indexes" json:"auth-indexes"`
+	Models     []string `yaml:"models" json:"models"`
+	SharedPool bool     `yaml:"shared-pool,omitempty" json:"shared-pool,omitempty"`
 }
 
 type ruleSet map[string][]*regexp.Regexp
+
+type compiledSharedPool struct {
+	indexes  map[string]struct{}
+	patterns []*regexp.Regexp
+}
+
+func (p compiledSharedPool) matchesModel(model string) bool {
+	if strings.TrimSpace(model) == "" {
+		return false
+	}
+	for _, re := range p.patterns {
+		if re.MatchString(model) {
+			return true
+		}
+	}
+	return false
+}
+
+func compileSharedPools(cfg config) []compiledSharedPool {
+	var pools []compiledSharedPool
+	for _, r := range cfg.Rules {
+		if !r.SharedPool || len(r.Indexes) == 0 || len(r.Models) == 0 {
+			continue
+		}
+		var patterns []*regexp.Regexp
+		valid := true
+		for _, m := range r.Models {
+			if m == "" || strings.TrimSpace(m) != m {
+				valid = false
+				break
+			}
+			expr := regexp.QuoteMeta(m)
+			if !cfg.legacy {
+				expr = strings.ReplaceAll(expr, `\*`, `.*`)
+			}
+			re, err := regexp.Compile("^" + expr + "$")
+			if err != nil {
+				valid = false
+				break
+			}
+			patterns = append(patterns, re)
+		}
+		if !valid || len(patterns) == 0 {
+			continue
+		}
+		idxSet := make(map[string]struct{}, len(r.Indexes))
+		for _, id := range r.Indexes {
+			if id == "" || strings.TrimSpace(id) != id || strings.Contains(id, "*") {
+				continue
+			}
+			idxSet[id] = struct{}{}
+		}
+		if len(idxSet) == 0 {
+			continue
+		}
+		pools = append(pools, compiledSharedPool{
+			indexes:  idxSet,
+			patterns: patterns,
+		})
+	}
+	return pools
+}
 
 // yaml.v3 otherwise silently truncates fractional numbers into integers.
 type kib int
@@ -162,7 +225,7 @@ func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
 		if len(cfg.Rules) > 0 {
 			return nil, fmt.Errorf("use rules or legacy auth-index/model, not both")
 		}
-		cfg.Rules = []rule{{[]string{cfg.Index}, []string{cfg.Model}}}
+		cfg.Rules = []rule{{Indexes: []string{cfg.Index}, Models: []string{cfg.Model}}}
 	}
 	out := ruleSet{}
 	for i, r := range cfg.Rules {
@@ -236,7 +299,9 @@ func configEqual(a, b config) bool {
 		return false
 	}
 	for i := range a.Rules {
-		if !slices.Equal(a.Rules[i].Indexes, b.Rules[i].Indexes) || !slices.Equal(a.Rules[i].Models, b.Rules[i].Models) {
+		if !slices.Equal(a.Rules[i].Indexes, b.Rules[i].Indexes) ||
+			!slices.Equal(a.Rules[i].Models, b.Rules[i].Models) ||
+			a.Rules[i].SharedPool != b.Rules[i].SharedPool {
 			return false
 		}
 	}
