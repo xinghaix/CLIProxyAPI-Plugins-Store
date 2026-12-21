@@ -1305,3 +1305,218 @@ func mustJSONString(t *testing.T, s string) string {
 	}
 	return string(b)
 }
+
+func TestParallelToolReorderingDroppedCommentaryAndSSEStartInput(t *testing.T) {
+	sigClaude4 := base64.StdEncoding.EncodeToString([]byte("real-claude-4-parallel-tools-sig-01"))
+	sigGem4 := base64.StdEncoding.EncodeToString([]byte("real-gemini-4-parallel-tools-sig-02"))
+	sigStartIn := base64.StdEncoding.EncodeToString([]byte("real-sse-start-input-sig-03"))
+
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [claude-solo]
+   models: ['gemini-4-*']
+ - auth-indexes: [gem-pool, claude-pool]
+   models: ['gemini-4-neon*']
+   shared-pool: true`)
+
+	// 1. Same-credential CLAUDE -> CLAUDE (shared-pool=false):
+	// Capture [thinking, text("Reading 4 files."), 4 parallel mcp__edge_hunt__scene_read_file calls].
+	reqC1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "par-c1",
+		CallerScope:    "caller-P",
+		Model:          "gemini-4-neon-cc-any",
+		RequestedModel: "gemini-4-neon-cc-any",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-solo"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"read 4 scene files"}]}`),
+	}
+	_ = after(reqC1)
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"parallel read plan"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + sigClaude4 + `"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading 4 files."}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call_1","name":"mcp__edge_hunt__scene_read_file","input":{}}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"file\":\"a.json\"}"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"call_2","name":"mcp__edge_hunt__scene_read_file","input":{}}}`,
+		`{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"file\":\"b.json\"}"}}`,
+		`{"type":"content_block_stop","index":3}`,
+		`{"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"call_3","name":"mcp__edge_hunt__scene_read_file","input":{}}}`,
+		`{"type":"content_block_delta","index":4,"delta":{"type":"input_json_delta","partial_json":"{\"file\":\"c.json\"}"}}`,
+		`{"type":"content_block_stop","index":4}`,
+		`{"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"call_4","name":"mcp__edge_hunt__scene_read_file","input":{}}}`,
+		`{"type":"content_block_delta","index":5,"delta":{"type":"input_json_delta","partial_json":"{\"file\":\"d.json\"}"}}`,
+		`{"type":"content_block_stop","index":5}`,
+		`{"type":"message_stop"}`,
+	} {
+		chunk("par-c1", []byte("data: "+ev+"\n\n"))
+	}
+
+	// 1a. Replay with shuffled order [3, 1, 4, 2] AND same text -> exact cache_hit!
+	reqC2Shuffled := reqC1
+	reqC2Shuffled.RequestID = "par-c2-shuffled"
+	reqC2Shuffled.Body = []byte(`{"messages":[
+		{"role":"user","content":"read 4 scene files"},
+		{"role":"assistant","content":[
+			{"type":"text","text":"Reading 4 files."},
+			{"type":"tool_use","id":"call_3","name":"mcp__edge_hunt__scene_read_file","input":{"file":"c.json"}},
+			{"type":"tool_use","id":"call_1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"a.json"}},
+			{"type":"tool_use","id":"call_4","name":"mcp__edge_hunt__scene_read_file","input":{"file":"d.json"}},
+			{"type":"tool_use","id":"call_2","name":"mcp__edge_hunt__scene_read_file","input":{"file":"b.json"}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"call_3","content":"c"},
+			{"type":"tool_result","tool_use_id":"call_1","content":"a"},
+			{"type":"tool_result","tool_use_id":"call_4","content":"d"},
+			{"type":"tool_result","tool_use_id":"call_2","content":"b"}
+		]}
+	]}`)
+	outC2Shuffled := after(reqC2Shuffled)
+	if !bytes.Contains(outC2Shuffled, []byte(`"signature":"`+sigClaude4+`"`)) || bytes.Contains(outC2Shuffled, []byte(geminiBypassSentinel)) {
+		t.Fatalf("expected shuffled 4-parallel-tool turn to restore real signature %s, got: %s", sigClaude4, outC2Shuffled)
+	}
+
+	// 1b. Replay with commentary text dropped by client + shuffled order + regenerated IDs -> still restores real sig!
+	reqC2NoText := reqC1
+	reqC2NoText.RequestID = "par-c2-notext"
+	reqC2NoText.Body = []byte(`{"messages":[
+		{"role":"user","content":"read 4 scene files"},
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"new_4","name":"mcp__edge_hunt__scene_read_file","input":{"file":"d.json"}},
+			{"type":"tool_use","id":"new_2","name":"mcp__edge_hunt__scene_read_file","input":{"file":"b.json"}},
+			{"type":"tool_use","id":"new_1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"a.json"}},
+			{"type":"tool_use","id":"new_3","name":"mcp__edge_hunt__scene_read_file","input":{"file":"c.json"}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"new_4","content":"d"},
+			{"type":"tool_result","tool_use_id":"new_2","content":"b"},
+			{"type":"tool_result","tool_use_id":"new_1","content":"a"},
+			{"type":"tool_result","tool_use_id":"new_3","content":"c"}
+		]}
+	]}`)
+	outC2NoText := after(reqC2NoText)
+	if !bytes.Contains(outC2NoText, []byte(`"signature":"`+sigClaude4+`"`)) || bytes.Contains(outC2NoText, []byte(geminiBypassSentinel)) {
+		t.Fatalf("expected dropped-commentary shuffled 4-parallel-tool turn to restore real signature %s, got: %s", sigClaude4, outC2NoText)
+	}
+
+	// 1c. Security check: TAMPERED non-empty visible text MUST STILL fail closed!
+	reqC2Tampered := reqC1
+	reqC2Tampered.RequestID = "par-c2-tampered"
+	reqC2Tampered.Body = []byte(`{"messages":[
+		{"role":"user","content":"read 4 scene files"},
+		{"role":"assistant","content":[
+			{"type":"text","text":"TAMPERED TEXT!"},
+			{"type":"tool_use","id":"call_1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"a.json"}},
+			{"type":"tool_use","id":"call_2","name":"mcp__edge_hunt__scene_read_file","input":{"file":"b.json"}},
+			{"type":"tool_use","id":"call_3","name":"mcp__edge_hunt__scene_read_file","input":{"file":"c.json"}},
+			{"type":"tool_use","id":"call_4","name":"mcp__edge_hunt__scene_read_file","input":{"file":"d.json"}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"call_1","content":"a"},
+			{"type":"tool_result","tool_use_id":"call_2","content":"b"},
+			{"type":"tool_result","tool_use_id":"call_3","content":"c"},
+			{"type":"tool_result","tool_use_id":"call_4","content":"d"}
+		]}
+	]}`)
+	if outTampered := after(reqC2Tampered); bytes.Contains(outTampered, []byte(sigClaude4)) {
+		t.Fatalf("tampered visible text must NOT restore cached signature: %s", outTampered)
+	}
+
+	// 2. GEMINI -> CLAUDE (shared-pool=true) with 4 parallel functionCalls where sibling parts
+	// repeat identical FirstFuncSig, commentary text dropped, and parallel order shuffled!
+	reqG1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "par-g1",
+		CallerScope:    "caller-PG",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-pool"},
+		Body:           []byte(`{"contents":[{"role":"user","parts":[{"text":"read 4 files on gemini"}]}]}`),
+	}
+	_ = after(reqG1)
+	rawG1Resp, _ := json.Marshal(pluginapi.ResponseInterceptRequest{
+		RequestID:  "par-g1",
+		Kind:       "execution",
+		StatusCode: 200,
+		Body: []byte(`{"candidates":[{"content":{"role":"model","parts":[` +
+			`{"thought":true,"text":"gemini 4-tool thought"},` +
+			`{"text":"Reading now."},` +
+			`{"functionCall":{"name":"mcp__edge_hunt__scene_read_file","args":{"file":"1.json"}},"thoughtSignature":"` + sigGem4 + `"},` +
+			`{"functionCall":{"name":"mcp__edge_hunt__scene_read_file","args":{"file":"2.json"}},"thoughtSignature":"` + sigGem4 + `"},` +
+			`{"functionCall":{"name":"mcp__edge_hunt__scene_read_file","args":{"file":"3.json"}}},` +
+			`{"functionCall":{"name":"mcp__edge_hunt__scene_read_file","args":{"file":"4.json"}}}` +
+			`]}}]}`),
+	})
+	if _, err := handleMethod(pluginabi.MethodResponseInterceptAfter, rawG1Resp); err != nil {
+		t.Fatalf("capture par-g1 failed: %v", err)
+	}
+
+	reqG2Claude := pluginapi.RequestInterceptRequest{
+		RequestID:      "par-g2-claude",
+		CallerScope:    "caller-PG",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-pool"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"read 4 files on gemini"},
+			{"role":"assistant","content":[
+				{"type":"tool_use","id":"x4","name":"mcp__edge_hunt__scene_read_file","input":{"file":"4.json"}},
+				{"type":"tool_use","id":"x2","name":"mcp__edge_hunt__scene_read_file","input":{"file":"2.json"}},
+				{"type":"tool_use","id":"x1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"1.json"}},
+				{"type":"tool_use","id":"x3","name":"mcp__edge_hunt__scene_read_file","input":{"file":"3.json"}}
+			]},
+			{"role":"user","content":[
+				{"type":"tool_result","tool_use_id":"x4","content":"4"},
+				{"type":"tool_result","tool_use_id":"x2","content":"2"},
+				{"type":"tool_result","tool_use_id":"x1","content":"1"},
+				{"type":"tool_result","tool_use_id":"x3","content":"3"}
+			]}
+		]}`),
+	}
+	outG2Claude := after(reqG2Claude)
+	if !bytes.Contains(outG2Claude, []byte(`"signature":"`+sigGem4+`"`)) || !bytes.Contains(outG2Claude, []byte("gemini 4-tool thought")) || bytes.Contains(outG2Claude, []byte(geminiBypassSentinel)) {
+		t.Fatalf("expected GEMINI->CLAUDE shared-pool 4-parallel-tool shuffled + commentary-dropped turn to restore real sig %s, got: %s", sigGem4, outG2Claude)
+	}
+
+	// 3. sseParser must not overwrite non-empty content_block_start.input with an empty "{}" input_json_delta.
+	reqStartIn := reqC1
+	reqStartIn.RequestID = "par-start-in-1"
+	reqStartIn.Body = []byte(`{"messages":[{"role":"user","content":"start input test"}]}`)
+	_ = after(reqStartIn)
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"start input plan"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + sigStartIn + `"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_si_1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"keep.json"}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
+	} {
+		chunk("par-start-in-1", []byte("data: "+ev+"\n\n"))
+	}
+	reqStartIn2 := reqC1
+	reqStartIn2.RequestID = "par-start-in-2"
+	reqStartIn2.Body = []byte(`{"messages":[
+		{"role":"user","content":"start input test"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_si_1","name":"mcp__edge_hunt__scene_read_file","input":{"file":"keep.json"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_si_1","content":"ok"}]}
+	]}`)
+	outStartIn2 := after(reqStartIn2)
+	if !bytes.Contains(outStartIn2, []byte(`"signature":"`+sigStartIn+`"`)) {
+		t.Fatalf("expected non-empty content_block_start.input to survive empty {} delta and restore %s, got: %s", sigStartIn, outStartIn2)
+	}
+}
