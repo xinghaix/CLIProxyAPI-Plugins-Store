@@ -369,6 +369,11 @@ func mergeOwnerMapLocked(dst *map[digest]sigOwnerRecord, loaded map[digest]sigOw
 	}
 	mergedCount := 0
 	for k, incoming := range loaded {
+		for _, incOwner := range incoming.owners {
+			if now.Before(incOwner.expires) && incOwner.requestedModel != "" {
+				recordObservedAliasLocked(incOwner.authID, incOwner.model, incOwner.requestedModel)
+			}
+		}
 		existing, exists := (*dst)[k]
 		if !exists {
 			if len(*dst) >= maxEntries {

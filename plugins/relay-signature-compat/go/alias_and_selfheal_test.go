@@ -511,3 +511,49 @@ func TestGeminiAliasBidirectionalCacheSharing(t *testing.T) {
 		t.Fatalf("expected Gemini canonical model turn to restore alias-captured signature, got: %s", out2)
 	}
 }
+
+func TestAliasLinkHydratedFromColdSnapshotAfterRestart(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "prov-alias.json")
+	cfgYAML := "provenance-persistence: auto\nprovenance-file: " + storePath + "\nrules:\n - auth-indexes: [gemini-prod]\n   models: [gemini-4-neon-any]\n"
+	configureTest(t, cfgYAML)
+	defer shutdownReset()
+
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "hyd-t1",
+		CallerScope:    "jun",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon-any",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Metadata:       map[string]any{"selected_auth_index": "gemini-prod"},
+		Body:           []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
+	}
+	_ = after(req1)
+	resp1, _ := json.Marshal(pluginapi.ResponseInterceptRequest{
+		RequestID:  "hyd-t1",
+		Kind:       "execution",
+		StatusCode: 200,
+		Body:       []byte(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"t"},{"functionCall":{"name":"ping","args":{}},"thoughtSignature":"sig-hydrated-alias-1"}]},"finishReason":"STOP"}]}`),
+	})
+	if _, err := handleMethod(pluginabi.MethodResponseInterceptAfter, resp1); err != nil {
+		t.Fatalf("capture failed: %v", err)
+	}
+	if _, _, _, err := flushProvenanceSnapshot("manual"); err != nil {
+		t.Fatalf("flush failed: %v", err)
+	}
+
+	// Simulate full process restart: first request uses canonical upstream model BEFORE any alias request arrives!
+	shutdownReset()
+	configureTest(t, cfgYAML)
+
+	mu.Lock()
+	matchedAfterRestart := matchesRequestWithAliasesLocked(rules, "gemini-prod", "gemini-4-neon", "gemini-4-neon")
+	cls := classifySigLocked("sig-hydrated-alias-1", "gemini-prod", targetFormatGemini, "gemini-4-neon", time.Now())
+	mu.Unlock()
+	if !matchedAfterRestart {
+		t.Fatal("expected alias-only rule to match canonical upstream model immediately after cold-snapshot restart")
+	}
+	if cls != sigClassLocal {
+		t.Fatalf("expected persisted provenance signature to stay local after restart, got %v", cls)
+	}
+}
