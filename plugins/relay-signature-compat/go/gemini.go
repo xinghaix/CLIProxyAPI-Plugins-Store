@@ -1089,17 +1089,51 @@ func canonicalCrossToolName(raw any) string {
 	return buf.String()
 }
 
-func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
+type crossToolTurn struct {
+	items         []obj
+	toolCount     int
+	hasText       bool
+	textHash      digest
+	toolNamesHash digest
+	toolArgsHash  digest
+	ok            bool
+}
+
+func buildCrossToolTurn(callItems []obj, names []string, rawText string) crossToolTurn {
+	if len(callItems) == 0 {
+		return crossToolTurn{}
+	}
+	sortCanonicalObjs(callItems)
+	slices.Sort(names)
+	trimmed := strings.TrimSpace(rawText)
+	var txtHash digest
+	hasText := trimmed != ""
+	if hasText {
+		txtHash = hash(trimmed)
+	}
+	return crossToolTurn{
+		items:         callItems,
+		toolCount:     len(callItems),
+		hasText:       hasText,
+		textHash:      txtHash,
+		toolNamesHash: hash(names),
+		toolArgsHash:  hash(callItems),
+		ok:            true,
+	}
+}
+
+func canonicalCrossToolItemsFromClaude(content any) crossToolTurn {
 	blocks, ok := content.([]any)
 	if !ok || len(blocks) == 0 {
-		return nil, false
+		return crossToolTurn{}
 	}
 	var textParts strings.Builder
 	var callItems []obj
+	var names []string
 	for _, raw := range blocks {
 		b, ok := raw.(obj)
 		if !ok {
-			return nil, false
+			return crossToolTurn{}
 		}
 		switch b["type"] {
 		case "thinking", "redacted_thinking":
@@ -1107,13 +1141,13 @@ func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
 		case "text":
 			txt, okTxt := b["text"].(string)
 			if !okTxt {
-				return nil, false
+				return crossToolTurn{}
 			}
 			textParts.WriteString(txt)
 		case "tool_use":
 			name := canonicalCrossToolName(b["name"])
 			if name == "" {
-				return nil, false
+				return crossToolTurn{}
 			}
 			var args any = obj{}
 			if rawIn, exists := b["input"]; !exists || rawIn == nil {
@@ -1121,36 +1155,28 @@ func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
 			} else if m, okObj := rawIn.(obj); okObj {
 				args = canonicalJSONValue(m)
 			} else {
-				return nil, false
+				return crossToolTurn{}
 			}
+			names = append(names, name)
 			callItems = append(callItems, obj{"k": "c", "n": name, "a": args})
 		default:
-			return nil, false
+			return crossToolTurn{}
 		}
 	}
-	if len(callItems) == 0 {
-		return nil, false
-	}
-	trimmed := strings.TrimSpace(textParts.String())
-	if trimmed != "" {
-		out := make([]obj, 0, 1+len(callItems))
-		out = append(out, obj{"k": "t", "t": trimmed})
-		out = append(out, callItems...)
-		return out, true
-	}
-	return callItems, true
+	return buildCrossToolTurn(callItems, names, textParts.String())
 }
 
-func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
+func canonicalCrossToolItemsFromGemini(parts []any) crossToolTurn {
 	if len(parts) == 0 {
-		return nil, false
+		return crossToolTurn{}
 	}
 	var textParts strings.Builder
 	var callItems []obj
+	var names []string
 	for _, raw := range parts {
 		p, ok := raw.(obj)
 		if !ok {
-			return nil, false
+			return crossToolTurn{}
 		}
 		switch classifyGeminiPart(p) {
 		case partKindThought, partKindSigOnly:
@@ -1158,14 +1184,14 @@ func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
 		case partKindText:
 			txt, okTxt := p["text"].(string)
 			if !okTxt {
-				return nil, false
+				return crossToolTurn{}
 			}
 			textParts.WriteString(txt)
 		case partKindFunctionCall:
 			fc, _, _ := geminiPartFunctionCall(p)
 			name := canonicalCrossToolName(fc["name"])
 			if name == "" {
-				return nil, false
+				return crossToolTurn{}
 			}
 			var args any = obj{}
 			if rawArgs, exists := fc["args"]; !exists || rawArgs == nil {
@@ -1173,24 +1199,15 @@ func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
 			} else if m, okObj := rawArgs.(obj); okObj {
 				args = canonicalJSONValue(m)
 			} else {
-				return nil, false
+				return crossToolTurn{}
 			}
+			names = append(names, name)
 			callItems = append(callItems, obj{"k": "c", "n": name, "a": args})
 		default:
-			return nil, false
+			return crossToolTurn{}
 		}
 	}
-	if len(callItems) == 0 {
-		return nil, false
-	}
-	trimmed := strings.TrimSpace(textParts.String())
-	if trimmed != "" {
-		out := make([]obj, 0, 1+len(callItems))
-		out = append(out, obj{"k": "t", "t": trimmed})
-		out = append(out, callItems...)
-		return out, true
-	}
-	return callItems, true
+	return buildCrossToolTurn(callItems, names, textParts.String())
 }
 
 func computeCrossTurnKeys(callerKey, prevCrossSeq digest, items []obj) (nextCrossSeq, crossTurn digest) {
@@ -1905,6 +1922,27 @@ func stableGeminiParts(parts []any) []any {
 		out = append(out, c)
 	}
 	flushText()
+	// Sort contiguous parallel functionCall runs so clients/translators that reorder
+	// parallel calls within a turn still hit exact-prefix and byTurn replay caches.
+	for i := 0; i < len(out); {
+		m, ok := out[i].(obj)
+		if !ok || m["functionCall"] == nil {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(out) {
+			mj, okJ := out[j].(obj)
+			if !okJ || mj["functionCall"] == nil {
+				break
+			}
+			j++
+		}
+		if j-i > 1 {
+			sortCanonicalAnys(out[i:j])
+		}
+		i = j
+	}
 	return out
 }
 
@@ -2087,6 +2125,8 @@ type geminiReplayCandidate struct {
 	turnKey         digest
 	crossSeqKey     digest
 	crossTurnKey    digest
+	hasText         bool
+	textHash        digest
 	hasFunctionCall bool
 	canByTurn       bool
 	canReplay       bool
@@ -2147,11 +2187,14 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 				}
 			}
 		}
-		var cSeq, cTurn digest
+		var cSeq, cTurn, cTextHash digest
+		var cHasText bool
 		if hasFC {
-			if items, okItems := canonicalCrossToolItemsFromGemini(parts); okItems {
-				crossSeq, cTurn = computeCrossTurnKeys(callerKey, crossSeq, items)
+			if ct := canonicalCrossToolItemsFromGemini(parts); ct.ok {
+				crossSeq, cTurn = computeCrossTurnKeys(callerKey, crossSeq, ct.items)
 				cSeq = crossSeq
+				cHasText = ct.hasText
+				cTextHash = ct.textHash
 			}
 		}
 		canReplay := i+1 < len(contents) && len(stableParts) > 0
@@ -2167,6 +2210,8 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 			turnKey:         turnKey,
 			crossSeqKey:     cSeq,
 			crossTurnKey:    cTurn,
+			hasText:         cHasText,
+			textHash:        cTextHash,
 			hasFunctionCall: hasFC,
 			canByTurn:       canByTurn,
 			canReplay:       canReplay,
@@ -2340,14 +2385,12 @@ func lookupGeminiMatchesLocked(requestID, authID, model, requestedModel, fallbac
 		if !fallbackBlocked {
 			turnFreq = make(map[digest]int, len(plan.candidates))
 		}
-		if fallbackMode != fallbackModeOff || allowSharedPool {
-			crossTurnFreq = make(map[digest]int, len(plan.candidates))
-		}
+		crossTurnFreq = make(map[digest]int, len(plan.candidates))
 		for _, c := range plan.candidates {
 			if turnFreq != nil && c.canByTurn {
 				turnFreq[c.turnKey]++
 			}
-			if crossTurnFreq != nil && c.hasFunctionCall && c.crossTurnKey != (digest{}) {
+			if c.hasFunctionCall && c.crossTurnKey != (digest{}) {
 				crossTurnFreq[c.crossTurnKey]++
 			}
 		}
@@ -2420,11 +2463,11 @@ func lookupGeminiMatchesLocked(requestID, authID, model, requestedModel, fallbac
 				ok = false
 			}
 			if !ok && cand.hasFunctionCall && allowSharedPool {
-				if pv, pKey, pOK := lookupSharedPoolEntryLocked(plan.callerKey, cand.crossSeqKey, cand.crossTurnKey, authID, targetFormatGemini, model, requestedModel, crossTurnFreq[cand.crossTurnKey] <= 1, now); pOK {
+				if pv, pKey, pEvent, pOK, _, _ := lookupCrossEntryLocked(plan.callerKey, plan.scope, cand.crossSeqKey, cand.crossTurnKey, cand.hasText, cand.textHash, authID, targetFormatGemini, model, requestedModel, true, crossTurnFreq[cand.crossTurnKey] <= 1, fallbackBlocked, now); pOK {
 					if convRaw, convOK := convertSavedEntryForTarget(pv, targetFormatGemini); convOK {
 						v = pv
 						hitKey = pKey
-						hitEvent = "cache_hit_pool"
+						hitEvent = pEvent
 						candidateRaw = convRaw
 						ok = true
 					}
@@ -2864,7 +2907,7 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 					setGeminiPartSig(tc, sig)
 				}
 				savedTurn.LeadingThoughts = append(savedTurn.LeadingThoughts, tc)
-			} else if hasSig {
+			} else if hasSig && (!admissibleSig || sig != savedTurn.FirstFuncSig) {
 				lossy = true
 			}
 			continue
@@ -2909,7 +2952,7 @@ func extractGeminiTurnFromParts(parts []any) (savedTurn geminiSavedTurn, visible
 					savedTurn.FirstFuncSig = pendingSig
 				}
 				pendingSig = ""
-			} else if hasSig {
+			} else if hasSig && (!admissibleSig || sig != savedTurn.FirstFuncSig) {
 				lossy = true
 			}
 			visible = append(visible, p)
@@ -3308,6 +3351,7 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 	// - Tool turns chain byTurn over the FULL canonical conversation historyHash (P0-R01)
 	var raw []byte
 	var key, turnKey, crossSeqKey, crossTurnKey digest
+	meta := entryMeta{scope: scope}
 	isTruncated := strings.EqualFold(strings.TrimSpace(finishReason), "MAX_TOKENS")
 	canCacheTurn := !hasPartialArgs && !lossy && savedTurn.hasSignature() && len(visible) > 0
 	if savedTurn.HasFunctionCall && (savedTurn.FirstFuncSig == "" || isTruncated) {
@@ -3324,8 +3368,13 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 				turnKey = hash([]any{historyHash, visibleTurn})
 			}
 			if savedTurn.HasFunctionCall {
-				if items, okItems := canonicalCrossToolItemsFromGemini(visible); okItems {
-					crossSeqKey, crossTurnKey = computeCrossTurnKeys(callerKey, prevCrossSeq, items)
+				if ct := canonicalCrossToolItemsFromGemini(visible); ct.ok {
+					crossSeqKey, crossTurnKey = computeCrossTurnKeys(callerKey, prevCrossSeq, ct.items)
+					meta.capTools = ct.toolCount
+					meta.capHasText = ct.hasText
+					meta.capTextHash = ct.textHash
+					meta.capToolNamesHash = ct.toolNamesHash
+					meta.capToolArgsHash = ct.toolArgsHash
 				}
 			}
 			var err error
@@ -3359,5 +3408,5 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 		traceLocked(id, "provenance_recorded")
 		return
 	}
-	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatGemini, callerKey, key, turnKey, crossSeqKey, crossTurnKey, raw, savedDigests, exp, now)
+	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatGemini, callerKey, key, turnKey, crossSeqKey, crossTurnKey, meta, raw, savedDigests, exp, now)
 }

@@ -59,19 +59,34 @@ type attempt struct {
 	geminiSSE      *geminiStreamParser
 }
 
+type entryMeta struct {
+	scope            digest
+	capTools         int
+	capHasText       bool
+	capTextHash      digest
+	capToolNamesHash digest
+	capToolArgsHash  digest
+}
+
 type entry struct {
-	expires        time.Time
-	signed         []byte
-	sigDigests     []digest
-	seq            uint64
-	authID         string
-	model          string
-	requestedModel string
-	targetFormat   string
-	callerKey      digest
-	turnKey        digest
-	crossSeqKey    digest
-	crossTurnKey   digest
+	expires          time.Time
+	signed           []byte
+	sigDigests       []digest
+	seq              uint64
+	authID           string
+	model            string
+	requestedModel   string
+	targetFormat     string
+	callerKey        digest
+	scope            digest
+	turnKey          digest
+	crossSeqKey      digest
+	crossTurnKey     digest
+	capTools         int
+	capHasText       bool
+	capTextHash      digest
+	capToolNamesHash digest
+	capToolArgsHash  digest
 }
 
 type sentSigTrack struct {
@@ -1059,11 +1074,15 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 }
 
 type replayCandidate struct {
-	msgIdx       int
-	prefix       digest
-	turnKey      digest
-	crossSeqKey  digest
-	crossTurnKey digest
+	msgIdx        int
+	prefix        digest
+	turnKey       digest
+	crossSeqKey   digest
+	crossTurnKey  digest
+	hasText       bool
+	textHash      digest
+	toolNamesHash digest
+	toolArgsHash  digest
 }
 
 type replayPlan struct {
@@ -1128,19 +1147,28 @@ func prepareReplay(body obj, callerKey, exactScope, turnScope digest) replayPlan
 		keyMsg["content"] = stable(m["content"])
 		prefix = hash([]any{prefix, keyMsg})
 		if m["role"] == "assistant" {
-			var cSeq, cTurn digest
-			if items, okItems := canonicalCrossToolItemsFromClaude(m["content"]); okItems {
-				crossSeq, cTurn = computeCrossTurnKeys(callerKey, crossSeq, items)
+			var cSeq, cTurn, cTextHash, cNamesHash, cArgsHash digest
+			var cHasText bool
+			if ct := canonicalCrossToolItemsFromClaude(m["content"]); ct.ok {
+				crossSeq, cTurn = computeCrossTurnKeys(callerKey, crossSeq, ct.items)
 				cSeq = crossSeq
+				cHasText = ct.hasText
+				cTextHash = ct.textHash
+				cNamesHash = ct.toolNamesHash
+				cArgsHash = ct.toolArgsHash
 			}
 			if i+1 < len(msgs) && needsSignatureReplay(m["content"]) {
 				turnKey := hash([]any{turnScope, obj{"role": "assistant", "content": keyMsg["content"]}})
 				cands = append(cands, replayCandidate{
-					msgIdx:       i,
-					prefix:       prefix,
-					turnKey:      turnKey,
-					crossSeqKey:  cSeq,
-					crossTurnKey: cTurn,
+					msgIdx:        i,
+					prefix:        prefix,
+					turnKey:       turnKey,
+					crossSeqKey:   cSeq,
+					crossTurnKey:  cTurn,
+					hasText:       cHasText,
+					textHash:      cTextHash,
+					toolNamesHash: cNamesHash,
+					toolArgsHash:  cArgsHash,
 				})
 			}
 		}
@@ -1212,14 +1240,12 @@ func lookupReplayMatchesLocked(requestID, targetAuthID, targetModel, targetReqMo
 		if !fallbackBlocked {
 			turnFreq = make(map[digest]int, len(plan.candidates))
 		}
-		if allowCrossThoughts || allowSharedPool {
-			crossTurnFreq = make(map[digest]int, len(plan.candidates))
-		}
+		crossTurnFreq = make(map[digest]int, len(plan.candidates))
 		for _, c := range plan.candidates {
 			if turnFreq != nil {
 				turnFreq[c.turnKey]++
 			}
-			if crossTurnFreq != nil && c.crossTurnKey != (digest{}) {
+			if c.crossTurnKey != (digest{}) {
 				crossTurnFreq[c.crossTurnKey]++
 			}
 		}
@@ -1233,9 +1259,15 @@ func lookupReplayMatchesLocked(requestID, targetAuthID, targetModel, targetReqMo
 	lastMissIdx := -1
 	lastMissBlocks := 0
 	lastMissTools := 0
+	lastMissText := 0
+	lastMissByTurn := "none"
+	lastMissXSeq := "none"
+	lastMissXTurn := "none"
+	var lastMissNamesHash, lastMissArgsHash digest
 	for _, cand := range plan.candidates {
 		hitKey := cand.prefix
 		hitEvent := "cache_hit"
+		byTurnReason := "miss"
 		v, ok := saved[cand.prefix]
 		if ok && !now.Before(v.expires) {
 			deleteSavedLocked(cand.prefix)
@@ -1244,50 +1276,84 @@ func lookupReplayMatchesLocked(requestID, targetAuthID, targetModel, targetReqMo
 			}
 			ok = false
 		}
-		if !ok && !fallbackBlocked && turnFreq[cand.turnKey] <= 1 {
-			if slot, hasTurn := byTurn[cand.turnKey]; hasTurn {
+		if !ok {
+			if fallbackBlocked {
+				byTurnReason = "blocked"
+			} else if turnFreq[cand.turnKey] > 1 {
+				byTurnReason = "dup"
+			} else if slot, hasTurn := byTurn[cand.turnKey]; hasTurn {
 				if !now.Before(slot.expires) {
 					delete(byTurn, cand.turnKey)
-				} else if !slot.ambiguous && !slot.evicted {
-					if fv, fok := saved[slot.prefixKey]; fok {
-						if !now.Before(fv.expires) {
-							deleteSavedLocked(slot.prefixKey)
-							if recordMetrics {
-								traceLocked(requestID, "cache_expired")
-							}
-						} else {
-							v = fv
-							hitKey = slot.prefixKey
-							hitEvent = "cache_hit_turn"
-							ok = true
+					byTurnReason = "expired"
+				} else if slot.ambiguous {
+					byTurnReason = "ambig"
+				} else if slot.evicted {
+					byTurnReason = "evict"
+				} else if fv, fok := saved[slot.prefixKey]; fok {
+					if !now.Before(fv.expires) {
+						deleteSavedLocked(slot.prefixKey)
+						if recordMetrics {
+							traceLocked(requestID, "cache_expired")
 						}
+						byTurnReason = "expired"
 					} else {
-						delete(byTurn, cand.turnKey)
+						v = fv
+						hitKey = slot.prefixKey
+						hitEvent = "cache_hit_turn"
+						ok = true
 					}
+				} else {
+					delete(byTurn, cand.turnKey)
+					byTurnReason = "dangling"
 				}
 			}
 		}
 		if ok && v.targetFormat != "" && v.targetFormat != targetFormatClaude {
 			ok = false
+			byTurnReason = "fmt"
 		}
 		var restoredRaw []byte
+		xSeqReason := "skip"
+		xTurnReason := "skip"
 		if ok {
 			restoredRaw = v.signed
-		} else if allowSharedPool {
-			if pv, pKey, pOK := lookupSharedPoolEntryLocked(plan.callerKey, cand.crossSeqKey, cand.crossTurnKey, targetAuthID, targetFormatClaude, targetModel, targetReqModel, crossTurnFreq[cand.crossTurnKey] <= 1, now); pOK {
-				if convRaw, convOK := convertSavedEntryForTarget(pv, targetFormatClaude); convOK {
-					v = pv
-					hitKey = pKey
-					hitEvent = "cache_hit_pool"
-					restoredRaw = convRaw
-					ok = true
+		} else {
+			allowSameExactCross := !fallbackBlocked && turnFreq[cand.turnKey] <= 1 && crossTurnFreq[cand.crossTurnKey] <= 1
+			if allowSharedPool || allowSameExactCross {
+				if pv, pKey, pEvent, pOK, sr, tr := lookupCrossEntryLocked(plan.callerKey, plan.scope, cand.crossSeqKey, cand.crossTurnKey, cand.hasText, cand.textHash, targetAuthID, targetFormatClaude, targetModel, targetReqModel, allowSharedPool, crossTurnFreq[cand.crossTurnKey] <= 1, !allowSameExactCross, now); pOK {
+					if convRaw, convOK := convertSavedEntryForTarget(pv, targetFormatClaude); convOK {
+						v = pv
+						hitKey = pKey
+						hitEvent = pEvent
+						restoredRaw = convRaw
+						ok = true
+					} else {
+						xSeqReason = "conv_fail"
+						xTurnReason = "conv_fail"
+					}
+				} else {
+					xSeqReason = sr
+					xTurnReason = tr
 				}
+			} else {
+				xSeqReason = "dup"
+				xTurnReason = "dup"
 			}
 		}
 		if !ok {
 			miss = true
 			missCount++
 			lastMissIdx = cand.msgIdx
+			lastMissByTurn = byTurnReason
+			lastMissXSeq = xSeqReason
+			lastMissXTurn = xTurnReason
+			if cand.hasText {
+				lastMissText = 1
+			} else {
+				lastMissText = 0
+			}
+			lastMissNamesHash = cand.toolNamesHash
+			lastMissArgsHash = cand.toolArgsHash
 			if m, okM := plan.msgs[cand.msgIdx].(obj); okM {
 				if bs, okB := m["content"].([]any); okB {
 					lastMissBlocks = len(bs)
@@ -1392,8 +1458,21 @@ func lookupReplayMatchesLocked(requestID, targetAuthID, targetModel, targetReqMo
 		}
 	}
 	if miss && recordMetrics && diagnostics {
-		log.Printf("relay-signature-compat request=%s diag=claude_miss cands=%d hits=%d misses=%d last_miss_idx=%d last_miss_blocks=%d last_miss_tools=%d saved=%d",
-			requestDigestHex(requestID), len(plan.candidates), hitCount, missCount, lastMissIdx, lastMissBlocks, lastMissTools, len(saved))
+		callerSaved, matchNames, matchArgs := 0, 0, 0
+		for _, sv := range saved {
+			if sv.callerKey != plan.callerKey {
+				continue
+			}
+			callerSaved++
+			if lastMissNamesHash != (digest{}) && sv.capToolNamesHash == lastMissNamesHash {
+				matchNames++
+			}
+			if lastMissArgsHash != (digest{}) && sv.capToolArgsHash == lastMissArgsHash {
+				matchArgs++
+			}
+		}
+		log.Printf("relay-signature-compat request=%s diag=claude_miss cands=%d hits=%d misses=%d last_miss_idx=%d last_miss_blocks=%d last_miss_tools=%d last_miss_text=%d by_turn=%s xseq=%s xturn=%s caller_saved=%d match_names=%d match_args=%d pool=%t saved=%d",
+			requestDigestHex(requestID), len(plan.candidates), hitCount, missCount, lastMissIdx, lastMissBlocks, lastMissTools, lastMissText, lastMissByTurn, lastMissXSeq, lastMissXTurn, callerSaved, matchNames, matchArgs, allowSharedPool, len(saved))
 	}
 	return matched, crossThoughts, miss
 }
@@ -1585,6 +1664,48 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 		trace(requestID, "cross_protocol_fallback")
 	}
 	return out
+}
+
+func sortCanonicalAnys(items []any) {
+	if len(items) <= 1 {
+		return
+	}
+	type keyed struct {
+		key string
+		val any
+	}
+	ks := make([]keyed, len(items))
+	for i, item := range items {
+		b, _ := marshalJSONCompact(item)
+		ks[i] = keyed{key: string(b), val: item}
+	}
+	slices.SortStableFunc(ks, func(a, b keyed) int {
+		return strings.Compare(a.key, b.key)
+	})
+	for i, k := range ks {
+		items[i] = k.val
+	}
+}
+
+func sortCanonicalObjs(items []obj) {
+	if len(items) <= 1 {
+		return
+	}
+	type keyed struct {
+		key string
+		val obj
+	}
+	ks := make([]keyed, len(items))
+	for i, item := range items {
+		b, _ := marshalJSONCompact(item)
+		ks[i] = keyed{key: string(b), val: item}
+	}
+	slices.SortStableFunc(ks, func(a, b keyed) int {
+		return strings.Compare(a.key, b.key)
+	})
+	for i, k := range ks {
+		items[i] = k.val
+	}
 }
 
 func sanitizeClaudeToolIDCanonical(id string) string {
@@ -1793,6 +1914,7 @@ func stable(v any) any {
 			}
 			toolsOnly = append(toolsOnly, m)
 		}
+		sortCanonicalAnys(toolsOnly)
 		trimmed := strings.TrimSpace(textParts.String())
 		if trimmed != "" {
 			canon := make([]any, 0, 1+len(toolsOnly))
@@ -2099,8 +2221,14 @@ func finalizeCaptureWithAlias(id, authID, model, requestedModel string, callerKe
 	key := hash([]any{prefix, visibleMsg})
 	turnKey := hash([]any{scope, visibleMsg})
 	var crossSeqKey, crossTurnKey digest
-	if items, okItems := canonicalCrossToolItemsFromClaude(visible); okItems {
-		crossSeqKey, crossTurnKey = computeCrossTurnKeys(callerKey, prevCrossSeq, items)
+	meta := entryMeta{scope: scope}
+	if ct := canonicalCrossToolItemsFromClaude(visible); ct.ok {
+		crossSeqKey, crossTurnKey = computeCrossTurnKeys(callerKey, prevCrossSeq, ct.items)
+		meta.capTools = ct.toolCount
+		meta.capHasText = ct.hasText
+		meta.capTextHash = ct.textHash
+		meta.capToolNamesHash = ct.toolNamesHash
+		meta.capToolArgsHash = ct.toolArgsHash
 	}
 	raw, err := json.Marshal(signed)
 	if err != nil {
@@ -2123,7 +2251,7 @@ func finalizeCaptureWithAlias(id, authID, model, requestedModel string, callerKe
 	exp := now.Add(ttl)
 	provExp := now.Add(limit.effectiveProvenanceTTL())
 	recordSigOwnerWithAliasLocked(sigs, authID, targetFormatClaude, model, requestedModel, provExp, now)
-	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatClaude, callerKey, key, turnKey, crossSeqKey, crossTurnKey, raw, savedDigests, exp, now)
+	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatClaude, callerKey, key, turnKey, crossSeqKey, crossTurnKey, meta, raw, savedDigests, exp, now)
 }
 
 func refreshCrossSlotExpiryLocked(m map[digest]turnSlot, crossKey, hitKey digest, newExp time.Time) {
@@ -2191,52 +2319,81 @@ func entryHasRevokedDigestLocked(digests []digest, targetAuthID, targetFormat, t
 	return false
 }
 
-func lookupSharedPoolEntryFromMapLocked(m map[digest]turnSlot, crossKey, callerKey digest, targetAuthID, targetFormat, targetModel, targetReqModel string, now time.Time) (entry, digest, bool) {
+func lookupCrossEntryFromMapLocked(m map[digest]turnSlot, crossKey, callerKey, planScope digest, candHasText bool, candTextHash digest, targetAuthID, targetFormat, targetModel, targetReqModel string, allowSharedPool, fallbackBlocked bool, now time.Time) (entry, digest, string, bool, string) {
 	if crossKey == (digest{}) {
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "empty"
 	}
 	slot, ok := m[crossKey]
 	if !ok {
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "miss"
 	}
 	if !now.Before(slot.expires) {
 		delete(m, crossKey)
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "expired"
 	}
-	if slot.ambiguous || slot.evicted {
-		return entry{}, digest{}, false
+	if slot.ambiguous {
+		return entry{}, digest{}, "", false, "ambig"
+	}
+	if slot.evicted {
+		return entry{}, digest{}, "", false, "evict"
 	}
 	v, ok := saved[slot.prefixKey]
 	if !ok {
 		delete(m, crossKey)
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "dangling"
 	}
 	if !now.Before(v.expires) {
 		deleteSavedLocked(slot.prefixKey)
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "expired"
 	}
-	if v.callerKey != callerKey || !matchesRequestWithAliasesLocked(rules, v.authID, v.model, v.requestedModel) {
-		return entry{}, digest{}, false
+	if v.callerKey != callerKey {
+		return entry{}, digest{}, "", false, "caller"
 	}
-	if !sameSharedPoolLocked(targetAuthID, targetModel, targetReqModel, v.authID, v.model, v.requestedModel) {
-		return entry{}, digest{}, false
+	if !matchesRequestWithAliasesLocked(rules, v.authID, v.model, v.requestedModel) {
+		return entry{}, digest{}, "", false, "rule"
+	}
+	// Preserve tamper resistance: if both captured turn and replayed candidate carry
+	// visible text, require exact match; only allow omitted commentary text (candHasText == false).
+	if candHasText && v.capHasText && candTextHash != v.capTextHash {
+		return entry{}, digest{}, "", false, "text_diff"
+	}
+	srcFmt := v.targetFormat
+	if srcFmt == "" {
+		srcFmt = targetFormatClaude
+	}
+	sameExact := v.authID == targetAuthID && srcFmt == targetFormat && v.model == targetModel
+	hitEvent := ""
+	if sameExact && v.scope == planScope && !fallbackBlocked {
+		hitEvent = "cache_hit_turn"
+	} else if allowSharedPool && sameSharedPoolLocked(targetAuthID, targetModel, targetReqModel, v.authID, v.model, v.requestedModel) {
+		hitEvent = "cache_hit_pool"
+	} else if !allowSharedPool {
+		if sameExact {
+			return entry{}, digest{}, "", false, "scope"
+		}
+		return entry{}, digest{}, "", false, "pool_off"
+	} else {
+		return entry{}, digest{}, "", false, "pool_no"
 	}
 	if entryHasRevokedDigestLocked(v.sigDigests, targetAuthID, targetFormat, targetModel, targetReqModel, now) {
-		return entry{}, digest{}, false
+		return entry{}, digest{}, "", false, "revoked"
 	}
-	return v, slot.prefixKey, true
+	return v, slot.prefixKey, hitEvent, true, "hit"
 }
 
-func lookupSharedPoolEntryLocked(callerKey, crossSeqKey, crossTurnKey digest, targetAuthID, targetFormat, targetModel, targetReqModel string, allowByTurn bool, now time.Time) (entry, digest, bool) {
-	if v, key, ok := lookupSharedPoolEntryFromMapLocked(byCrossSeq, crossSeqKey, callerKey, targetAuthID, targetFormat, targetModel, targetReqModel, now); ok {
-		return v, key, true
+func lookupCrossEntryLocked(callerKey, planScope, crossSeqKey, crossTurnKey digest, candHasText bool, candTextHash digest, targetAuthID, targetFormat, targetModel, targetReqModel string, allowSharedPool, allowByTurn, fallbackBlocked bool, now time.Time) (entry, digest, string, bool, string, string) {
+	v, key, ev, ok, seqReason := lookupCrossEntryFromMapLocked(byCrossSeq, crossSeqKey, callerKey, planScope, candHasText, candTextHash, targetAuthID, targetFormat, targetModel, targetReqModel, allowSharedPool, fallbackBlocked, now)
+	if ok {
+		return v, key, ev, true, seqReason, "skip"
 	}
-	if allowByTurn {
-		if v, key, ok := lookupSharedPoolEntryFromMapLocked(byCrossTurn, crossTurnKey, callerKey, targetAuthID, targetFormat, targetModel, targetReqModel, now); ok {
-			return v, key, true
-		}
+	if !allowByTurn {
+		return entry{}, digest{}, "", false, seqReason, "dup"
 	}
-	return entry{}, digest{}, false
+	v, key, ev, ok, turnReason := lookupCrossEntryFromMapLocked(byCrossTurn, crossTurnKey, callerKey, planScope, candHasText, candTextHash, targetAuthID, targetFormat, targetModel, targetReqModel, allowSharedPool, fallbackBlocked, now)
+	if ok {
+		return v, key, ev, true, seqReason, turnReason
+	}
+	return entry{}, digest{}, "", false, seqReason, turnReason
 }
 
 // convertSavedEntryForTarget losslessly adapts a shared-pool cached signature entry
@@ -2396,7 +2553,7 @@ func lookupCrossChannelThoughtsLocked(callerKey, crossSeqKey, crossTurnKey diges
 	return nil, 0
 }
 
-func storeSavedEntryLocked(id, authID, model, requestedModel, targetFormat string, callerKey, key, turnKey, crossSeqKey, crossTurnKey digest, raw []byte, digests []digest, exp, now time.Time) {
+func storeSavedEntryLocked(id, authID, model, requestedModel, targetFormat string, callerKey, key, turnKey, crossSeqKey, crossTurnKey digest, meta entryMeta, raw []byte, digests []digest, exp, now time.Time) {
 	hasTurnKey := turnKey != (digest{})
 	var existingSlot turnSlot
 	var hasTurnSlot bool
@@ -2424,17 +2581,23 @@ func storeSavedEntryLocked(id, authID, model, requestedModel, targetFormat strin
 		return
 	}
 	nextEntry := entry{
-		expires:        exp,
-		signed:         raw,
-		sigDigests:     digests,
-		authID:         authID,
-		model:          model,
-		requestedModel: requestedModel,
-		targetFormat:   targetFormat,
-		callerKey:      callerKey,
-		turnKey:        turnKey,
-		crossSeqKey:    crossSeqKey,
-		crossTurnKey:   crossTurnKey,
+		expires:          exp,
+		signed:           raw,
+		sigDigests:       digests,
+		authID:           authID,
+		model:            model,
+		requestedModel:   requestedModel,
+		targetFormat:     targetFormat,
+		callerKey:        callerKey,
+		scope:            meta.scope,
+		turnKey:          turnKey,
+		crossSeqKey:      crossSeqKey,
+		crossTurnKey:     crossTurnKey,
+		capTools:         meta.capTools,
+		capHasText:       meta.capHasText,
+		capTextHash:      meta.capTextHash,
+		capToolNamesHash: meta.capToolNamesHash,
+		capToolArgsHash:  meta.capToolArgsHash,
 	}
 	entrySize := nextEntry.retainedBytes()
 	if entrySize > retainedBudget {
@@ -2819,7 +2982,11 @@ func (p *sseParser) processLine(line []byte, available int) (done, aborted, budg
 				if !decode(p.input.Bytes(), &args) || args == nil {
 					return false, true, false
 				}
-				p.block["input"] = args
+				if len(args) > 0 {
+					p.block["input"] = args
+				} else if origIn, okOrig := p.block["input"].(obj); !okOrig || len(origIn) == 0 {
+					p.block["input"] = args
+				}
 				p.parsedBytes += p.input.Len()
 			} else if rawInput, exists := p.block["input"]; !exists || rawInput == nil {
 				p.block["input"] = obj{}
