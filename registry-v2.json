@@ -329,8 +329,8 @@
       "name": "Cursor OAuth",
       "description": "Cursor OAuth credentials provider and executor plugin for CLIProxyAPI with thinking stream, constraint injection, and official brand assets.",
       "author": "kilolonion",
-      "version": "0.6.3",
-      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+      "version": "0.6.4",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cursor-oauth/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth",
       "license": "MIT",
@@ -347,44 +347,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_linux_amd64.zip",
-            "sha256": "8f7980abc458347781a6419ad5348ce155b3f82daaa4aa9ebfd08ecbf3056798",
-            "size": 8168163
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_linux_amd64.zip",
+            "sha256": "9dfb01f916c2a494537b4b301194191efd4112dda5b79dbf2ddb29e4a77cff1f",
+            "size": 8169176
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_linux_arm64.zip",
-            "sha256": "e27bd14e883058f6639b032be64022c3ccf725376e619d02bd981fa04136ee00",
-            "size": 7417780
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_linux_arm64.zip",
+            "sha256": "6306f14335c16f8cdce241858b59855e1c9a9af5b173104618e7b206230b7acf",
+            "size": 7418072
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_darwin_amd64.zip",
-            "sha256": "b3ffa7652dace198d9f25cb7d7dfcae41106ea48d0a9e26d875f101a39f11edf",
-            "size": 4489703
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_darwin_amd64.zip",
+            "sha256": "bda670c6e190f6023c27bd67a1f77644956a597de6d5d15def5ecbb9b03f0f95",
+            "size": 4490482
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_darwin_arm64.zip",
-            "sha256": "fb8ea724ee48c7a2415038134deef6537ac3ffd646950ef83980ff96829d2f87",
-            "size": 4140034
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_darwin_arm64.zip",
+            "sha256": "c67a934ed159b0704de61c631806b5198ed443e4a58fb1cd42a51072fe83d25c",
+            "size": 4140765
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_windows_amd64.zip",
-            "sha256": "5874a1a8bf626d145ec8d91dffe8a80ae18b0200b61d1a1e38c301c216bfc84c",
-            "size": 7954548
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_windows_amd64.zip",
+            "sha256": "36149908d18fda935ddc5e3492592941cac056b97cb4d63acc07009e035639d1",
+            "size": 7955610
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.3/cursor-oauth_0.6.3_windows_arm64.zip",
-            "sha256": "3aa02cf89a0ae43e056dcf1f1396682553e30ea9265d14ff65028f392a9f3cbe",
-            "size": 7172055
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_windows_arm64.zip",
+            "sha256": "f6ac6a9dc6c629b301a9c371655377baca757cf0b8b13851840ae6948d9cc93b",
+            "size": 7173400
           }
         ]
       }
