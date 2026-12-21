@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-`anthropic-relay-compat`（当前版本 `v0.3.5` 实验版）是一个面向 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) `v8.1.27+`（插件 SDK Schema v13，不适用于 CPA v7）的跨协议思考签名恢复与缓存插件。
+`anthropic-relay-compat`（当前版本 `v0.3.6` 实验版）是一个面向 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) `v8.1.27+`（插件 SDK Schema v13，不适用于 CPA v7）的跨协议思考签名恢复与缓存插件。
 
 针对在工具调用多轮续传时剥离原始 Anthropic `thinking` 签名的下游客户端，本插件按 CPA 调度后的 `selected_auth_index` 与实际上游模型进行精确/通配匹配，在内存中临时采集并自动补回原始签名块。只要上游目标协议为 Anthropic Messages（`claude`），无论下游客户端是 **Claude、OpenAI Chat Completions、OpenAI Responses 还是 Gemini**（流式或非流式），均可无缝生效；非 Anthropic 上游请求将静默旁路。
 
@@ -84,7 +84,7 @@ curl -X POST http://localhost:8317/v0/management/plugin-store/anthropic-relay-co
 从 [GitHub Releases](https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases) 下载对应平台 ZIP，将动态库放入 CPA 插件目录：
 
 ```text
-plugins/<os>/<arch>/anthropic-relay-compat-v0.3.5.{so|dylib|dll}
+plugins/<os>/<arch>/anthropic-relay-compat-v0.3.6.{so|dylib|dll}
 ```
 
 安装或升级后请重启 CPA 进程，已加载的动态库不会热替换。
@@ -146,7 +146,7 @@ plugins:
 
 ```bash
 go test -race ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.5.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.6.so .
 ```
 
 ## 许可证与致谢

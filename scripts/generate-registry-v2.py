@@ -94,9 +94,29 @@ def fetch_json(url: str) -> dict[str, Any]:
 def github_repo_parts(repository: str) -> tuple[str, str]:
     parsed = urllib.parse.urlparse(repository.strip())
     parts = [part for part in parsed.path.split("/") if part]
-    if parsed.scheme != "https" or parsed.netloc != "github.com" or len(parts) != 2:
-        raise ValueError(f"repository must be https://github.com/{{owner}}/{{repo}}: {repository!r}")
-    return parts[0], parts[1]
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc != "github.com"
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            f"repository must be https://github.com/{{owner}}/{{repo}}[/tree/{{ref}}[/{{path}}]]: {repository!r}"
+        )
+    if len(parts) == 2:
+        pass
+    elif len(parts) >= 4 and parts[2] == "tree":
+        pass
+    else:
+        raise ValueError(
+            f"repository must be https://github.com/{{owner}}/{{repo}}[/tree/{{ref}}[/{{path}}]]: {repository!r}"
+        )
+    owner, repo = parts[0], parts[1]
+    if repo.endswith(".git"):
+        raise ValueError(
+            f"repository must not end with .git: {repository!r}"
+        )
+    return owner, repo
 
 
 def normalize_version(version: str) -> str:
@@ -213,6 +233,8 @@ def direct_artifacts(
     if not repository:
         raise ValueError(f"{plugin_id}: repository is required to discover release assets")
 
+    owner, repo = github_repo_parts(repository)
+    repo_root = f"https://github.com/{owner}/{repo}"
     release, resolved_tag = release_for(repository, plugin_id, version)
     checksums = checksum_map_from_release(release)
     pattern = re.compile(
@@ -234,7 +256,7 @@ def direct_artifacts(
             version=version,
             goos=goos,
             goarch=goarch,
-            repository=repository,
+            repository=repo_root,
         ) or str(asset.get("browser_download_url") or asset.get("url") or "").strip()
         if not url:
             raise ValueError(f"{plugin_id}: asset {name} missing download URL")
