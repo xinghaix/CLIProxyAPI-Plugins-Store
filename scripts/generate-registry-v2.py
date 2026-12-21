@@ -17,8 +17,15 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+SCOPED_TAG_RE = re.compile(r"^(.+)-v([0-9]+\.[0-9]+\.[0-9]+(?:\+[0-9A-Za-z.-]+)?)$")
+
+
+class ReleaseNotReadyError(ValueError):
+    """Raised when a plugin's target release or required platform artifacts are not yet published."""
 
 DEFAULT_PLATFORMS: tuple[tuple[str, str], ...] = (
     ("linux", "amd64"),
@@ -160,7 +167,7 @@ def release_for(repository: str, plugin_id: str, version: str) -> tuple[dict[str
         release = fetch_json_optional(url)
         if release is not None:
             return release, tag
-    raise ValueError(
+    raise ReleaseNotReadyError(
         f"{plugin_id}: no GitHub release found for version {version} "
         f"(tried tags: {', '.join(candidates)})"
     )
@@ -271,13 +278,13 @@ def direct_artifacts(
         )
 
     if not artifacts:
-        raise ValueError(f"{plugin_id}: no release assets found for version {version}")
+        raise ReleaseNotReadyError(f"{plugin_id}: no release assets found for version {version}")
 
     found = {(item["goos"], item["goarch"]) for item in artifacts}
     missing = sorted(required_platforms - found)
     if missing:
         formatted = ", ".join(f"{goos}/{goarch}" for goos, goarch in missing)
-        raise ValueError(f"{plugin_id}: missing required artifacts for {formatted}")
+        raise ReleaseNotReadyError(f"{plugin_id}: missing required artifacts for {formatted}")
 
     order = {platform: index for index, platform in enumerate(DEFAULT_PLATFORMS)}
     artifacts.sort(key=lambda item: (order.get((item["goos"], item["goarch"]), 999), item["goos"], item["goarch"]))
@@ -300,19 +307,115 @@ def convert_plugin(
     return converted
 
 
+def plugin_id_from_tag(tag: str) -> str:
+    match = SCOPED_TAG_RE.match(tag.strip())
+    return match.group(1) if match else ""
+
+
+def split_plugin_ids(values: list[str] | None) -> set[str]:
+    out: set[str] = set()
+    for raw in values or []:
+        for token in re.split(r"[\s,]+", raw.strip()):
+            if token:
+                out.add(token)
+    return out
+
+
+def resolve_required_plugins(
+    cli_values: list[str] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> set[str]:
+    env_map = os.environ if env is None else env
+    required = split_plugin_ids(cli_values)
+    if required:
+        return required
+    env_required = env_map.get("REQUIRE_PLUGINS", "").strip()
+    if env_required:
+        return split_plugin_ids([env_required])
+    if env_map.get("GITHUB_ACTIONS", "").strip().lower() == "true":
+        for key in ("TAG", "GITHUB_REF_NAME"):
+            pid = plugin_id_from_tag(env_map.get(key, ""))
+            if pid:
+                return {pid}
+    return set()
+
+
+def load_fallback_plugins(fallback_registry: Path | None) -> dict[str, dict[str, Any]]:
+    if fallback_registry is None or not fallback_registry.exists():
+        return {}
+    data = json.loads(fallback_registry.read_text(encoding="utf-8"))
+    out: dict[str, dict[str, Any]] = {}
+    for item in data.get("plugins", []):
+        if not isinstance(item, dict):
+            continue
+        plugin_id = str(item.get("id") or "").strip()
+        if plugin_id:
+            out[plugin_id] = item
+    return out
+
+
 def generate(
     source: Path,
     required_platforms: set[tuple[str, str]],
     artifact_url_template: str = "",
+    *,
+    fallback_registry: Path | None = None,
+    required_plugins: set[str] | None = None,
 ) -> dict[str, Any]:
     registry = json.loads(source.read_text(encoding="utf-8"))
+    required = set(required_plugins or ())
+    fallback_enabled = fallback_registry is not None
+    fallback_by_id = load_fallback_plugins(fallback_registry) if fallback_enabled else {}
+
+    plugins_out: list[dict[str, Any]] = []
+    for plugin in registry.get("plugins", []):
+        plugin_id = str(plugin.get("id") or "").strip()
+        target_version = normalize_version(str(plugin.get("version") or ""))
+        try:
+            plugins_out.append(convert_plugin(plugin, required_platforms, artifact_url_template))
+        except ReleaseNotReadyError as exc:
+            if not fallback_enabled or plugin_id in required:
+                raise
+            fallback = fallback_by_id.get(plugin_id)
+            fallback_version = (
+                normalize_version(str(fallback.get("version") or "")) if fallback else ""
+            )
+            if fallback and fallback_version and fallback_version != target_version:
+                print(
+                    f"WARNING: {plugin_id} v{target_version} release not ready ({exc}); "
+                    f"keeping published v{fallback_version} from {fallback_registry}",
+                    file=sys.stderr,
+                )
+                plugins_out.append(convert_plugin(fallback, required_platforms, artifact_url_template))
+                continue
+            if required:
+                print(
+                    f"WARNING: {plugin_id} v{target_version} release not ready ({exc}) "
+                    f"and no prior fallback entry in {fallback_registry}; omitting unreleased plugin",
+                    file=sys.stderr,
+                )
+                continue
+            raise
+
     return {
         "schema_version": 2,
-        "plugins": [
-            convert_plugin(plugin, required_platforms, artifact_url_template)
-            for plugin in registry.get("plugins", [])
-        ],
+        "plugins": plugins_out,
     }
+
+
+def resolve_fallback_registry(
+    args: argparse.Namespace,
+    env: Mapping[str, str] | None = None,
+) -> Path | None:
+    if args.strict:
+        return None
+    if args.fallback_registry is not None:
+        raw = args.fallback_registry.strip()
+        return Path(raw) if raw else None
+    env_map = os.environ if env is None else env
+    if not args.check and env_map.get("GITHUB_ACTIONS", "").strip().lower() == "true":
+        return Path("registry-v2.json")
+    return None
 
 
 def main() -> int:
@@ -332,13 +435,44 @@ def main() -> int:
         action="store_true",
         help="do not require the standard six GOOS/GOARCH artifacts",
     )
+    parser.add_argument(
+        "--fallback-registry",
+        default=None,
+        help=(
+            "optional existing schema v2 registry used to preserve unrelated plugins whose "
+            "target release is not published yet (pass '' to disable; defaults to "
+            "registry-v2.json inside GitHub Actions unless --strict or --check is set)"
+        ),
+    )
+    parser.add_argument(
+        "--require-plugin",
+        action="append",
+        default=[],
+        help=(
+            "plugin ID that must resolve to its declared plugins.json version and cannot fall "
+            "back (repeatable; auto-detected from TAG/GITHUB_REF_NAME in GitHub Actions)"
+        ),
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail if any plugin in plugins.json lacks a complete release for its declared version",
+    )
     parser.add_argument("--check", action="store_true", help="fail if output is not already up to date")
     args = parser.parse_args()
 
     required_platforms = set() if args.allow_missing_platforms else set(DEFAULT_PLATFORMS)
     source = Path(args.source)
     output = Path(args.output)
-    generated = generate(source, required_platforms, args.artifact_url_template)
+    fallback_registry = resolve_fallback_registry(args)
+    required_plugins = resolve_required_plugins(args.require_plugin)
+    generated = generate(
+        source,
+        required_platforms,
+        args.artifact_url_template,
+        fallback_registry=fallback_registry,
+        required_plugins=required_plugins,
+    )
     content = json.dumps(generated, ensure_ascii=False, indent=2) + "\n"
 
     if args.check:
