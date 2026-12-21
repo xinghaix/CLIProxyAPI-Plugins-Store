@@ -1,0 +1,694 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+// TestFailoverFromGeminiToClaudeGeminiRelayInjectsBypassSentinel reproduces the production
+// deadlock when a conversation mixes a Gemini-protocol channel ("gemini-relay") and an
+// Anthropic-protocol Gemini relay ("claude-relay", e.g. gemini-4-neon-cc-format aliased
+// as gemini-4-neon):
+//  1. Turn 1 executes on claude-relay (ToFormat="claude") -> captures native Claude thinking+sig.
+//  2. Turn 2 executes on gemini-relay (ToFormat="gemini") -> captures native Gemini sig for
+//     mcp__edge_hunt__switch_vision_analyze.
+//  3. Turn 3 tries gemini-relay first (same RequestID), which times out with HTTP 524, and
+//     CPA fails over the SAME RequestID to claude-relay (ToFormat="claude").
+//     Turn 1 must restore its native Claude signature, AND Turn 2 (which missed claude-relay's
+//     cache because it ran on gemini-relay) MUST receive a leading bypass thinking block
+//     ("skip_thought_signature_validator") instead of being sent upstream unsigned.
+//  4. Turn 4 continues on claude-relay and MUST hit exact-prefix cache for Turn 3's response!
+func TestFailoverFromGeminiToClaudeGeminiRelayInjectsBypassSentinel(t *testing.T) {
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [claude-relay, gemini-relay]
+   models: ['gemini-4-*']`)
+
+	extractBridgedToolDesc := func(t *testing.T, tagged []byte) string {
+		t.Helper()
+		var parsed struct {
+			Tools []struct {
+				Function struct {
+					Description string `json:"description"`
+				} `json:"function"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(tagged, &parsed); err != nil || len(parsed.Tools) == 0 {
+			t.Fatalf("failed to parse bridged openai request: %v (%s)", err, tagged)
+		}
+		raw, _ := json.Marshal(parsed.Tools[0].Function.Description)
+		return string(raw)
+	}
+
+	// --- Turn 1: OpenAI client -> claude-relay (aliased gemini-4-neon -> gemini-4-neon-cc-format) ---
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "prod-t1-claude",
+		CallerScope:    "sk-BdP-uAB1",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-relay"},
+		Body: []byte(`{
+			"tools":[{"type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","description":"vision tool","parameters":{"type":"object"}}}],
+			"messages":[{"role":"user","content":"inspect page"}]
+		}`),
+	}
+	tagged1 := after(req1)
+	desc1 := extractBridgedToolDesc(t, tagged1)
+	_ = normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "claude",
+		Model:      "gemini-4-neon-cc-format",
+		Body: []byte(`{
+			"tools":[{"name":"mcp__edge_hunt__switch_vision_analyze","description":` + desc1 + `,"input_schema":{"type":"object"}}],
+			"messages":[{"role":"user","content":[{"type":"text","text":"inspect page"}]}]
+		}`),
+	})
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1 thought"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"claude-relay-native-sig-t1"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"step\":1}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
+	} {
+		raw, _ := json.Marshal(pluginapi.ResponseTransformRequest{
+			FromFormat:      "claude",
+			ToFormat:        "openai",
+			Model:           "gemini-4-neon-cc-format",
+			Stream:          true,
+			OriginalRequest: tagged1,
+			Body:            []byte("data: " + ev),
+		})
+		if err := observeRaw(raw); err != nil {
+			t.Fatalf("observe turn 1 failed: %v", err)
+		}
+	}
+	completeRequest("prod-t1-claude")
+
+	// --- Turn 2 (15:02:36 b9249b54a291): OpenAI client -> gemini-relay (ToFormat="gemini") ---
+	gemSigT2 := fakeGeminiSig("vision-pos-116")
+	req2 := pluginapi.RequestInterceptRequest{
+		RequestID:      "prod-t2-gemini",
+		CallerScope:    "sk-BdP-uAB1",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "gemini",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "gemini-relay"},
+		Body: []byte(`{
+			"tools":[{"type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","description":"vision tool","parameters":{"type":"object"}}}],
+			"messages":[
+				{"role":"user","content":"inspect page"},
+				{"role":"assistant","tool_calls":[{"id":"call_t1","type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","arguments":"{\"step\":1}"}}]},
+				{"role":"tool","tool_call_id":"call_t1","content":"step1 ok"},
+				{"role":"user","content":"now analyze switch"}
+			]
+		}`),
+	}
+	tagged2 := after(req2)
+	desc2 := extractBridgedToolDesc(t, tagged2)
+	norm2Gem := normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "gemini",
+		Model:      "gemini-4-neon",
+		Body: []byte(`{
+			"tools":[{"functionDeclarations":[{"name":"mcp__edge_hunt__switch_vision_analyze","description":` + desc2 + `,"parametersJsonSchema":{"type":"object"}}]}],
+			"contents":[
+				{"role":"user","parts":[{"text":"inspect page"}]},
+				{"role":"model","parts":[{"thoughtSignature":"skip_thought_signature_validator","functionCall":{"id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","args":{"step":1}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","response":{"result":"step1 ok"}}}]},
+				{"role":"user","parts":[{"text":"now analyze switch"}]}
+			]
+		}`),
+	})
+	// Switching CLAUDE -> GEMINI must migrate Turn 1's thinking text ("step 1 thought") WITHOUT leaking claude-relay-native-sig-t1!
+	if !bytes.Contains(norm2Gem, []byte(`"step 1 thought"`)) || bytes.Contains(norm2Gem, []byte("claude-relay-native-sig-t1")) {
+		t.Fatalf("expected CLAUDE -> GEMINI switch to preserve Turn 1 thinking text without foreign signature, got: %s", norm2Gem)
+	}
+	for _, frame := range [][]byte{
+		[]byte(`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"analyzing vision"},{"functionCall":{"name":"mcp__edge_hunt__switch_vision_analyze","args":{"step":2}},"thoughtSignature":"` + gemSigT2 + `"}]},"finishReason":"STOP"}]}`),
+		[]byte(`[DONE]`),
+	} {
+		raw, _ := json.Marshal(pluginapi.ResponseTransformRequest{
+			FromFormat:      "gemini",
+			ToFormat:        "openai",
+			Model:           "gemini-4-neon",
+			Stream:          true,
+			OriginalRequest: tagged2,
+			Body:            frame,
+		})
+		if err := observeRaw(raw); err != nil {
+			t.Fatalf("observe turn 2 failed: %v", err)
+		}
+	}
+	completeRequest("prod-t2-gemini")
+
+	// --- Turn 3a (15:02:55 8eb13a5e45a7): First attempt hits gemini-relay, which hangs and 524s ---
+	oaiTurn3Body := []byte(`{
+		"tools":[{"type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","description":"vision tool","parameters":{"type":"object"}}}],
+		"messages":[
+			{"role":"user","content":"inspect page"},
+			{"role":"assistant","tool_calls":[{"id":"call_t1","type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","arguments":"{\"step\":1}"}}]},
+			{"role":"tool","tool_call_id":"call_t1","content":"step1 ok"},
+			{"role":"user","content":"now analyze switch"},
+			{"role":"assistant","tool_calls":[{"id":"call_116","type":"function","function":{"name":"mcp__edge_hunt__switch_vision_analyze","arguments":"{\"step\":2}"}}]},
+			{"role":"tool","tool_call_id":"call_116","content":"vision analysis result"}
+		]
+	}`)
+	req3Gem := pluginapi.RequestInterceptRequest{
+		RequestID:      "prod-t3-failover",
+		CallerScope:    "sk-BdP-uAB1",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "gemini",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "gemini-relay"},
+		Body:           oaiTurn3Body,
+	}
+	tagged3Gem := after(req3Gem)
+	desc3Gem := extractBridgedToolDesc(t, tagged3Gem)
+	norm3Gem := normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "gemini",
+		Model:      "gemini-4-neon",
+		Body: []byte(`{
+			"tools":[{"functionDeclarations":[{"name":"mcp__edge_hunt__switch_vision_analyze","description":` + desc3Gem + `,"parametersJsonSchema":{"type":"object"}}]}],
+			"contents":[
+				{"role":"user","parts":[{"text":"inspect page"}]},
+				{"role":"model","parts":[{"thoughtSignature":"skip_thought_signature_validator","functionCall":{"id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","args":{"step":1}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","response":{"result":"step1 ok"}}}]},
+				{"role":"user","parts":[{"text":"now analyze switch"}]},
+				{"role":"model","parts":[{"thoughtSignature":"skip_thought_signature_validator","functionCall":{"id":"call_116","name":"mcp__edge_hunt__switch_vision_analyze","args":{"step":2}}}]},
+				{"role":"user","parts":[{"functionResponse":{"id":"call_116","name":"mcp__edge_hunt__switch_vision_analyze","response":{"result":"vision analysis result"}}}]}
+			]
+		}`),
+	})
+	if !bytes.Contains(norm3Gem, []byte(gemSigT2)) {
+		t.Fatalf("expected gemini-relay attempt to restore gemSigT2, got: %s", norm3Gem)
+	}
+
+	// --- Turn 3b (15:07:57 8eb13a5e45a7): gemini-relay failed with HTTP 524; CPA fails over SAME RequestID to claude-relay! ---
+	req3Claude := pluginapi.RequestInterceptRequest{
+		RequestID:      "prod-t3-failover",
+		CallerScope:    "sk-BdP-uAB1",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "openai",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-relay"},
+		Body:           oaiTurn3Body,
+	}
+	tagged3Claude := after(req3Claude)
+	desc3Claude := extractBridgedToolDesc(t, tagged3Claude)
+	norm3Claude := normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "claude",
+		Model:      "gemini-4-neon-cc-format",
+		Body: []byte(`{
+			"tools":[{"name":"mcp__edge_hunt__switch_vision_analyze","description":` + desc3Claude + `,"input_schema":{"type":"object"}}],
+			"messages":[
+				{"role":"user","content":[{"type":"text","text":"inspect page"}]},
+				{"role":"assistant","content":[{"type":"tool_use","id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","input":{"step":1}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_t1","content":"step1 ok"}]},
+				{"role":"user","content":[{"type":"text","text":"now analyze switch"}]},
+				{"role":"assistant","content":[{"type":"tool_use","id":"call_116","name":"mcp__edge_hunt__switch_vision_analyze","input":{"step":2}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_116","content":"vision analysis result"}]}
+			]
+		}`),
+	})
+
+	var claudeOut struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []obj  `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(norm3Claude, &claudeOut); err != nil {
+		t.Fatalf("decode normalized claude failover request: %v", err)
+	}
+	if len(claudeOut.Messages[1].Content) < 2 || claudeOut.Messages[1].Content[0]["signature"] != "claude-relay-native-sig-t1" {
+		t.Fatalf("expected messages[1] to restore claude-relay-native-sig-t1, got: %#v", claudeOut.Messages[1].Content)
+	}
+	if len(claudeOut.Messages[4].Content) < 2 ||
+		claudeOut.Messages[4].Content[0]["type"] != "thinking" ||
+		claudeOut.Messages[4].Content[0]["signature"] != geminiBypassSentinel ||
+		claudeOut.Messages[4].Content[0]["thinking"] != "analyzing vision" {
+		t.Fatalf("expected missed Gemini-backed Claude tool_use turn (position 116) to preserve thinking %q with %q sentinel, got: %#v",
+			"analyzing vision", geminiBypassSentinel, claudeOut.Messages[4].Content)
+	}
+	if bytes.Contains(norm3Claude, []byte(gemSigT2)) {
+		t.Fatalf("foreign Gemini cryptographic signature must never leak onto Claude relay: %s", norm3Claude)
+	}
+
+	// --- Turn 3b succeeds on claude-relay and captures a new native Claude signature for Turn 3! ---
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"turn 3 recovered"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"claude-relay-native-sig-t3"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_118","name":"mcp__edge_hunt__switch_vision_analyze","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"step\":3}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_stop"}`,
+	} {
+		raw, _ := json.Marshal(pluginapi.ResponseTransformRequest{
+			FromFormat:      "claude",
+			ToFormat:        "openai",
+			Model:           "gemini-4-neon-cc-format",
+			Stream:          true,
+			OriginalRequest: tagged3Claude,
+			Body:            []byte("data: " + ev),
+		})
+		if err := observeRaw(raw); err != nil {
+			t.Fatalf("observe turn 3 failed: %v", err)
+		}
+	}
+	completeRequest("prod-t3-failover")
+
+	// --- Turn 4: Continue on claude-relay; Turn 1 & Turn 3 must BOTH hit exact-prefix cache, and Turn 2 keeps sentinel! ---
+	req4 := req3Claude
+	req4.RequestID = "prod-t4-claude"
+	tagged4 := after(req4)
+	desc4 := extractBridgedToolDesc(t, tagged4)
+	norm4 := normalize(pluginapi.RequestTransformRequest{
+		FromFormat: "openai",
+		ToFormat:   "claude",
+		Model:      "gemini-4-neon-cc-format",
+		Body: []byte(`{
+			"tools":[{"name":"mcp__edge_hunt__switch_vision_analyze","description":` + desc4 + `,"input_schema":{"type":"object"}}],
+			"messages":[
+				{"role":"user","content":[{"type":"text","text":"inspect page"}]},
+				{"role":"assistant","content":[{"type":"tool_use","id":"call_t1","name":"mcp__edge_hunt__switch_vision_analyze","input":{"step":1}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_t1","content":"step1 ok"}]},
+				{"role":"user","content":[{"type":"text","text":"now analyze switch"}]},
+				{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"skip_thought_signature_validator"},{"type":"tool_use","id":"call_116","name":"mcp__edge_hunt__switch_vision_analyze","input":{"step":2}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_116","content":"vision analysis result"}]},
+				{"role":"assistant","content":[{"type":"thinking","thinking":"echoed compat reasoning","signature":""},{"type":"tool_use","id":"call_118","name":"mcp__edge_hunt__switch_vision_analyze","input":{"step":3}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_118","content":"step3 ok"}]}
+			]
+		}`),
+	})
+	if !bytes.Contains(norm4, []byte(`"signature":"claude-relay-native-sig-t1"`)) ||
+		!bytes.Contains(norm4, []byte(`"signature":"claude-relay-native-sig-t3"`)) {
+		t.Fatalf("expected Turn 1 and Turn 3 native Claude signatures to hit exact-prefix cache even with sentinel & compat empty-sig blocks, got: %s", norm4)
+	}
+	if bytes.Contains(norm4, []byte(`"signature":""`)) {
+		t.Fatalf("expected unsigned compat placeholder thinking block to be replaced cleanly by cached signed block: %s", norm4)
+	}
+}
+
+func TestClaudeGeminiRelayForeignScrubAndRevocationSelfHealInjectsBypassSentinel(t *testing.T) {
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [claude-gem-relay, anthropic-native]
+   models: ['gemini-4-*', 'claude-*', 'opaque-relay-alias']`)
+
+	// 1. Capture a native signature on claude-gem-relay.
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "cgr-t1",
+		CallerScope:    "caller-1",
+		Model:          "gemini-4-neon-cc",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-gem-relay"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"run"}]}`),
+	}
+	_ = after(req1)
+	resp1, _ := json.Marshal(pluginapi.ResponseInterceptRequest{
+		RequestID:  "cgr-t1",
+		Kind:       "execution",
+		StatusCode: 200,
+		Body:       []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"plan","signature":"cgr-subchan-sig-1"},{"type":"tool_use","id":"t1","name":"lookup","input":{"a":1}}]}`),
+	})
+	if _, err := handleMethod(pluginabi.MethodResponseInterceptAfter, resp1); err != nil {
+		t.Fatalf("capture failed: %v", err)
+	}
+
+	// 2. Next turn sends cgr-subchan-sig-1, and upstream subchannel rejects with 400 Invalid thought signature.
+	turn2Body := []byte(`{"messages":[{"role":"user","content":"run"},{"role":"assistant","content":[{"type":"thinking","thinking":"plan","signature":"cgr-subchan-sig-1"},{"type":"tool_use","id":"t1","name":"lookup","input":{"a":1}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`)
+	req2 := req1
+	req2.RequestID = "cgr-t2-reject"
+	req2.Body = turn2Body
+	_ = after(req2)
+	compRaw, _ := json.Marshal(pluginapi.RequestCompletion{
+		RequestID:  "cgr-t2-reject",
+		StatusCode: 502,
+		Error:      `Upstream HTTP 400: {"error":{"message":"Invalid thought signature."}}`,
+	})
+	if _, err := handleMethod(pluginabi.MethodRequestComplete, compRaw); err != nil {
+		t.Fatalf("complete failed: %v", err)
+	}
+
+	// 3. Retry on claude-gem-relay MUST scrub cgr-subchan-sig-1 AND inject skip_thought_signature_validator!
+	req2Retry := req2
+	req2Retry.RequestID = "cgr-t2-retry"
+	healed := after(req2Retry)
+	if bytes.Contains(healed, []byte("cgr-subchan-sig-1")) {
+		t.Fatalf("revoked signature was not scrubbed: %s", healed)
+	}
+	if !bytes.Contains(healed, []byte(`"signature":"`+geminiBypassSentinel+`"`)) {
+		t.Fatalf("expected Gemini-backed Claude relay to receive %q after scrubbing revoked sig, got: %s", geminiBypassSentinel, healed)
+	}
+	// Idempotency check: passing already-healed payload back into after() must return nil (no duplicate rewrite).
+	req2Idemp := req2Retry
+	req2Idemp.RequestID = "cgr-t2-idempotent"
+	req2Idemp.Body = healed
+	if dup := after(req2Idemp); len(dup) != 0 {
+		t.Fatalf("expected already-sentinel-protected payload to be a no-op on repeat pass, got: %s", dup)
+	}
+
+	// 4. Opaque upstream relay model name with Gemini RequestedModel ("gemini-4-neon" -> "opaque-relay-alias")
+	// ALSO gets bypass sentinel protection, whereas a real Claude upstream ("gemini-4-neon" -> "claude-sonnet-4-5") NEVER does!
+	reqOpaqueAlias := pluginapi.RequestInterceptRequest{
+		RequestID:      "opaque-alias-t2",
+		CallerScope:    "caller-1",
+		Model:          "opaque-relay-alias",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-gem-relay"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"run"},{"role":"assistant","content":[{"type":"thinking","thinking":"compat reasoning","signature":""},{"type":"tool_use","id":"t1","name":"lookup","input":{"a":1}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`),
+	}
+	outOpaque := after(reqOpaqueAlias)
+	if !bytes.Contains(outOpaque, []byte(`"signature":"`+geminiBypassSentinel+`"`)) || !bytes.Contains(outOpaque, []byte(`"thinking":"compat reasoning"`)) {
+		t.Fatalf("expected opaque alias with Gemini RequestedModel to sign compat thinking block with sentinel, got: %s", outOpaque)
+	}
+
+	reqRealClaude := pluginapi.RequestInterceptRequest{
+		RequestID:      "real-claude-t2",
+		CallerScope:    "caller-1",
+		Model:          "claude-sonnet-4-5",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "anthropic-native"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"run"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"lookup","input":{"a":1}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`),
+	}
+	if outReal := after(reqRealClaude); bytes.Contains(outReal, []byte(geminiBypassSentinel)) {
+		t.Fatalf("real Anthropic Claude model must never receive Gemini bypass sentinel even when mapped from gemini-* alias, got: %s", outReal)
+	}
+}
+
+func TestStreamInBandErrorAndToollessRequestCompleteRevokesSignatures(t *testing.T) {
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [claude-gem-relay, gemini-direct]
+   models: ['gemini-4-*']`)
+
+	// 1. Seed a local Claude signature in provenance.
+	reqSeed := pluginapi.RequestInterceptRequest{
+		RequestID:    "seed-1",
+		CallerScope:  "caller-stream",
+		Model:        "gemini-4-neon-cc",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Stream:       false,
+		Metadata:     map[string]any{"selected_auth_index": "claude-gem-relay"},
+		Body:         []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+	}
+	_ = after(reqSeed)
+	respSeed, _ := json.Marshal(pluginapi.ResponseInterceptRequest{
+		RequestID:  "seed-1",
+		Kind:       "execution",
+		StatusCode: 200,
+		Body:       []byte(`{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"t","signature":"stream-bad-sig-1"},{"type":"tool_use","id":"c1","name":"fn","input":{}}]}`),
+	})
+	_, _ = handleMethod(pluginabi.MethodResponseInterceptAfter, respSeed)
+
+	mu.Lock()
+	revBase := eventCounts["signature_revoked"]
+	upErrBase := eventCounts["upstream_error"]
+	noSignedBase := eventCounts["no_signed_tool"]
+	mu.Unlock()
+
+	// Streaming request sends stream-bad-sig-1, then upstream sends an in-band SSE error frame
+	// AND suppose HTTP headers were already 200 OK when MethodRequestComplete fires!
+	reqStream := pluginapi.RequestInterceptRequest{
+		RequestID:    "stream-err-1",
+		CallerScope:  "caller-stream",
+		Model:        "gemini-4-neon-cc",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Stream:       true,
+		Metadata:     map[string]any{"selected_auth_index": "claude-gem-relay"},
+		Body:         []byte(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"stream-bad-sig-1"},{"type":"tool_use","id":"c1","name":"fn","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"ok"}]}]}`),
+	}
+	_ = after(reqStream)
+	chunkRaw, _ := json.Marshal(map[string]any{
+		"RequestID": "stream-err-1",
+		"Body":      []byte(`data: {"type":"error","error":{"type":"api_error","message":"Upstream HTTP 400: Invalid thought signature."}}` + "\n\n"),
+	})
+	if _, err := handleMethod(pluginabi.MethodResponseInterceptStreamChunk, chunkRaw); err != nil {
+		t.Fatalf("stream chunk failed: %v", err)
+	}
+	compRaw, _ := json.Marshal(pluginapi.RequestCompletion{
+		RequestID:  "stream-err-1",
+		StatusCode: 200,
+		Error:      "",
+	})
+	if _, err := handleMethod(pluginabi.MethodRequestComplete, compRaw); err != nil {
+		t.Fatalf("MethodRequestComplete failed: %v", err)
+	}
+
+	mu.Lock()
+	revDelta := eventCounts["signature_revoked"] - revBase
+	upErrDelta := eventCounts["upstream_error"] - upErrBase
+	noSignedDelta := eventCounts["no_signed_tool"] - noSignedBase
+	leakedPending := len(pendingSentSigs)
+	mu.Unlock()
+	if revDelta != 1 {
+		t.Fatalf("expected signature_revoked delta=1 after in-band SSE error, got %d", revDelta)
+	}
+	if upErrDelta != 1 || noSignedDelta != 0 {
+		t.Fatalf("expected upstream_error delta=1 and no_signed_tool delta=0 on SSE error frame, got upstream_error=%d no_signed_tool=%d", upErrDelta, noSignedDelta)
+	}
+	if leakedPending != 0 {
+		t.Fatalf("expected pendingSentSigs to be cleaned up, got %d", leakedPending)
+	}
+
+	// 2. Tool-less cross-protocol request (activeTotal == 0, pendingSentTotal == 1) failing with 400 Invalid thought signature
+	// MUST NOT be skipped by fastSkipMethod(MethodRequestComplete)!
+	gemToollessSig := fakeGeminiSig("toolless-revoke-sig")
+	now := time.Now()
+	mu.Lock()
+	recordSigOwnerLocked([]string{gemToollessSig}, "gemini-direct", targetFormatGemini, "gemini-4-neon", now.Add(time.Hour), now)
+	mu.Unlock()
+
+	oaiToolless := pluginapi.RequestInterceptRequest{
+		RequestID:    "toolless-rev-1",
+		CallerScope:  "caller-stream",
+		Model:        "gemini-4-neon",
+		SourceFormat: "openai",
+		ToFormat:     "gemini",
+		Stream:       false,
+		Metadata:     map[string]any{"selected_auth_index": "gemini-direct"},
+		Body:         []byte(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"fn","arguments":"{}"},"extra_content":{"google":{"thought_signature":"` + gemToollessSig + `"}}}]},{"role":"tool","tool_call_id":"c1","content":"ok"}]}`),
+	}
+	_ = after(oaiToolless)
+	if activeTotal.Load() != 0 || pendingSentTotal.Load() != 1 {
+		t.Fatalf("expected activeTotal=0 and pendingSentTotal=1 for tool-less request, got active=%d pending=%d", activeTotal.Load(), pendingSentTotal.Load())
+	}
+	compToolless, _ := json.Marshal(pluginapi.RequestCompletion{
+		RequestID:  "toolless-rev-1",
+		StatusCode: 400,
+		Error:      "HTTP 400: Invalid thought signature.",
+	})
+	if _, err := handleMethod(pluginabi.MethodRequestComplete, compToolless); err != nil {
+		t.Fatalf("toolless MethodRequestComplete failed: %v", err)
+	}
+	mu.Lock()
+	revDeltaAfter := eventCounts["signature_revoked"] - revBase
+	leakedAfter := len(pendingSentSigs)
+	mu.Unlock()
+	if revDeltaAfter != 2 || leakedAfter != 0 || pendingSentTotal.Load() != 0 {
+		t.Fatalf("expected tool-less 400 revocation via MethodRequestComplete, got revDelta=%d leaked=%d pendingTotal=%d",
+			revDeltaAfter, leakedAfter, pendingSentTotal.Load())
+	}
+
+	// 3. Direct Gemini stream in-band JSON error frame (`{"error":{...}}`) ALSO revokes immediately and records upstream_error!
+	gemStreamSig := fakeGeminiSig("gemini-stream-inband-sig")
+	mu.Lock()
+	recordSigOwnerLocked([]string{gemStreamSig}, "gemini-direct", targetFormatGemini, "gemini-4-neon", now.Add(time.Hour), now)
+	mu.Unlock()
+	reqGemStream := pluginapi.RequestInterceptRequest{
+		RequestID:    "gem-stream-err-1",
+		CallerScope:  "caller-stream",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Stream:       true,
+		Metadata:     map[string]any{"selected_auth_index": "gemini-direct"},
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]},{"role":"model","parts":[{"functionCall":{"name":"fn","args":{}},"thoughtSignature":"` + gemStreamSig + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"fn","response":{"ok":true}}}]}]}`),
+	}
+	_ = after(reqGemStream)
+	gemChunkRaw, _ := json.Marshal(map[string]any{
+		"RequestID": "gem-stream-err-1",
+		"Body":      []byte(`data: {"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT"}}` + "\n\n"),
+	})
+	if _, err := handleMethod(pluginabi.MethodResponseInterceptStreamChunk, gemChunkRaw); err != nil {
+		t.Fatalf("gemini stream chunk failed: %v", err)
+	}
+	mu.Lock()
+	revDeltaFinal := eventCounts["signature_revoked"] - revBase
+	upErrDeltaFinal := eventCounts["upstream_error"] - upErrBase
+	mu.Unlock()
+	if revDeltaFinal != 3 || upErrDeltaFinal != 2 {
+		t.Fatalf("expected Gemini in-band SSE error to revoke signature and emit upstream_error, got revDelta=%d upErrDelta=%d", revDeltaFinal, upErrDeltaFinal)
+	}
+}
+
+func TestCrossChannelThoughtPreservationIsolationAndAmbiguity(t *testing.T) {
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [gem-a, gem-b, claude-gem]
+   models: ['gemini-4-*']`)
+
+	// 1. Capture two repeated zero-arg tool calls ("git_status") + one unique tool call ("read_unique") on gem-a.
+	r1 := pluginapi.RequestInterceptRequest{
+		RequestID:    "xc-1",
+		CallerScope:  "caller-A",
+		Model:        "gemini-4-neon",
+		SourceFormat: "gemini",
+		ToFormat:     "gemini",
+		Stream:       false,
+		Metadata:     map[string]any{"selected_auth_index": "gem-a"},
+		Body:         []byte(`{"contents":[{"role":"user","parts":[{"text":"start"}]}]}`),
+	}
+	_ = after(r1)
+	capture("xc-1", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"thought-status-before"},{"functionCall":{"name":"git_status","args":{}},"thoughtSignature":"`+fakeGeminiSig("xc1")+`"}]},"finishReason":"STOP"}]}`), false)
+
+	r2 := r1
+	r2.RequestID = "xc-2"
+	r2.Body = []byte(`{"contents":[
+		{"role":"user","parts":[{"text":"start"}]},
+		{"role":"model","parts":[{"functionCall":{"name":"git_status","args":{}}}]},
+		{"role":"user","parts":[{"functionResponse":{"name":"git_status","response":{"clean":true}}}]}
+	]}`)
+	_ = after(r2)
+	capture("xc-2", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"thought-read-unique"},{"functionCall":{"name":"read.unique","args":{"p":"a.go"}},"thoughtSignature":"`+fakeGeminiSig("xc2")+`"}]},"finishReason":"STOP"}]}`), false)
+
+	r3 := r1
+	r3.RequestID = "xc-3"
+	r3.Body = []byte(`{"contents":[
+		{"role":"user","parts":[{"text":"start"}]},
+		{"role":"model","parts":[{"functionCall":{"name":"git_status","args":{}}}]},
+		{"role":"user","parts":[{"functionResponse":{"name":"git_status","response":{"clean":true}}}]},
+		{"role":"model","parts":[{"functionCall":{"name":"read.unique","args":{"p":"a.go"}}}]},
+		{"role":"user","parts":[{"functionResponse":{"name":"read.unique","response":{"ok":1}}}]}
+	]}`)
+	_ = after(r3)
+	capture("xc-3", []byte(`{"candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"thought-status-after"},{"functionCall":{"name":"git_status","args":{}},"thoughtSignature":"`+fakeGeminiSig("xc3")+`"}]},"finishReason":"STOP"}]}`), false)
+
+	// 2. Switch to claude-gem (different protocol & credential, tool name sanitized "read.unique" -> "read_unique"):
+	// byCrossSeq MUST accurately distinguish the two identical git_status({}) calls in order!
+	rClaudeFull := pluginapi.RequestInterceptRequest{
+		RequestID:      "xc-claude-full",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-gem"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"start"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"id1","name":"git_status","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"id1","content":"clean"}]},
+			{"role":"assistant","content":[{"type":"tool_use","id":"id2","name":"read_unique","input":{"p":"a.go"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"id2","content":"ok"}]},
+			{"role":"assistant","content":[{"type":"tool_use","id":"id3","name":"git_status","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"id3","content":"clean2"}]}
+		]}`),
+	}
+	outFull := after(rClaudeFull)
+	var parsedFull struct {
+		Messages []struct {
+			Content any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(outFull, &parsedFull); err != nil {
+		t.Fatalf("unmarshal full cross-channel claude: %v", err)
+	}
+	msgFirstThinking := func(idx int) string {
+		arr, _ := parsedFull.Messages[idx].Content.([]any)
+		if len(arr) == 0 {
+			return ""
+		}
+		m, _ := arr[0].(obj)
+		s, _ := m["thinking"].(string)
+		return s
+	}
+	if msgFirstThinking(1) != "thought-status-before" ||
+		msgFirstThinking(3) != "thought-read-unique" ||
+		msgFirstThinking(5) != "thought-status-after" {
+		t.Fatalf("byCrossSeq failed to disambiguate repeated zero-arg tool thoughts across channels: %s", outFull)
+	}
+
+	// 3. Different CallerScope ("caller-B") MUST NEVER see caller-A's cached thinking text!
+	rCallerB := pluginapi.RequestInterceptRequest{
+		RequestID:      "xc-caller-b",
+		CallerScope:    "caller-B",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "claude-gem"},
+		Body: []byte(`{"messages":[
+			{"role":"user","content":"start"},
+			{"role":"assistant","content":[{"type":"tool_use","id":"id2","name":"read_unique","input":{"p":"a.go"}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"id2","content":"ok"}]}
+		]}`),
+	}
+	outCallerB := after(rCallerB)
+	if bytes.Contains(outCallerB, []byte("thought-read-unique")) {
+		t.Fatalf("cross-caller thinking text leak! caller-B saw caller-A thought: %s", outCallerB)
+	}
+
+	// 4. Context compaction (turn 1 pruned -> byCrossSeq misses, falls back to byCrossTurn):
+	// - Unique turn ("read_unique") recovers "thought-read-unique" via byCrossTurn!
+	// - Ambiguous turn ("git_status" with two different thoughts) fails closed to empty thinking "" + sentinel!
+	rCompacted := pluginapi.RequestInterceptRequest{
+		RequestID:      "xc-compacted",
+		CallerScope:    "caller-A",
+		Model:          "gemini-4-neon",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "gemini",
+		ToFormat:       "gemini",
+		Stream:         false,
+		Metadata:       map[string]any{"selected_auth_index": "gem-b"},
+		Body: []byte(`{"contents":[
+			{"role":"user","parts":[{"text":"summary after compaction"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"read.unique","args":{"p":"a.go"}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"read.unique","response":{"ok":1}}}]},
+			{"role":"model","parts":[{"functionCall":{"name":"git_status","args":{}}}]},
+			{"role":"user","parts":[{"functionResponse":{"name":"git_status","response":{"clean":true}}}]}
+		]}`),
+	}
+	outCompacted := after(rCompacted)
+	if !bytes.Contains(outCompacted, []byte("thought-read-unique")) {
+		t.Fatalf("expected unique turn after compaction to recover thought via byCrossTurn on gem-b: %s", outCompacted)
+	}
+	if bytes.Contains(outCompacted, []byte("thought-status-before")) || bytes.Contains(outCompacted, []byte("thought-status-after")) {
+		t.Fatalf("ambiguous zero-arg turn after compaction must fail closed and not guess thought: %s", outCompacted)
+	}
+}

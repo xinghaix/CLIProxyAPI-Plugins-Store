@@ -1350,7 +1350,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Relay Signature Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.8</span>
+          <span class="badge badge-version" id="badge-version">v0.3.9</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -1903,6 +1903,7 @@
         inflight_limit: "并发在途捕获请求达到上限",
         no_function_tool: "请求未携带工具定义，快速跳过",
         no_signed_tool: "该轮响应非带签名工具调用（普通文本首块即早退）",
+        upstream_error: "上游返回流式错误帧，已安全中止采集",
         ineligible_target_format: "上游目标协议非 claude/gemini，跳过",
         ineligible_body_size: "请求正文为空或超过单次处理上限，跳过",
         ineligible_caller_scope: "请求缺少调用方隔离标识（caller_scope），跳过",
@@ -2107,6 +2108,7 @@
         inflight_limit: "並發進行中擷取請求達上限",
         no_function_tool: "請求未攜帶工具定義，快速跳過",
         no_signed_tool: "該輪回應非帶簽名工具呼叫（一般純文字首塊即早退）",
+        upstream_error: "上游回傳串流錯誤幀，已安全中止擷取",
         ineligible_target_format: "上游目標協議非 claude/gemini，跳過",
         ineligible_body_size: "請求內文為空或超過單次處理上限，跳過",
         ineligible_caller_scope: "請求缺少呼叫方隔離識別（caller_scope），跳過",
@@ -2311,6 +2313,7 @@
         inflight_limit: "Concurrent in-flight capture cap reached",
         no_function_tool: "No tool definitions in request; fast-skipped",
         no_signed_tool: "Response had no signed tool call; exited early on first chunk",
+        upstream_error: "Upstream returned an in-band stream error frame; capture aborted safely",
         ineligible_target_format: "Upstream target format is not claude/gemini; skipped",
         ineligible_body_size: "Request body empty or exceeds processing limit; skipped",
         ineligible_caller_scope: "Missing caller_scope isolation identifier; skipped",
@@ -3178,7 +3181,7 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.8");
+    $("badge-version").textContent = "v" + (st.version || "0.3.9");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
@@ -3222,7 +3225,7 @@
       ? `${t("kvProvEnabled")} · ${cfg.provenance_ttl || "168h"} · ${formatBytes(rt.provenance_file_bytes || 0)} · ${rt.provenance_dirty ? t("kvProvDirty") : t("kvProvSynced")}`
       : `${t("kvProvDisabled")} · ${cfg.provenance_ttl || "168h"}`;
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.8")],
+      [t("kvVersion"), "v" + (st.version || "0.3.9")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],

@@ -1,4 +1,4 @@
-# relay-signature-compat · 0.3.8
+# relay-signature-compat · 0.3.9
 
 基于 `anthropic-relay-compat` v0.3.5 演进而来的**双协议思考签名缓存与跨协议切换兜底插件**（CPA v8.1.27 / Schema v13，不适用于 CPA v7）。同时支持 **Anthropic Messages（`claude`）** 与 **Gemini / Vertex AI（`gemini` / `vertex` / `aistudio`）** 两类上游协议，无论下游客户端使用 Claude、OpenAI Chat Completions、OpenAI Responses、Codex 还是 Gemini 协议（流式与非流式）均可生效。
 
@@ -15,8 +15,8 @@
    - **TTL 解耦、扩容与空闲防丢落盘**：将签名归属索引（`sigOwner`，容量 **16384 条**）及负反馈吊销集（`revokedSig`，容量 **4096 条**）与热回放缓存（`saved`，纯内存 32 MiB 硬顶）彻底解耦；默认独立 **`provenance-ttl: 168h`（7 天，可配 1m–720h）** 并支持活跃校验滑动续期。
    - **仅落盘脱敏摘要的冷快照（热路径 0 磁盘 I/O）**：默认启用 `provenance-persistence: auto`，仅将 `sha256(signature)` 摘要与归属元数据原子落盘（临时文件 `0600` + `fsync` + `rename`，拒绝 symlink，**绝不落盘任何明文签名、思考内容或凭证**）。变更后按 `provenance-flush-interval`（默认 `5m`）异步刷盘，并在节流窗口内自动挂载尾随 debounce 定时器防止静默空窗遇 `SIGKILL` 丢失，优雅停机同步刷盘。
    - 提供 `cross-protocol-fallback` 三档策略（内置管理页可热切换）：
-     - `auto`（默认）：当会话从 Anthropic 桥接切往 Vertex/Gemini、或反之切回 Anthropic、或上游 400 负反馈吊销签名时，自动识别并清洗外源/失效签名；发往 Gemini/Vertex 时清除外源空思考载体与兄弟调用脏签名，并在首个 `functionCall` 注入官方哨兵 `skip_thought_signature_validator` 平滑渡过切换轮，随后恢复原生无损签名链。
-     - `strict`：在 `auto` 基础上，针对 Gemini/Vertex 目标额外清洗所有**未在归属索引中验证过**的历史签名（适合在**已有长会话中途刚装上插件、或超长静置超过 `provenance-ttl` 切渠道**时立即救场，无需新开会话）。
+     - `auto`（默认）：当会话在 Anthropic 桥接与 Vertex/Gemini 渠道间切换（含 `GEMINI` 超时故障转移至对接 `gemini-*` 模型的 `CLAUDE` 中转渠道）、或上游 400 负反馈吊销签名时，自动识别并清洗外源/失效加密签名；发往 Gemini/Vertex（以及对接 `gemini-*` 模型的 Anthropic 协议中转渠道）时，不仅 100% 保留工具调用与工具结果，还会**自动保留或从同 `CallerScope` 上一渠道缓存中无损迁移该轮的 `thinking` / `thought` 思考过程文本**，并搭配官方哨兵 `skip_thought_signature_validator`（防止 `400 Invalid thought signature` 与 `400 Function call is missing a thought_signature`），随后恢复原生无损签名链；真实原生 Claude 模型（`claude-*`）绝不注入 Gemini 哨兵。
+     - `strict`：在 `auto` 基础上，针对 Gemini/Vertex 目标（及对接 `gemini-*` 的 Anthropic 中转渠道）额外清洗所有**未在归属索引中验证过**的历史签名（适合在**已有长会话中途刚装上插件、或超长静置超过 `provenance-ttl` 切渠道**时立即救场，无需新开会话）。
      - `off`：关闭跨协议兜底，仅执行同协议缓存回放。
 3. **内置原生管理界面**
    - 侧边栏入口：**Relay Signature Compat**（`/v0/resource/plugins/relay-signature-compat/app`），自动继承 CPAMC 主题与语言，自动发现 Claude / Anthropic / Vertex / Gemini / AI Studio 凭证（同时列出上游模型名与别名）、提供支持别名的规则匹配模拟器、近期未命中规则请求脱敏摘要（支持一键补入规则）、可视化配置 `cross-protocol-fallback` 与冷快照参数、一键「立即落盘」及分页诊断事件。
@@ -51,7 +51,7 @@ plugins:
 
 ```bash
 GOCACHE=/tmp/go-build go test -race ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.8" -o relay-signature-compat-v0.3.8.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.9" -o relay-signature-compat-v0.3.9.so .
 ```
 
 ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
@@ -63,8 +63,9 @@ ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
 - `provenance_loaded` / `provenance_flushed`：已从冷快照加载脱敏归属索引，或已将内存归属索引原子落盘到冷快照文件。
 - `provenance_load_error` / `provenance_flush_error`：冷快照读写异常（自动 fail-open，不影响内存归属索引与主链路转发）。
 - `cache_hit` / `cache_hit_turn` → `restored`：同协议同凭证精确/轮次兜底命中并无损恢复原始签名。
-- `cross_protocol_fallback`：检测到跨协议或外源签名，已自动清洗并在 Gemini/Vertex 活跃工具轮注入 `skip_thought_signature_validator` 兜底。
-- `signature_revoked`：上游返回 400 签名无效，已自动吊销对应签名哈希并驱逐关联热缓存，以便下一次重试立即自愈。
+- `cross_protocol_fallback`：检测到跨协议/跨渠道未命中或外源签名，已自动清洗并在 Gemini/Vertex（及对接 `gemini-*` 的 Claude 中转渠道）工具轮注入 `skip_thought_signature_validator` 兜底。
+- `signature_revoked`：上游返回 400 签名无效（含 HTTP 错误与流式带内 `error` 帧），已自动吊销对应签名哈希并驱逐关联热缓存，以便下一次重试立即自愈。
+- `upstream_error`：上游返回流式带内错误帧，已安全中止采集（不误计为 `no_signed_tool`）。
 - 其余生命周期与超限事件与 `anthropic-relay-compat` 一致（`reconfigure_noop`、`cache_expired`、`cache_evicted`、`no_signed_tool`、`result_mismatch`、`ambiguous`、`capture_timeout`、`capture_oversize` 等）。
 
 ## 能力边界与迁移说明

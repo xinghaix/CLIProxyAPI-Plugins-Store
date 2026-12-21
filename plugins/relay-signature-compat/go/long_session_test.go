@@ -247,10 +247,10 @@ func TestWhitespaceOnlyAndSplitTextBlockRoundTrip(t *testing.T) {
 		t.Fatalf("merged adjacent text blocks broke replay: %s", got2)
 	}
 
-	// Security check: mutated visible text must still fail closed.
+	// Security check: mutated visible text must still fail closed (never restoring cached sig-split-text).
 	gotTampered := replayOpenAI("split-1-tampered", `[{"type":"text","text":"Different text."},{"type":"tool_use","id":"call_split_1","name":"mcp__edge_hunt__hybrid_tool_call","input":{"q":"y"}}]`, "call_split_1")
-	if bytes.Contains(gotTampered, []byte(`"signature"`)) {
-		t.Fatalf("tampered visible text must not restore signature: %s", gotTampered)
+	if bytes.Contains(gotTampered, []byte("sig-split-text")) {
+		t.Fatalf("tampered visible text must not restore cached signature: %s", gotTampered)
 	}
 }
 

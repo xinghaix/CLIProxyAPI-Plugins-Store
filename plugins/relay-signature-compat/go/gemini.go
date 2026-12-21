@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -905,13 +906,321 @@ func isSignatureRejectionError(statusCode int, errText string) bool {
 	return strings.Contains(low, "invalid") || strings.Contains(low, "corrupt") || strings.Contains(low, "mismatch")
 }
 
+// classifyModelProviderFamily mirrors CPA's SignatureProviderFromModelName precedence
+// (trailing '/' segment first, scanning ':'-separated components right-to-left) so
+// relay-signature-compat agrees with CPA's ClaudeExecutor sanitizer on whether an
+// Anthropic-protocol target actually routes to a Gemini model family.
+func classifyModelProviderFamily(modelName string) string {
+	lower := strings.ToLower(strings.TrimSpace(modelName))
+	if lower == "" {
+		return "unknown"
+	}
+	tail := lower
+	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 && idx < len(lower)-1 {
+		tail = lower[idx+1:]
+	}
+	for end := len(tail); end > 0; {
+		sep := strings.LastIndexByte(tail[:end], ':')
+		part := tail[sep+1 : end]
+		if part != "" {
+			if fam := classifyModelNameToken(part); fam != "unknown" {
+				return fam
+			}
+		}
+		if sep < 0 {
+			break
+		}
+		end = sep
+	}
+	if tail != lower {
+		return classifyModelNameToken(lower)
+	}
+	return "unknown"
+}
+
+func classifyModelNameToken(lower string) string {
+	switch {
+	case strings.Contains(lower, "claude") ||
+		strings.HasPrefix(lower, "anthropic/") ||
+		strings.Contains(lower, "/anthropic/") ||
+		strings.HasPrefix(lower, "fable-") ||
+		strings.HasPrefix(lower, "opus-") ||
+		strings.HasPrefix(lower, "sonnet-") ||
+		strings.HasPrefix(lower, "haiku-"):
+		return "claude"
+	case strings.Contains(lower, "gemini"):
+		return "gemini"
+	case strings.Contains(lower, "gpt") ||
+		strings.Contains(lower, "openai") ||
+		strings.Contains(lower, "codex") ||
+		strings.HasPrefix(lower, "o1") ||
+		strings.HasPrefix(lower, "o3") ||
+		strings.HasPrefix(lower, "o4"):
+		return "gpt"
+	case strings.Contains(lower, "kimi") ||
+		strings.Contains(lower, "moonshot") ||
+		strings.HasPrefix(lower, "k2") ||
+		strings.HasPrefix(lower, "k3"):
+		return "kimi"
+	case strings.Contains(lower, "grok"):
+		return "grok"
+	case strings.Contains(lower, "swe-"):
+		return "swe"
+	default:
+		return "unknown"
+	}
+}
+
+// isGeminiBackedClaudeTarget reports whether a ToFormat=="claude" request targets an
+// Anthropic-protocol relay backed by Google Gemini (e.g. gemini-4-neon-cc-format, or
+// an opaque upstream relay alias mapped from RequestedModel "gemini-4-neon").
+// Native Claude upstreams (even if mapped from a gemini-* RequestedModel) return false.
+func isGeminiBackedClaudeTarget(model, requestedModel string) bool {
+	switch classifyModelProviderFamily(model) {
+	case "gemini":
+		return true
+	case "unknown":
+		return classifyModelProviderFamily(requestedModel) == "gemini"
+	default:
+		return false
+	}
+}
+
+func claudeBlocksHaveToolUse(blocks []any) bool {
+	for _, raw := range blocks {
+		if b, ok := raw.(obj); ok && b["type"] == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+func claudeBlocksHaveNonEmptyThinking(blocks []any) bool {
+	for _, raw := range blocks {
+		b, ok := raw.(obj)
+		if !ok || b["type"] != "thinking" {
+			continue
+		}
+		if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func geminiPartsHaveNonEmptyThought(parts []any) bool {
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok || classifyGeminiPart(p) != partKindThought {
+			continue
+		}
+		if txt, _ := p["text"].(string); strings.TrimSpace(txt) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalCrossToolName(raw any) string {
+	s, _ := raw.(string)
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var buf strings.Builder
+	buf.Grow(min(len(s), 64))
+	for i := 0; i < len(s) && buf.Len() < 64; i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			buf.WriteByte(c)
+		} else {
+			buf.WriteByte('_')
+		}
+	}
+	return buf.String()
+}
+
+func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
+	blocks, ok := content.([]any)
+	if !ok || len(blocks) == 0 {
+		return nil, false
+	}
+	var out []obj
+	var textBuf strings.Builder
+	hasText := false
+	flushText := func() {
+		if !hasText {
+			return
+		}
+		txt := textBuf.String()
+		textBuf.Reset()
+		hasText = false
+		if strings.TrimSpace(txt) != "" {
+			out = append(out, obj{"k": "t", "t": txt})
+		}
+	}
+	calls := 0
+	for _, raw := range blocks {
+		b, ok := raw.(obj)
+		if !ok {
+			return nil, false
+		}
+		switch b["type"] {
+		case "thinking", "redacted_thinking":
+			continue
+		case "text":
+			txt, okTxt := b["text"].(string)
+			if !okTxt {
+				return nil, false
+			}
+			textBuf.WriteString(txt)
+			hasText = true
+		case "tool_use":
+			flushText()
+			name := canonicalCrossToolName(b["name"])
+			if name == "" {
+				return nil, false
+			}
+			var args obj
+			if rawIn, exists := b["input"]; !exists || rawIn == nil {
+				args = obj{}
+			} else if m, okObj := rawIn.(obj); okObj {
+				args = m
+			} else {
+				return nil, false
+			}
+			out = append(out, obj{"k": "c", "n": name, "a": args})
+			calls++
+		default:
+			return nil, false
+		}
+	}
+	flushText()
+	if calls == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
+	if len(parts) == 0 {
+		return nil, false
+	}
+	var out []obj
+	var textBuf strings.Builder
+	hasText := false
+	flushText := func() {
+		if !hasText {
+			return
+		}
+		txt := textBuf.String()
+		textBuf.Reset()
+		hasText = false
+		if strings.TrimSpace(txt) != "" {
+			out = append(out, obj{"k": "t", "t": txt})
+		}
+	}
+	calls := 0
+	for _, raw := range parts {
+		p, ok := raw.(obj)
+		if !ok {
+			return nil, false
+		}
+		switch classifyGeminiPart(p) {
+		case partKindThought, partKindSigOnly:
+			continue
+		case partKindText:
+			txt, okTxt := p["text"].(string)
+			if !okTxt {
+				return nil, false
+			}
+			textBuf.WriteString(txt)
+			hasText = true
+		case partKindFunctionCall:
+			flushText()
+			fc, _, _ := geminiPartFunctionCall(p)
+			name := canonicalCrossToolName(fc["name"])
+			if name == "" {
+				return nil, false
+			}
+			var args obj
+			if rawArgs, exists := fc["args"]; !exists || rawArgs == nil {
+				args = obj{}
+			} else if m, okObj := rawArgs.(obj); okObj {
+				args = m
+			} else {
+				return nil, false
+			}
+			out = append(out, obj{"k": "c", "n": name, "a": args})
+			calls++
+		default:
+			return nil, false
+		}
+	}
+	flushText()
+	if calls == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func computeCrossTurnKeys(callerKey, prevCrossSeq digest, items []obj) (nextCrossSeq, crossTurn digest) {
+	if callerKey == (digest{}) || len(items) == 0 {
+		return prevCrossSeq, digest{}
+	}
+	base := prevCrossSeq
+	if base == (digest{}) {
+		base = callerKey
+	}
+	nextCrossSeq = hash([]any{"xchan-seq-v1", base, items})
+	crossTurn = hash([]any{"xchan-turn-v1", callerKey, items})
+	return nextCrossSeq, crossTurn
+}
+
+func extractThoughtsFromRaw(targetFormat string, raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	if targetFormat == targetFormatGemini {
+		var st geminiSavedTurn
+		if !decode(raw, &st) {
+			return nil
+		}
+		var out []string
+		for _, t := range st.LeadingThoughts {
+			if txt, ok := t["text"].(string); ok && strings.TrimSpace(txt) != "" {
+				out = append(out, txt)
+			}
+		}
+		return out
+	}
+	var blocks []any
+	if !decode(raw, &blocks) {
+		return nil
+	}
+	var out []string
+	for _, rawB := range blocks {
+		if b, ok := rawB.(obj); ok && b["type"] == "thinking" {
+			if txt, ok := b["thinking"].(string); ok && strings.TrimSpace(txt) != "" {
+				out = append(out, txt)
+			}
+		}
+	}
+	return out
+}
+
 // scrubForeignClaudeLocked removes thinking blocks whose signature belongs to
 // another protocol/credential/model or carries a Gemini sentinel/carrier marker.
-// If stripping foreign blocks leaves an assistant turn completely empty, that
-// poisoned turn is removed from messages; if every message would be removed,
-// the single remaining turn is replaced with an unsigned empty text block so
-// poisoned foreign signatures can NEVER fail-open upstream.
 func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now time.Time) bool {
+	return scrubForeignClaudeForTargetLocked(body, authID, model, "", fallbackMode, now)
+}
+
+// scrubForeignClaudeForTargetLocked scrubs foreign/revoked (and in strict mode on
+// Gemini-backed relays, unproven) thinking blocks on Claude-format requests.
+// On Gemini-backed Claude relays, a single clean leading bypass sentinel on a tool_use
+// turn is preserved in place so repeated passes stay idempotent; on native Claude
+// targets, Gemini sentinels are always stripped.
+func scrubForeignClaudeForTargetLocked(body obj, authID, model, requestedModel, fallbackMode string, now time.Time) bool {
 	if fallbackMode == fallbackModeOff || body == nil {
 		return false
 	}
@@ -919,6 +1228,7 @@ func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now 
 	if !ok {
 		return false
 	}
+	geminiBacked := isGeminiBackedClaudeTarget(model, requestedModel)
 	changed := false
 	nextMsgs := make([]any, 0, len(msgs))
 	for _, rawMsg := range msgs {
@@ -932,21 +1242,50 @@ func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now 
 			nextMsgs = append(nextMsgs, rawMsg)
 			continue
 		}
+		hasToolUse := geminiBacked && claudeBlocksHaveToolUse(blocks)
+		seenNonThinking := false
+		keptLeadingSentinel := false
 		filtered := make([]any, 0, len(blocks))
 		turnChanged := false
 		for _, rawBlock := range blocks {
 			b, ok := rawBlock.(obj)
 			if !ok {
+				seenNonThinking = true
 				filtered = append(filtered, rawBlock)
 				continue
 			}
-			if b["type"] == "thinking" {
+			bType, _ := b["type"].(string)
+			if bType == "thinking" {
 				sig, _ := b["signature"].(string)
 				cls := classifySigLocked(sig, authID, targetFormatClaude, model, now)
-				if cls == sigClassKnownForeign || cls == sigClassExplicitForeign || cls == sigClassSentinel {
+				scrub := false
+				switch cls {
+				case sigClassKnownForeign, sigClassExplicitForeign:
+					scrub = true
+				case sigClassSentinel:
+					if geminiBacked && hasToolUse && !seenNonThinking && !keptLeadingSentinel {
+						keptLeadingSentinel = true
+					} else {
+						scrub = true
+					}
+				case sigClassUnknown:
+					if geminiBacked && fallbackMode == fallbackModeStrict && strings.TrimSpace(sig) != "" {
+						scrub = true
+					}
+				}
+				if scrub {
 					turnChanged = true
+					if geminiBacked && hasToolUse {
+						if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+							bc := maps.Clone(b)
+							bc["signature"] = ""
+							filtered = append(filtered, bc)
+						}
+					}
 					continue
 				}
+			} else if bType != "redacted_thinking" {
+				seenNonThinking = true
 			}
 			filtered = append(filtered, rawBlock)
 		}
@@ -970,6 +1309,122 @@ func scrubForeignClaudeLocked(body obj, authID, model, fallbackMode string, now 
 	}
 	body["messages"] = nextMsgs
 	return true
+}
+
+// applyClaudeGeminiFallback ensures every assistant tool_use turn sent to a Gemini-backed
+// Anthropic relay carries a valid thinking signature or a leading Gemini bypass sentinel
+// ("skip_thought_signature_validator") when cache lookup misses (e.g. after cross-channel
+// GEMINI -> CLAUDE failover) or after foreign/revoked signature scrubbing, while preserving
+// any request-carried or cross-channel cached thinking text. Native Claude models (claude-*)
+// are never touched.
+func applyClaudeGeminiFallback(body obj, model, requestedModel, fallbackMode string, crossThoughts map[int]string) bool {
+	if fallbackMode == fallbackModeOff || body == nil || !isGeminiBackedClaudeTarget(model, requestedModel) {
+		return false
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for msgIdx, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			continue
+		}
+		blocks, ok := m["content"].([]any)
+		if !ok || len(blocks) == 0 || !claudeBlocksHaveToolUse(blocks) {
+			continue
+		}
+		hasRealSignedThinking := false
+		hasUnsignedThinking := false
+		sentinelCount := 0
+		leadingCleanSentinel := false
+		var placeholderTexts []string
+		for idx, rawBlock := range blocks {
+			b, ok := rawBlock.(obj)
+			if !ok {
+				continue
+			}
+			switch b["type"] {
+			case "redacted_thinking":
+				hasRealSignedThinking = true
+			case "thinking":
+				sig, _ := b["signature"].(string)
+				trimmedSig := strings.TrimSpace(sig)
+				if trimmedSig == "" {
+					hasUnsignedThinking = true
+					if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+						placeholderTexts = append(placeholderTexts, txt)
+					}
+				} else if isGeminiBypassSentinel(trimmedSig) {
+					sentinelCount++
+					if idx == 0 {
+						leadingCleanSentinel = true
+					}
+					if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+						placeholderTexts = append(placeholderTexts, txt)
+					}
+				} else {
+					hasRealSignedThinking = true
+				}
+			}
+		}
+		if hasRealSignedThinking {
+			continue
+		}
+		// Already carries a single leading bypass sentinel and no unsigned fragments to fold:
+		// upgrade its empty thinking text only if cross-channel cache recovered the thought;
+		// otherwise keep untouched for strict idempotency.
+		if !hasUnsignedThinking && sentinelCount == 1 && leadingCleanSentinel {
+			if len(placeholderTexts) == 0 && crossThoughts != nil && strings.TrimSpace(crossThoughts[msgIdx]) != "" {
+				b0, _ := blocks[0].(obj)
+				bc := maps.Clone(b0)
+				bc["thinking"] = crossThoughts[msgIdx]
+				bc["signature"] = geminiBypassSentinel
+				nextBlocks := slices.Clone(blocks)
+				nextBlocks[0] = bc
+				m["content"] = nextBlocks
+				changed = true
+			}
+			continue
+		}
+		if hasUnsignedThinking || sentinelCount > 0 {
+			joinedText := strings.Join(placeholderTexts, "\n\n")
+			if joinedText == "" && crossThoughts != nil {
+				joinedText = crossThoughts[msgIdx]
+			}
+			rebuilt := make([]any, 0, len(blocks))
+			rebuilt = append(rebuilt, obj{
+				"type":      "thinking",
+				"thinking":  joinedText,
+				"signature": geminiBypassSentinel,
+			})
+			for _, rawBlock := range blocks {
+				if b, ok := rawBlock.(obj); ok && isPlaceholderClaudeThinkingBlock(b) {
+					continue
+				}
+				rebuilt = append(rebuilt, rawBlock)
+			}
+			m["content"] = rebuilt
+			changed = true
+			continue
+		}
+		thoughtText := ""
+		if crossThoughts != nil {
+			thoughtText = crossThoughts[msgIdx]
+		}
+		sentinelBlock := obj{
+			"type":      "thinking",
+			"thinking":  thoughtText,
+			"signature": geminiBypassSentinel,
+		}
+		nextBlocks := make([]any, 0, 1+len(blocks))
+		nextBlocks = append(nextBlocks, sentinelBlock)
+		nextBlocks = append(nextBlocks, blocks...)
+		m["content"] = nextBlocks
+		changed = true
+	}
+	return changed
 }
 
 // scrubForeignClaudeForGeminiLocked is a tool-less/overload safety net when a Claude
@@ -1528,6 +1983,8 @@ type geminiReplayCandidate struct {
 	msgIdx          int
 	prefix          digest
 	turnKey         digest
+	crossSeqKey     digest
+	crossTurnKey    digest
 	hasFunctionCall bool
 	canByTurn       bool
 	canReplay       bool
@@ -1538,6 +1995,7 @@ type geminiReplayPlan struct {
 	scope       digest
 	prefix      digest
 	historyHash digest
+	crossSeq    digest
 	candidates  []geminiReplayCandidate
 	contents    []any
 	valid       bool
@@ -1553,6 +2011,7 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 	// so byTurn survives system/tools drift within the SAME conversation while remaining
 	// strictly isolated across any different conversation history (P0-R01).
 	historyHash := turnScope
+	crossSeq := callerKey
 	var cands []geminiReplayCandidate
 
 	for i, raw := range contents {
@@ -1586,6 +2045,13 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 				}
 			}
 		}
+		var cSeq, cTurn digest
+		if hasFC {
+			if items, okItems := canonicalCrossToolItemsFromGemini(parts); okItems {
+				crossSeq, cTurn = computeCrossTurnKeys(callerKey, crossSeq, items)
+				cSeq = crossSeq
+			}
+		}
 		canReplay := i+1 < len(contents) && len(stableParts) > 0
 		// P0-R01: Disallow byTurn for plain-text turns; chain tool byTurn over FULL historyHash.
 		canByTurn := canReplay && hasFC
@@ -1597,6 +2063,8 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 			msgIdx:          i,
 			prefix:          prefix,
 			turnKey:         turnKey,
+			crossSeqKey:     cSeq,
+			crossTurnKey:    cTurn,
 			hasFunctionCall: hasFC,
 			canByTurn:       canByTurn,
 			canReplay:       canReplay,
@@ -1607,6 +2075,7 @@ func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) gemi
 		scope:       turnScope,
 		prefix:      prefix,
 		historyHash: historyHash,
+		crossSeq:    crossSeq,
 		candidates:  cands,
 		contents:    contents,
 		valid:       true,
@@ -1757,11 +2226,20 @@ func buildGeminiPureScrubPatchesLocked(contents []any, authID, model, fallbackMo
 func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, plan geminiReplayPlan, now time.Time, recordMetrics bool) (patches []geminiTurnPatch, miss bool, restoredAny bool, fallbackAny bool) {
 	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
 	var turnFreq map[digest]int
-	if !fallbackBlocked && len(plan.candidates) > 1 {
-		turnFreq = make(map[digest]int, len(plan.candidates))
+	var crossTurnFreq map[digest]int
+	if len(plan.candidates) > 1 {
+		if !fallbackBlocked {
+			turnFreq = make(map[digest]int, len(plan.candidates))
+		}
+		if fallbackMode != fallbackModeOff {
+			crossTurnFreq = make(map[digest]int, len(plan.candidates))
+		}
 		for _, c := range plan.candidates {
-			if c.canByTurn {
+			if turnFreq != nil && c.canByTurn {
 				turnFreq[c.turnKey]++
+			}
+			if crossTurnFreq != nil && c.hasFunctionCall && c.crossTurnKey != (digest{}) {
+				crossTurnFreq[c.crossTurnKey]++
 			}
 		}
 	}
@@ -1877,6 +2355,8 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 								}
 							}
 						}
+						refreshCrossSlotExpiryLocked(byCrossSeq, v.crossSeqKey, hitKey, newExp)
+						refreshCrossSlotExpiryLocked(byCrossTurn, v.crossTurnKey, hitKey, newExp)
 						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatGemini, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 					}
 					saved[hitKey] = v
@@ -1885,6 +2365,26 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 				}
 			} else if cand.hasFunctionCall {
 				miss = true
+				if fallbackMode != fallbackModeOff && !fbDrop && isGeminiToolResponseRole(nextObj["role"]) && geminiTurnComplete(parts, nextParts) {
+					targetParts := parts
+					if fbChanged && fbParts != nil {
+						targetParts = fbParts
+					}
+					if !geminiPartsHaveNonEmptyThought(targetParts) {
+						thoughts, tBytes := lookupCrossChannelThoughtsLocked(plan.callerKey, cand.crossSeqKey, cand.crossTurnKey, crossTurnFreq[cand.crossTurnKey] <= 1, now)
+						if len(thoughts) > 0 && restoredBytes+tBytes <= maxRequestBytes {
+							restoredBytes += tBytes
+							withThoughts := make([]any, 0, len(thoughts)+len(targetParts))
+							for _, txt := range thoughts {
+								withThoughts = append(withThoughts, obj{"thought": true, "text": txt})
+							}
+							withThoughts = append(withThoughts, targetParts...)
+							fbParts = withThoughts
+							fbChanged = true
+							fbDrop = false
+						}
+					}
+				}
 			}
 		}
 
@@ -2130,6 +2630,7 @@ func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, 
 	}
 	a.prefix = plan.prefix
 	a.historyHash = plan.historyHash
+	a.crossSeq = plan.crossSeq
 	if maxExp := now.Add(limit.Timeout); a.expires.After(maxExp) {
 		a.expires = maxExp
 	}
@@ -2356,6 +2857,8 @@ type geminiStreamParser struct {
 	parts          []*geminiStreamPart
 	finishReason   string
 	sawFinish      bool
+	sawError       bool
+	errPayload     string
 	hasPartialArgs bool
 	parsedBytes    int
 	bufBytes       int
@@ -2496,11 +2999,21 @@ func (p *geminiStreamParser) processFrame(frame []byte, available int) (done, ab
 				Parts []any `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		Error json.RawMessage `json:"error"`
 	}
 	if !decode(frame, &env) {
 		return false, true, false
 	}
 	if len(env.Candidates) == 0 {
+		if trimmedErr := bytes.TrimSpace(env.Error); len(trimmedErr) > 0 && !bytes.Equal(trimmedErr, []byte("null")) {
+			p.sawError = true
+			if len(trimmedErr) <= 4096 {
+				p.errPayload = string(trimmedErr)
+			} else {
+				p.errPayload = string(trimmedErr[:4096])
+			}
+			return false, true, false
+		}
 		return false, false, false
 	}
 	// Only aggregate candidate index 0 so multi-candidate streams never interleave.
@@ -2609,7 +3122,7 @@ func (p *geminiStreamParser) processFrame(frame []byte, available int) (done, ab
 	return false, false, false
 }
 
-func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, scope, prefix, historyHash digest, streamParts []any, finishReason string, hasPartialArgs bool, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
+func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, scope, prefix, historyHash, prevCrossSeq digest, streamParts []any, finishReason string, hasPartialArgs bool, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
 	parts := streamParts
 	if !stream {
 		var resp struct {
@@ -2658,7 +3171,7 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 	// - Plain-text turns only use exact-prefix caching (byTurn disabled via zero turnKey, P0-R01)
 	// - Tool turns chain byTurn over the FULL canonical conversation historyHash (P0-R01)
 	var raw []byte
-	var key, turnKey digest
+	var key, turnKey, crossSeqKey, crossTurnKey digest
 	isTruncated := strings.EqualFold(strings.TrimSpace(finishReason), "MAX_TOKENS")
 	canCacheTurn := !hasPartialArgs && !lossy && savedTurn.hasSignature() && len(visible) > 0
 	if savedTurn.HasFunctionCall && (savedTurn.FirstFuncSig == "" || isTruncated) {
@@ -2673,6 +3186,11 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 			key = hash([]any{prefix, visibleTurn})
 			if savedTurn.HasFunctionCall && historyHash != (digest{}) {
 				turnKey = hash([]any{historyHash, visibleTurn})
+			}
+			if savedTurn.HasFunctionCall {
+				if items, okItems := canonicalCrossToolItemsFromGemini(visible); okItems {
+					crossSeqKey, crossTurnKey = computeCrossTurnKeys(callerKey, prevCrossSeq, items)
+				}
 			}
 			var err error
 			raw, err = json.Marshal(savedTurn)
@@ -2705,5 +3223,5 @@ func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, 
 		traceLocked(id, "provenance_recorded")
 		return
 	}
-	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatGemini, callerKey, key, turnKey, raw, savedDigests, exp, now)
+	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatGemini, callerKey, key, turnKey, crossSeqKey, crossTurnKey, raw, savedDigests, exp, now)
 }

@@ -340,7 +340,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	fbMode := currentCfg.CrossProtocolFallback
 	scrubbedClaude := false
 	if r.ToFormat == targetFormatClaude {
-		scrubbedClaude = scrubForeignClaudeLocked(body, authID, model, fbMode, now)
+		scrubbedClaude = scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, fbMode, now)
 	}
 	mu.Unlock()
 
@@ -395,6 +395,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		}
 		a.prefix = plan.prefix
 		a.historyHash = plan.historyHash
+		a.crossSeq = plan.crossSeq
 		mu.Unlock()
 
 		if len(patches) > 0 {
@@ -422,14 +423,20 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 
 	mu.Lock()
 	if policyGen != startPolicyGen {
-		if matchesRequestWithAliasesLocked(rules, authID, model, reqModel) {
-			if scrubForeignClaudeLocked(body, authID, model, currentCfg.CrossProtocolFallback, time.Now()) {
+		curFB := currentCfg.CrossProtocolFallback
+		stillMatches := matchesRequestWithAliasesLocked(rules, authID, model, reqModel)
+		if stillMatches {
+			if scrubForeignClaudeForTargetLocked(body, authID, model, reqModel, curFB, time.Now()) {
 				scrubbedClaude = true
 			}
 		}
 		mu.Unlock()
+		injected := false
+		if stillMatches {
+			injected = applyClaudeGeminiFallback(body, model, reqModel, curFB, nil)
+		}
 		recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(body), time.Now())
-		if scrubbedClaude {
+		if scrubbedClaude || injected {
 			trace(id, "cross_protocol_fallback")
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
 				return out
@@ -442,6 +449,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		mu.Unlock()
 		return cleanTicketOrig
 	}
+	fbMode = currentCfg.CrossProtocolFallback
 	recordMetrics := !alreadyNormalized && !a.link.normalized
 	markNormalizedLocked(a)
 	if recordMetrics {
@@ -450,9 +458,20 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 	if !plan.valid {
 		deleteActiveLocked(id)
 		mu.Unlock()
+		injected := applyClaudeGeminiFallback(body, model, reqModel, fbMode, nil)
+		recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(body), time.Now())
+		if scrubbedClaude || injected {
+			if recordMetrics {
+				trace(id, "cross_protocol_fallback")
+			}
+			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
+				return out
+			}
+		}
 		return cleanTicketOrig
 	}
-	matched, miss := lookupReplayMatchesLocked(id, plan, time.Now(), recordMetrics)
+	allowCross := fbMode != fallbackModeOff && isGeminiBackedClaudeTarget(model, reqModel)
+	matched, crossThoughts, miss := lookupReplayMatchesLocked(id, plan, allowCross, time.Now(), recordMetrics)
 	if miss && recordMetrics {
 		if len(saved) == 0 {
 			traceLocked(id, "cache_miss_empty")
@@ -461,14 +480,31 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		}
 	}
 	a.prefix = plan.prefix
+	a.crossSeq = plan.crossSeq
 	mu.Unlock()
 
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
+	didFallback := applyClaudeGeminiFallback(body, model, reqModel, fbMode, crossThoughts)
 	recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(body), time.Now())
 	out, err := json.Marshal(body)
 	if err != nil || len(out) > maxRequestBytes {
-		// Retain scrubbed ticket-stripped body if restoring pushed payload over maxRequestBytes.
-		if scrubbedClaude && recordMetrics {
+		// Retain scrubbed + bypass-injected ticket-stripped body if restoring pushed payload over maxRequestBytes.
+		if len(cleanTicketOrig) > 0 {
+			var fbBody obj
+			if decode(cleanTicketOrig, &fbBody) && fbBody != nil {
+				fbOnly := applyClaudeGeminiFallback(fbBody, model, reqModel, fbMode, nil)
+				if scrubbedClaude || fbOnly {
+					if fbOut, errFB := json.Marshal(fbBody); errFB == nil && len(fbOut) <= maxRequestBytes {
+						recordPendingSentSigs(id, authID, targetFormatClaude, model, reqModel, extractClaudeBodySignatureDigests(fbBody), time.Now())
+						if recordMetrics {
+							trace(id, "cross_protocol_fallback")
+						}
+						return fbOut
+					}
+				}
+			}
+		}
+		if (scrubbedClaude || didFallback) && recordMetrics {
 			trace(id, "cross_protocol_fallback")
 		}
 		return cleanTicketOrig
@@ -477,7 +513,7 @@ func normalize(r pluginapi.RequestTransformRequest) []byte {
 		if didRestore {
 			trace(id, "restored")
 		}
-		if scrubbedClaude {
+		if scrubbedClaude || didFallback {
 			trace(id, "cross_protocol_fallback")
 		}
 	}

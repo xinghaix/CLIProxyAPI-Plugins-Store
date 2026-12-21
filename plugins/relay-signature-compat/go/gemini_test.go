@@ -371,7 +371,9 @@ func TestCrossProtocolVertexToClaudeReverseFallback(t *testing.T) {
 	configureTest(t, `
 cross-protocol-fallback: auto
 rules:
-  - auth-indexes: [claude-relay]
+  - auth-indexes: [claude-native]
+    models: ['claude-*']
+  - auth-indexes: [claude-gemini-relay]
     models: ['gemini-4-neon-cc-*']
   - auth-indexes: [vertex-prod]
     models: ['gemini-4-neon']
@@ -391,35 +393,63 @@ rules:
 	after(rV)
 	capture("rev-v1", []byte(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}},"thoughtSignature":"`+vertexSig+`"}]},"finishReason":"STOP"}]}`), false)
 
-	// Switch back to CLAUDE with Vertex signature + Gemini bypass sentinel inside Anthropic thinking blocks.
-	rC := pluginapi.RequestInterceptRequest{
-		RequestID:    "rev-c2",
+	foreignBody := []byte(`{
+		"messages":[
+			{"role":"user","content":"hi"},
+			{"role":"assistant","content":[
+				{"type":"thinking","thinking":"from vertex","signature":"` + vertexSig + `"},
+				{"type":"thinking","thinking":"","signature":"skip_thought_signature_validator"},
+				{"type":"tool_use","id":"call_1","name":"lookup","input":{}}
+			]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok"}]}
+		]
+	}`)
+
+	// 1. Switch back to native Anthropic Claude (claude-*): both foreign Vertex sig and Gemini bypass sentinel are stripped.
+	rNativeClaude := pluginapi.RequestInterceptRequest{
+		RequestID:    "rev-c2-native",
+		CallerScope:  "user-rev",
+		Model:        "claude-sonnet-4-5",
+		SourceFormat: "claude",
+		ToFormat:     "claude",
+		Metadata:     map[string]any{"selected_auth_index": "claude-native"},
+		Body:         foreignBody,
+	}
+	cleanedNative := after(rNativeClaude)
+	if len(cleanedNative) == 0 {
+		t.Fatal("expected foreign Vertex/sentinel thinking blocks scrubbed on switch to native Claude")
+	}
+	if bytes.Contains(cleanedNative, []byte(vertexSig)) || bytes.Contains(cleanedNative, []byte(geminiBypassSentinel)) {
+		t.Fatalf("foreign thinking blocks leaked to native Claude: %s", cleanedNative)
+	}
+	if !bytes.Contains(cleanedNative, []byte(`"type":"tool_use"`)) {
+		t.Fatalf("visible tool_use block must be preserved: %s", cleanedNative)
+	}
+
+	// 2. Switch back to Gemini-backed Claude relay (gemini-4-neon-cc-*): foreign Vertex sig is scrubbed,
+	// while a single leading skip_thought_signature_validator thinking block is retained to prevent
+	// Upstream HTTP 400: Function call is missing a thought_signature.
+	rGeminiClaudeRelay := pluginapi.RequestInterceptRequest{
+		RequestID:    "rev-c2-gem-relay",
 		CallerScope:  "user-rev",
 		Model:        "gemini-4-neon-cc-any",
 		SourceFormat: "claude",
 		ToFormat:     "claude",
-		Metadata:     map[string]any{"selected_auth_index": "claude-relay"},
-		Body: []byte(`{
-			"messages":[
-				{"role":"user","content":"hi"},
-				{"role":"assistant","content":[
-					{"type":"thinking","thinking":"from vertex","signature":"` + vertexSig + `"},
-					{"type":"thinking","thinking":"","signature":"skip_thought_signature_validator"},
-					{"type":"tool_use","id":"call_1","name":"lookup","input":{}}
-				]},
-				{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"ok"}]}
-			]
-		}`),
+		Metadata:     map[string]any{"selected_auth_index": "claude-gemini-relay"},
+		Body:         foreignBody,
 	}
-	cleaned := after(rC)
-	if len(cleaned) == 0 {
-		t.Fatal("expected foreign Vertex/sentinel thinking blocks scrubbed on switch to Claude")
+	cleanedRelay := after(rGeminiClaudeRelay)
+	if len(cleanedRelay) == 0 {
+		t.Fatal("expected foreign Vertex thinking block scrubbed on switch to Gemini-backed Claude relay")
 	}
-	if bytes.Contains(cleaned, []byte(vertexSig)) || bytes.Contains(cleaned, []byte(geminiBypassSentinel)) {
-		t.Fatalf("foreign thinking blocks leaked to Claude: %s", cleaned)
+	if bytes.Contains(cleanedRelay, []byte(vertexSig)) {
+		t.Fatalf("foreign Vertex signature leaked to Gemini-backed Claude relay: %s", cleanedRelay)
 	}
-	if !bytes.Contains(cleaned, []byte(`"type":"tool_use"`)) {
-		t.Fatalf("visible tool_use block must be preserved: %s", cleaned)
+	if bytes.Count(cleanedRelay, []byte(geminiBypassSentinel)) != 1 {
+		t.Fatalf("expected exactly 1 leading bypass sentinel on Gemini-backed Claude relay tool turn, got: %s", cleanedRelay)
+	}
+	if !bytes.Contains(cleanedRelay, []byte(`"type":"tool_use"`)) {
+		t.Fatalf("visible tool_use block must be preserved: %s", cleanedRelay)
 	}
 }
 
@@ -531,8 +561,8 @@ rules:
 	if err := json.Unmarshal(resp.Body, &st); err != nil {
 		t.Fatalf("decode statusResponse: %v", err)
 	}
-	if st.Version != "0.3.8" {
-		t.Fatalf("expected version 0.3.8, got %q", st.Version)
+	if st.Version != "0.3.9" {
+		t.Fatalf("expected version 0.3.9, got %q", st.Version)
 	}
 	if st.Config.CrossProtocolFallback != "strict" {
 		t.Fatalf("expected cross_protocol_fallback=strict, got %q", st.Config.CrossProtocolFallback)
