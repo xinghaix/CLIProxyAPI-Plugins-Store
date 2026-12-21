@@ -14,6 +14,16 @@ const (
 	fallbackModeAuto   = "auto"
 	fallbackModeStrict = "strict"
 	fallbackModeOff    = "off"
+
+	persistenceModeAuto = "auto"
+	persistenceModeOff  = "off"
+
+	defaultProvenanceTTL           = 168 * time.Hour
+	minProvenanceTTL               = time.Minute
+	maxProvenanceTTL               = 720 * time.Hour
+	defaultProvenanceFlushInterval = 5 * time.Minute
+	minProvenanceFlushInterval     = 10 * time.Second
+	maxProvenanceFlushInterval     = time.Hour
 )
 
 type rule struct {
@@ -34,19 +44,40 @@ func (k *kib) UnmarshalYAML(n *yaml.Node) error {
 }
 
 type limits struct {
-	Timeout time.Duration `yaml:"capture-timeout"`
-	TTL     time.Duration `yaml:"cache-ttl"`
-	KiB     kib           `yaml:"max-response-kib"`
+	Timeout                 time.Duration `yaml:"capture-timeout"`
+	TTL                     time.Duration `yaml:"cache-ttl"`
+	KiB                     kib           `yaml:"max-response-kib"`
+	ProvenanceTTL           time.Duration `yaml:"provenance-ttl"`
+	ProvenanceFlushInterval time.Duration `yaml:"provenance-flush-interval"`
 }
 
 func defaultLimits() limits {
-	return limits{Timeout: 15 * time.Minute, TTL: 30 * time.Minute, KiB: 2048}
+	return limits{
+		Timeout:                 15 * time.Minute,
+		TTL:                     30 * time.Minute,
+		KiB:                     2048,
+		ProvenanceTTL:           defaultProvenanceTTL,
+		ProvenanceFlushInterval: defaultProvenanceFlushInterval,
+	}
+}
+
+func (l limits) effectiveProvenanceTTL() time.Duration {
+	ttl := l.ProvenanceTTL
+	if ttl <= 0 {
+		ttl = defaultProvenanceTTL
+	}
+	if l.TTL > ttl {
+		return l.TTL
+	}
+	return ttl
 }
 
 type config struct {
 	Limits                limits `yaml:",inline"`
 	Diagnostics           bool   `yaml:"diagnostics"`
 	CrossProtocolFallback string `yaml:"cross-protocol-fallback"`
+	ProvenancePersistence string `yaml:"provenance-persistence"`
+	ProvenanceFile        string `yaml:"provenance-file"`
 	Index                 string `yaml:"auth-index"`
 	Model                 string `yaml:"model"`
 	Rules                 []rule `yaml:"rules"`
@@ -66,9 +97,34 @@ func normalizeFallbackMode(raw string) (string, error) {
 	}
 }
 
+func normalizePersistenceMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", persistenceModeAuto, "on", "true", "enabled", "1":
+		return persistenceModeAuto, nil
+	case persistenceModeOff, "false", "disabled", "0":
+		return persistenceModeOff, nil
+	default:
+		return "", fmt.Errorf("provenance-persistence must be auto or off")
+	}
+}
+
+func normalizeProvenanceFile(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", fmt.Errorf("provenance-file contains invalid control characters")
+	}
+	return trimmed, nil
+}
+
 func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
 	cfg.Limits = defaultLimits()
 	cfg.CrossProtocolFallback = fallbackModeAuto
+	cfg.ProvenancePersistence = persistenceModeAuto
+	cfg.ProvenanceFile = ""
 	if yaml.Unmarshal(raw, cfg) != nil {
 		return nil, fmt.Errorf("invalid relay config")
 	}
@@ -78,9 +134,27 @@ func (cfg *config) parseRules(raw []byte) (ruleSet, error) {
 	}
 	cfg.CrossProtocolFallback = mode
 
+	pMode, err := normalizePersistenceMode(cfg.ProvenancePersistence)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ProvenancePersistence = pMode
+
+	pFile, err := normalizeProvenanceFile(cfg.ProvenanceFile)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ProvenanceFile = pFile
+
 	l := cfg.Limits
 	if l.Timeout < time.Second || l.Timeout > time.Hour || l.TTL < time.Second || l.TTL > 24*time.Hour || l.KiB < 1 || l.KiB > 4096 {
 		return nil, fmt.Errorf("capture-timeout must be 1s..1h, cache-ttl 1s..24h, max-response-kib 1..4096")
+	}
+	if l.ProvenanceTTL < minProvenanceTTL || l.ProvenanceTTL > maxProvenanceTTL {
+		return nil, fmt.Errorf("provenance-ttl must be 1m..720h")
+	}
+	if l.ProvenanceFlushInterval < minProvenanceFlushInterval || l.ProvenanceFlushInterval > maxProvenanceFlushInterval {
+		return nil, fmt.Errorf("provenance-flush-interval must be 10s..1h")
 	}
 	legacy := cfg.Index != "" || cfg.Model != ""
 	cfg.legacy = legacy
@@ -137,6 +211,8 @@ func configEqual(a, b config) bool {
 	if a.Limits != b.Limits ||
 		a.Diagnostics != b.Diagnostics ||
 		a.CrossProtocolFallback != b.CrossProtocolFallback ||
+		a.ProvenancePersistence != b.ProvenancePersistence ||
+		a.ProvenanceFile != b.ProvenanceFile ||
 		a.Index != b.Index ||
 		a.Model != b.Model ||
 		a.legacy != b.legacy ||

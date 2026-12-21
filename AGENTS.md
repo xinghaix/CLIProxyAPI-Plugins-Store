@@ -13,6 +13,7 @@
 | `developer-role-normalizer` | `plugins.json`、`go/main.go` (`pluginVersion`) | 无 |
 | `codex-oauth-base-url` | `plugins.json`、`go/main.go` (`pluginVersion`) | 无 |
 | `cpa-credential-splitter` | `plugins.json`、`go/main.go` (`pluginVersion`) | 无 |
+| `relay-signature-compat` | `plugins.json`、`go/main.go` (`pluginVersion`) | `README.md`、`go/assets/management.html`、`go/gemini_test.go` |
 | `cursor-oauth` | `plugins.json`、`go/main.go` (`pluginVersion`) | `Makefile` (`VERSION`)、`go/internal/plugin/handler.go` (`PluginVersion`)、`go/internal/plugin/handler_test.go`、`packaging/build-release.sh`、`packaging/build-store-release.sh`、`README.md`、`README.en.md` |
 | `cpa-manager-plus` | `plugins.json`、`go/main.go` (`pluginVersion`) | `Makefile` (`VERSION`)、`go/main_test.go`、`go/internal/app/runtime.go` (`runtimeVersion`)、`go/internal/app/runtime_test.go`、`go/internal/pricesync/sync.go` (`User-Agent`)、`web/package.json`、`web/package-lock.json` (顶层与 `packages[""]`) |
 

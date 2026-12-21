@@ -40,6 +40,12 @@ func TestScopedReplay(t *testing.T) {
 		t.Fatal("duplicate")
 	}
 }
+func init() {
+	// Keep existing unit and synctest suites isolated from host cache directories;
+	// persistence tests set explicit provenance-file paths or restore defaultProvenancePathFn.
+	defaultProvenancePathFn = func() (string, error) { return "", nil }
+}
+
 func configureTest(t *testing.T, config string) {
 	t.Helper()
 	raw, _ := json.Marshal(lifecycleRequest{SchemaVersion: pluginabi.SchemaVersion, ConfigYAML: []byte(config)})

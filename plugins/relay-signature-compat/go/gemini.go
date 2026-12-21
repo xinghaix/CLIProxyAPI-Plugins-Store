@@ -19,7 +19,7 @@ const (
 	cpaGeminiCarrierPfx  = "cpa-gemini-carrier-v1:"
 	cpaCommentaryMarker  = "cpa:commentary:v1"
 
-	maxSigOwnerEntries   = 4096
+	maxSigOwnerEntries   = 16384
 	maxOwnersPerSig      = 8
 	maxGeminiStreamParts = 256
 	geminiPartOverhead   = 256
@@ -194,6 +194,7 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 	if sigOwner == nil {
 		sigOwner = map[digest]sigOwnerRecord{}
 	}
+	dirty := false
 	for _, raw := range sigs {
 		sig := normalizeSigPayload(raw)
 		if sig == "" || isGeminiBypassSentinel(sig) {
@@ -202,15 +203,21 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 		k := sigDigest(sig)
 		rec, exists := sigOwner[k]
 		if exists {
+			prevLen := len(rec.owners)
 			rec.owners = pruneExpiredOwners(rec.owners, now)
+			if len(rec.owners) != prevLen {
+				dirty = true
+			}
 		} else if len(sigOwner) >= maxSigOwnerEntries {
 			evictOldestSigOwnerLocked(now)
+			dirty = true
 		}
 		updated := false
 		for i := range rec.owners {
 			if rec.owners[i].authID == authID && rec.owners[i].targetFormat == targetFormat && rec.owners[i].model == model {
 				if exp.After(rec.owners[i].expires) {
 					rec.owners[i].expires = exp
+					dirty = true
 				}
 				updated = true
 				break
@@ -228,10 +235,14 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 			} else {
 				rec.owners = append(rec.owners, sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, expires: exp})
 			}
+			dirty = true
 		}
 		lruSeq++
 		rec.seq = lruSeq
 		sigOwner[k] = rec
+	}
+	if dirty {
+		markSigOwnerDirtyLocked(now)
 	}
 }
 
@@ -270,12 +281,17 @@ func renewSigOwnerDigestsLocked(digests []digest, authID, targetFormat, model st
 	if len(digests) == 0 || authID == "" || !isSupportedTargetFormat(targetFormat) {
 		return
 	}
+	dirty := false
 	for _, k := range digests {
 		rec, ok := sigOwner[k]
 		if !ok {
 			continue
 		}
+		prevLen := len(rec.owners)
 		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) != prevLen {
+			dirty = true
+		}
 		if len(rec.owners) == 0 {
 			delete(sigOwner, k)
 			continue
@@ -286,6 +302,7 @@ func renewSigOwnerDigestsLocked(digests []digest, authID, targetFormat, model st
 				if newExp.After(rec.owners[i].expires) {
 					rec.owners[i].expires = newExp
 					changed = true
+					dirty = true
 				}
 			}
 		}
@@ -294,6 +311,9 @@ func renewSigOwnerDigestsLocked(digests []digest, authID, targetFormat, model st
 			rec.seq = lruSeq
 		}
 		sigOwner[k] = rec
+	}
+	if dirty {
+		markSigOwnerDirtyLocked(now)
 	}
 }
 
@@ -324,17 +344,24 @@ func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time
 
 	k := sigDigest(payload)
 	if rec, ok := sigOwner[k]; ok {
+		prevLen := len(rec.owners)
 		rec.owners = pruneExpiredOwners(rec.owners, now)
+		dirty := len(rec.owners) != prevLen
 		if len(rec.owners) == 0 {
 			delete(sigOwner, k)
+			if dirty {
+				markSigOwnerDirtyLocked(now)
+			}
 		} else {
 			matchedLocal := false
+			provTTL := limit.effectiveProvenanceTTL()
 			for i := range rec.owners {
 				if rec.owners[i].targetFormat == targetFormat && rec.owners[i].authID == authID && rec.owners[i].model == model {
 					matchedLocal = true
-					if limit.TTL > 0 {
-						if newExp := now.Add(limit.TTL); newExp.After(rec.owners[i].expires) {
+					if provTTL > 0 {
+						if newExp := now.Add(provTTL); newExp.After(rec.owners[i].expires) {
 							rec.owners[i].expires = newExp
+							dirty = true
 						}
 					}
 				}
@@ -343,9 +370,15 @@ func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time
 				lruSeq++
 				rec.seq = lruSeq
 				sigOwner[k] = rec
+				if dirty {
+					markSigOwnerDirtyLocked(now)
+				}
 				return sigClassLocal
 			}
 			sigOwner[k] = rec
+			if dirty {
+				markSigOwnerDirtyLocked(now)
+			}
 			return sigClassKnownForeign
 		}
 	}
@@ -1340,7 +1373,7 @@ func lookupGeminiMatchesLocked(requestID, authID, model, fallbackMode string, pl
 								}
 							}
 						}
-						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatGemini, v.model, v.expires, now)
+						renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatGemini, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 					}
 					saved[hitKey] = v
 					restoredRaw = v.signed
@@ -2154,10 +2187,11 @@ func finalizeGeminiCapture(id, authID, model string, callerKey, scope, prefix, h
 	}
 	sweepExpiredLocked(id, now)
 	exp := now.Add(ttl)
+	provExp := now.Add(limit.effectiveProvenanceTTL())
 
 	// Always record signature provenance (even for partialArgs, lossy, or truncated turns)
 	// so cross-protocol auto/strict fallback recognizes native signatures accurately.
-	recordSigOwnerLocked(observedSigs, authID, targetFormatGemini, model, exp, now)
+	recordSigOwnerLocked(observedSigs, authID, targetFormatGemini, model, provExp, now)
 
 	if !canCacheTurn {
 		traceLocked(id, "provenance_recorded")
