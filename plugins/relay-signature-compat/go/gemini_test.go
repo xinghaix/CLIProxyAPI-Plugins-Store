@@ -531,8 +531,8 @@ rules:
 	if err := json.Unmarshal(resp.Body, &st); err != nil {
 		t.Fatalf("decode statusResponse: %v", err)
 	}
-	if st.Version != "0.3.7" {
-		t.Fatalf("expected version 0.3.7, got %q", st.Version)
+	if st.Version != "0.3.8" {
+		t.Fatalf("expected version 0.3.8, got %q", st.Version)
 	}
 	if st.Config.CrossProtocolFallback != "strict" {
 		t.Fatalf("expected cross_protocol_fallback=strict, got %q", st.Config.CrossProtocolFallback)

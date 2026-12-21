@@ -207,6 +207,22 @@ func (rules ruleSet) matches(id, model string) bool {
 	return false
 }
 
+// matchesRequest returns true when the credential and EITHER the canonical upstream
+// execution model or the pre-alias client-requested model matches a configured rule.
+// An empty upstream execution model is always rejected so invalid requests never enter.
+func (rules ruleSet) matchesRequest(id, model, requestedModel string) bool {
+	if id == "" || strings.TrimSpace(model) == "" {
+		return false
+	}
+	if rules.matches(id, model) {
+		return true
+	}
+	if rm := strings.TrimSpace(requestedModel); rm != "" && rm != model {
+		return rules.matches(id, rm)
+	}
+	return false
+}
+
 func configEqual(a, b config) bool {
 	if a.Limits != b.Limits ||
 		a.Diagnostics != b.Diagnostics ||

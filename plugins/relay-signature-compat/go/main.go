@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.7"
+var pluginVersion = "0.3.8"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -289,10 +289,12 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		return emptyOK, nil
 	case pluginabi.MethodRequestComplete:
 		var r struct {
-			RequestID string
+			RequestID  string
+			StatusCode int
+			Error      string
 		}
 		if json.Unmarshal(raw, &r) == nil && r.RequestID != "" {
-			completeRequest(r.RequestID)
+			completeRequestWithStatus(r.RequestID, r.StatusCode, r.Error)
 		}
 		return emptyOK, nil
 	default:

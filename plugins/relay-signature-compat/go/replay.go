@@ -21,43 +21,70 @@ type digest = [32]byte
 
 const (
 	// Separate budgets for retained SSE parser buffers and encoded signed blocks.
-	retainedBudget    = 32 << 20
-	maxActiveAttempts = 64
-	maxSavedEntries   = 512
-	maxByTurnEntries  = maxSavedEntries * 2
-	maxCallerByTurn   = maxSavedEntries
-	maxRequestBytes   = 4 << 20
-	recentEventsCap   = 120
+	retainedBudget      = 32 << 20
+	maxActiveAttempts   = 64
+	maxSavedEntries     = 512
+	maxByTurnEntries    = maxSavedEntries * 2
+	maxCallerByTurn     = maxSavedEntries
+	maxRequestBytes     = 4 << 20
+	recentEventsCap     = 120
+	recentRuleMissCap   = 32
+	maxPendingSentSigs  = 256
+	maxAliasAuthBuckets = 64
+	maxAliasesPerAuth   = 128
+	maxAliasesPerModel  = 8
 )
 
 type attempt struct {
-	link         *translation
-	stream       bool
-	targetFormat string
-	authID       string
-	model        string
-	callerKey    digest
-	scope        digest
-	prefix       digest
-	historyHash  digest
-	cacheGen     uint64
-	ruleGen      uint64
-	expires      time.Time
-	rawBytes     int
-	sse          *sseParser
-	geminiSSE    *geminiStreamParser
+	link           *translation
+	stream         bool
+	targetFormat   string
+	authID         string
+	model          string
+	requestedModel string
+	callerKey      digest
+	scope          digest
+	exactScope     digest
+	prefix         digest
+	historyHash    digest
+	cacheGen       uint64
+	ruleGen        uint64
+	expires        time.Time
+	rawBytes       int
+	sse            *sseParser
+	geminiSSE      *geminiStreamParser
 }
 
 type entry struct {
-	expires      time.Time
-	signed       []byte
-	sigDigests   []digest
-	seq          uint64
-	authID       string
-	model        string
-	targetFormat string
-	callerKey    digest
-	turnKey      digest
+	expires        time.Time
+	signed         []byte
+	sigDigests     []digest
+	seq            uint64
+	authID         string
+	model          string
+	requestedModel string
+	targetFormat   string
+	callerKey      digest
+	turnKey        digest
+}
+
+type sentSigTrack struct {
+	authID         string
+	targetFormat   string
+	model          string
+	requestedModel string
+	digests        []digest
+	expires        time.Time
+}
+
+type ruleMissRecord struct {
+	AuthIndex      string `json:"auth_index"`
+	Model          string `json:"model"`
+	RequestedModel string `json:"requested_model,omitempty"`
+	SourceFormat   string `json:"source_format"`
+	ToFormat       string `json:"to_format"`
+	Count          uint64 `json:"count"`
+	LastSeenMs     int64  `json:"last_seen_ms"`
 }
 
 func (e entry) retainedBytes() int {
@@ -85,6 +112,10 @@ var (
 	saved                      map[digest]entry
 	byTurn                     map[digest]turnSlot
 	sigOwner                   map[digest]sigOwnerRecord
+	revokedSig                 map[digest]sigOwnerRecord
+	pendingSentSigs            map[string]sentSigTrack
+	recentRuleMisses           map[string]*ruleMissRecord
+	learnedAliases             map[string]map[string][]string
 	scopeBlockedUntil          map[digest]time.Time
 	globalFallbackBlockedUntil time.Time
 	savedBytes                 int
@@ -120,6 +151,10 @@ func init() {
 	saved = map[digest]entry{}
 	byTurn = map[digest]turnSlot{}
 	sigOwner = map[digest]sigOwnerRecord{}
+	revokedSig = map[digest]sigOwnerRecord{}
+	pendingSentSigs = map[string]sentSigTrack{}
+	recentRuleMisses = map[string]*ruleMissRecord{}
+	learnedAliases = map[string]map[string][]string{}
 	scopeBlockedUntil = map[digest]time.Time{}
 	authInvalidGen = map[string]uint64{}
 	ruleGen = 1
@@ -216,6 +251,9 @@ func markNormalizedLocked(a *attempt) {
 }
 
 func reset(next ruleSet, cfg config) {
+	mu.Lock()
+	stopProvenanceTimerLocked()
+	mu.Unlock()
 	provFlushWg.Wait()
 	enabled, storePath, pathErr := resolveProvenanceStorage(cfg)
 	mu.Lock()
@@ -236,6 +274,7 @@ func reset(next ruleSet, cfg config) {
 func shutdownReset() {
 	mu.Lock()
 	provStopping = true
+	stopProvenanceTimerLocked()
 	shouldFlush := provEnabled && provPath != "" && provDirty
 	mu.Unlock()
 
@@ -272,6 +311,10 @@ func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	saved = map[digest]entry{}
 	byTurn = map[digest]turnSlot{}
 	sigOwner = map[digest]sigOwnerRecord{}
+	revokedSig = map[digest]sigOwnerRecord{}
+	pendingSentSigs = map[string]sentSigTrack{}
+	recentRuleMisses = map[string]*ruleMissRecord{}
+	learnedAliases = map[string]map[string][]string{}
 	scopeBlockedUntil = map[digest]time.Time{}
 	globalFallbackBlockedUntil = time.Time{}
 	savedBytes = 0
@@ -329,7 +372,7 @@ func reconfigure(next ruleSet, cfg config) {
 	// in byTurn), and clamp live expiries if cache-ttl was shortened.
 	var toEvict []digest
 	for k, v := range saved {
-		if !next.matches(v.authID, v.model) {
+		if !matchesRequestWithAliasesLocked(next, v.authID, v.model, v.requestedModel) {
 			toEvict = append(toEvict, k)
 		} else if v.expires.After(maxSaveExp) {
 			v.expires = maxSaveExp
@@ -346,34 +389,49 @@ func reconfigure(next ruleSet, cfg config) {
 			byTurn[k] = s
 		}
 	}
-	sigOwnerChanged := false
-	for k, rec := range sigOwner {
-		prevLen := len(rec.owners)
-		kept := rec.owners[:0]
-		for _, own := range rec.owners {
-			if !next.matches(own.authID, own.model) {
-				sigOwnerChanged = true
-				continue
+	pruneMap := func(m map[digest]sigOwnerRecord) bool {
+		changed := false
+		for k, rec := range m {
+			prevLen := len(rec.owners)
+			kept := rec.owners[:0]
+			for _, own := range rec.owners {
+				if !matchesRequestWithAliasesLocked(next, own.authID, own.model, own.requestedModel) {
+					changed = true
+					continue
+				}
+				if own.expires.After(maxProvExp) {
+					own.expires = maxProvExp
+					changed = true
+				}
+				kept = append(kept, own)
 			}
-			if own.expires.After(maxProvExp) {
-				own.expires = maxProvExp
-				sigOwnerChanged = true
+			if len(kept) == 0 {
+				delete(m, k)
+				if prevLen > 0 {
+					changed = true
+				}
+			} else {
+				rec.owners = kept
+				m[k] = rec
 			}
-			kept = append(kept, own)
 		}
-		if len(kept) == 0 {
-			delete(sigOwner, k)
-			if prevLen > 0 {
-				sigOwnerChanged = true
-			}
-		} else {
-			rec.owners = kept
-			sigOwner[k] = rec
+		return changed
+	}
+	sigOwnerChanged := pruneMap(sigOwner)
+	if pruneMap(revokedSig) {
+		sigOwnerChanged = true
+	}
+	for k, miss := range recentRuleMisses {
+		if matchesRequestWithAliasesLocked(next, miss.AuthIndex, miss.Model, miss.RequestedModel) {
+			delete(recentRuleMisses, k)
 		}
 	}
 	// Apply updated provenance persistence configuration.
 	provEnabled = newEnabled
 	provPath = newPath
+	if !newEnabled {
+		stopProvenanceTimerLocked()
+	}
 	if pathErr != nil {
 		provLastError = sanitizeStoreError(pathErr)
 		traceLocked("", "provenance_load_error")
@@ -381,7 +439,7 @@ func reconfigure(next ruleSet, cfg config) {
 		provLastError = ""
 	}
 	needLoad := newEnabled && newPath != "" && (!prevEnabled || prevPath != newPath)
-	if sigOwnerChanged || (newEnabled && newPath != "" && prevPath != newPath && len(sigOwner) > 0) {
+	if sigOwnerChanged || (newEnabled && newPath != "" && prevPath != newPath && (len(sigOwner) > 0 || len(revokedSig) > 0)) {
 		provDirty = true
 		provDirtySeq++
 	}
@@ -390,7 +448,7 @@ func reconfigure(next ruleSet, cfg config) {
 	// attempts so narrowed-sibling patterns never wrongly reject them, and clamp deadlines.
 	var cancelIDs []string
 	for id, a := range active {
-		if !next.matches(a.authID, a.model) {
+		if !matchesRequestWithAliasesLocked(next, a.authID, a.model, a.requestedModel) {
 			cancelIDs = append(cancelIDs, id)
 		} else {
 			if len(narrowed) > 0 && a.ruleGen <= authInvalidGen[a.authID] {
@@ -637,9 +695,166 @@ func sweepExpiredLocked(id string, now time.Time) {
 			sigOwner[k] = rec
 		}
 	}
+	for k, rec := range revokedSig {
+		prevLen := len(rec.owners)
+		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) != prevLen {
+			sigOwnerPruned = true
+		}
+		if len(rec.owners) == 0 {
+			delete(revokedSig, k)
+		} else {
+			revokedSig[k] = rec
+		}
+	}
+	for k, tr := range pendingSentSigs {
+		if !now.Before(tr.expires) {
+			delete(pendingSentSigs, k)
+		}
+	}
 	if sigOwnerPruned {
 		provDirty = true
 		provDirtySeq++
+	}
+}
+
+func recordPendingSentSigs(requestID, authID, targetFormat, model, requestedModel string, digests []digest, now time.Time) {
+	if requestID == "" || authID == "" || !isSupportedTargetFormat(targetFormat) || len(digests) == 0 {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if pendingSentSigs == nil {
+		pendingSentSigs = map[string]sentSigTrack{}
+	}
+	if len(pendingSentSigs) >= maxPendingSentSigs {
+		for k, tr := range pendingSentSigs {
+			if !now.Before(tr.expires) {
+				delete(pendingSentSigs, k)
+			}
+		}
+		if len(pendingSentSigs) >= maxPendingSentSigs {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, tr := range pendingSentSigs {
+				if oldestKey == "" || tr.expires.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = tr.expires
+				}
+			}
+			if oldestKey != "" {
+				delete(pendingSentSigs, oldestKey)
+			}
+		}
+	}
+	timeout := limit.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Minute
+	}
+	pendingSentSigs[requestID] = sentSigTrack{
+		authID:         authID,
+		targetFormat:   targetFormat,
+		model:          model,
+		requestedModel: requestedModel,
+		digests:        digests,
+		expires:        now.Add(timeout),
+	}
+}
+
+func recordObservedAliasLocked(authID, model, requestedModel string) {
+	model = strings.TrimSpace(model)
+	req := strings.TrimSpace(requestedModel)
+	if authID == "" || model == "" || req == "" || req == model {
+		return
+	}
+	if learnedAliases == nil {
+		learnedAliases = map[string]map[string][]string{}
+	}
+	byModel := learnedAliases[authID]
+	if byModel == nil {
+		if len(learnedAliases) >= maxAliasAuthBuckets {
+			return
+		}
+		byModel = map[string][]string{}
+		learnedAliases[authID] = byModel
+	}
+	aliases := byModel[model]
+	if len(aliases) == 0 && len(byModel) >= maxAliasesPerAuth {
+		return
+	}
+	for _, existing := range aliases {
+		if existing == req {
+			return
+		}
+	}
+	if len(aliases) >= maxAliasesPerModel {
+		copy(aliases, aliases[1:])
+		aliases[len(aliases)-1] = req
+		byModel[model] = aliases
+		return
+	}
+	byModel[model] = append(aliases, req)
+}
+
+// matchesRequestWithAliasesLocked checks whether targetRules matches (id, model, requestedModel),
+// including any previously observed pre-alias name for (id, model). This allows rules configured
+// on an alias to cover both aliased and direct canonical requests (and share one cache bucket),
+// without falsely matching unrelated unmapped models.
+func matchesRequestWithAliasesLocked(targetRules ruleSet, id, model, requestedModel string) bool {
+	if targetRules.matchesRequest(id, model, requestedModel) {
+		return true
+	}
+	if id == "" || strings.TrimSpace(model) == "" {
+		return false
+	}
+	if byModel := learnedAliases[id]; byModel != nil {
+		for _, alias := range byModel[model] {
+			if targetRules.matches(id, alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func recordRuleMissLocked(authID, model, requestedModel, sourceFormat, toFormat string, now time.Time) {
+	if authID == "" || model == "" {
+		return
+	}
+	if recentRuleMisses == nil {
+		recentRuleMisses = map[string]*ruleMissRecord{}
+	}
+	reqModel := strings.TrimSpace(requestedModel)
+	if reqModel == model {
+		reqModel = ""
+	}
+	key := authID + "\x00" + model + "\x00" + reqModel + "\x00" + sourceFormat + "\x00" + toFormat
+	if rec, ok := recentRuleMisses[key]; ok {
+		rec.Count++
+		rec.LastSeenMs = now.UnixMilli()
+		return
+	}
+	if len(recentRuleMisses) >= recentRuleMissCap {
+		var victim string
+		var oldest int64
+		for k, rec := range recentRuleMisses {
+			if victim == "" || rec.LastSeenMs < oldest {
+				victim = k
+				oldest = rec.LastSeenMs
+			}
+		}
+		if victim != "" {
+			delete(recentRuleMisses, victim)
+		}
+	}
+	recentRuleMisses[key] = &ruleMissRecord{
+		AuthIndex:      authID,
+		Model:          model,
+		RequestedModel: reqModel,
+		SourceFormat:   sourceFormat,
+		ToFormat:       toFormat,
+		Count:          1,
+		LastSeenMs:     now.UnixMilli(),
 	}
 }
 
@@ -664,11 +879,14 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 
 	mu.Lock()
 	deleteActiveLocked(r.RequestID)
-	if !rules.matches(id, r.Model) {
+	delete(pendingSentSigs, r.RequestID)
+	recordObservedAliasLocked(id, r.Model, r.RequestedModel)
+	if !matchesRequestWithAliasesLocked(rules, id, r.Model, r.RequestedModel) {
 		// Quietly skip unrelated channels (e.g. Codex/OpenAI)
 		// and count_tokens probes so they do not flood diagnostic events.
 		if isSupportedTargetFormat(r.ToFormat) && r.Metadata["_count_tokens_operation"] != true {
 			traceLocked(r.RequestID, "rule_miss")
+			recordRuleMissLocked(id, r.Model, r.RequestedModel, r.SourceFormat, r.ToFormat, time.Now())
 		}
 		mu.Unlock()
 		return nil
@@ -711,26 +929,32 @@ func after(r pluginapi.RequestInterceptRequest) []byte {
 		return nil
 	}
 	callerKey := hash(r.CallerScope)
-	scope := hash([]any{id, r.ToFormat, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
+	// turnScope preserves strict SourceFormat isolation for drifted/compacted byTurn fallback.
+	// exactScope omits r.SourceFormat and r.RequestedModel so switching downstream client
+	// protocols or aliases on the exact same upstream conversation seamlessly hits exact replay cache.
+	turnScope := hash([]any{id, r.ToFormat, r.Model, r.CallerScope, r.SourceFormat, body["metadata"]})
+	exactScope := hash([]any{id, r.ToFormat, r.Model, r.CallerScope, body["metadata"]})
 	a := &attempt{
-		stream:       r.Stream,
-		targetFormat: r.ToFormat,
-		authID:       id,
-		model:        r.Model,
-		callerKey:    callerKey,
-		scope:        scope,
-		cacheGen:     curCacheGen,
-		ruleGen:      curRuleGen,
-		expires:      now.Add(curTimeout),
+		stream:         r.Stream,
+		targetFormat:   r.ToFormat,
+		authID:         id,
+		model:          r.Model,
+		requestedModel: strings.TrimSpace(r.RequestedModel),
+		callerKey:      callerKey,
+		scope:          turnScope,
+		exactScope:     exactScope,
+		cacheGen:       curCacheGen,
+		ruleGen:        curRuleGen,
+		expires:        now.Add(curTimeout),
 	}
 
 	if r.SourceFormat != r.ToFormat {
-		return bridge(r, body, a, scope, curPolicyGen, inflightFull)
+		return bridge(r, body, a, exactScope, turnScope, curPolicyGen, inflightFull)
 	}
 	if r.ToFormat == targetFormatGemini {
-		return replayGeminiDirect(r.RequestID, r.Body, body, a, callerKey, scope, curPolicyGen)
+		return replayGeminiDirect(r.RequestID, r.Body, body, a, callerKey, exactScope, turnScope, curPolicyGen)
 	}
-	return replayDirect(r.RequestID, body, a, callerKey, scope, curPolicyGen)
+	return replayDirect(r.RequestID, body, a, callerKey, exactScope, turnScope, curPolicyGen)
 }
 
 type replayCandidate struct {
@@ -770,12 +994,12 @@ func needsSignatureReplay(content any) bool {
 	return hasTool
 }
 
-func prepareReplay(body obj, callerKey, scope digest) replayPlan {
+func prepareReplay(body obj, callerKey, exactScope, turnScope digest) replayPlan {
 	msgs, ok := body["messages"].([]any)
 	if !ok {
 		return replayPlan{}
 	}
-	prefix := hash([]any{scope, body["metadata"], stable(body["system"]), stable(body["tools"])})
+	prefix := hash([]any{exactScope, body["metadata"], stable(body["system"]), stable(body["tools"])})
 	var cands []replayCandidate
 	for i, raw := range msgs {
 		m, ok := raw.(obj)
@@ -786,11 +1010,11 @@ func prepareReplay(body obj, callerKey, scope digest) replayPlan {
 		keyMsg["content"] = stable(m["content"])
 		prefix = hash([]any{prefix, keyMsg})
 		if m["role"] == "assistant" && i+1 < len(msgs) && needsSignatureReplay(m["content"]) {
-			turnKey := hash([]any{scope, obj{"role": "assistant", "content": keyMsg["content"]}})
+			turnKey := hash([]any{turnScope, obj{"role": "assistant", "content": keyMsg["content"]}})
 			cands = append(cands, replayCandidate{msgIdx: i, prefix: prefix, turnKey: turnKey})
 		}
 	}
-	return replayPlan{callerKey: callerKey, scope: scope, prefix: prefix, candidates: cands, msgs: msgs, valid: true}
+	return replayPlan{callerKey: callerKey, scope: turnScope, prefix: prefix, candidates: cands, msgs: msgs, valid: true}
 }
 
 type matchedRestore struct {
@@ -929,13 +1153,14 @@ func applyRestores(msgs []any, matched []matchedRestore) bool {
 	return changed
 }
 
-func replayDirect(requestID string, body obj, a *attempt, callerKey, scope digest, startPolicyGen uint64) []byte {
+func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope, turnScope digest, startPolicyGen uint64) []byte {
 	now := time.Now()
 	mu.Lock()
 	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
-		if rules.matches(a.authID, a.model) {
+		if matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 			scrubbed := scrubForeignClaudeLocked(body, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
 			mu.Unlock()
+			recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
 			if scrubbed {
 				trace(requestID, "cross_protocol_fallback")
 				if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
@@ -947,7 +1172,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 		mu.Unlock()
 		return nil
 	}
-	if !rules.matches(a.authID, a.model) {
+	if !matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 		mu.Unlock()
 		return nil
 	}
@@ -959,8 +1184,9 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 		scrubbedOrig, _ = json.Marshal(body)
 	}
 
-	plan := prepareReplay(body, callerKey, scope)
+	plan := prepareReplay(body, callerKey, exactScope, turnScope)
 	if !plan.valid {
+		recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
 		if scrubbedForeign && len(scrubbedOrig) > 0 && len(scrubbedOrig) <= maxRequestBytes {
 			trace(requestID, "cross_protocol_fallback")
 			return scrubbedOrig
@@ -970,12 +1196,13 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	now = time.Now()
 	mu.Lock()
 	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
-		if rules.matches(a.authID, a.model) {
+		if matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 			if scrubForeignClaudeLocked(body, a.authID, a.model, currentCfg.CrossProtocolFallback, now) {
 				scrubbedForeign = true
 			}
 		}
 		mu.Unlock()
+		recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
 		if scrubbedForeign {
 			trace(requestID, "cross_protocol_fallback")
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
@@ -984,7 +1211,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 		}
 		return nil
 	}
-	if !rules.matches(a.authID, a.model) {
+	if !matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 		mu.Unlock()
 		return nil
 	}
@@ -1006,6 +1233,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, scope diges
 	mu.Unlock()
 
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
+	recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
 	if !didRestore && !scrubbedForeign {
 		return nil
 	}
@@ -1116,6 +1344,7 @@ type consumeResult struct {
 	targetFormat   string
 	authID         string
 	model          string
+	requestedModel string
 	callerKey      digest
 	scope          digest
 	prefix         digest
@@ -1150,9 +1379,22 @@ func capture(id string, b []byte, stream bool) {
 }
 
 func completeRequest(id string) {
+	completeRequestWithStatus(id, 0, "")
+}
+
+func completeRequestWithStatus(id string, statusCode int, errText string) {
 	var res consumeResult
 	now := time.Now()
 	mu.Lock()
+	if tr, hasTracked := pendingSentSigs[id]; hasTracked {
+		delete(pendingSentSigs, id)
+		if isSignatureRejectionError(statusCode, errText) && len(tr.digests) > 0 {
+			revExp := now.Add(limit.effectiveProvenanceTTL())
+			if revokeSigDigestsLocked(tr.digests, tr.authID, tr.targetFormat, tr.model, tr.requestedModel, revExp, now) > 0 {
+				traceLocked(id, "signature_revoked")
+			}
+		}
+	}
 	a := active[id]
 	if a != nil && a.targetFormat == targetFormatGemini && a.stream && a.geminiSSE != nil && a.geminiSSE.sawFinish {
 		if !now.Before(a.expires) {
@@ -1163,6 +1405,7 @@ func completeRequest(id string) {
 				targetFormat:   targetFormatGemini,
 				authID:         a.authID,
 				model:          a.model,
+				requestedModel: a.requestedModel,
 				callerKey:      a.callerKey,
 				scope:          a.scope,
 				prefix:         a.prefix,
@@ -1185,10 +1428,10 @@ func completeRequest(id string) {
 
 func finalizeAttemptCapture(id string, res consumeResult, rawNonStream []byte, stream bool) {
 	if res.targetFormat == targetFormatGemini {
-		finalizeGeminiCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.historyHash, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
+		finalizeGeminiCapture(id, res.authID, res.model, res.requestedModel, res.callerKey, res.scope, res.prefix, res.historyHash, res.blocks, res.finishReason, res.hasPartialArgs, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
 		return
 	}
-	finalizeCapture(id, res.authID, res.model, res.callerKey, res.scope, res.prefix, res.blocks, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
+	finalizeCaptureWithAlias(id, res.authID, res.model, res.requestedModel, res.callerKey, res.scope, res.prefix, res.blocks, rawNonStream, stream, res.curGen, res.startRuleGen, res.ttl)
 }
 
 func rejectCaptureLocked(id string, a *attempt, n int) bool {
@@ -1266,6 +1509,7 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) consumeResult {
 		targetFormat:   a.targetFormat,
 		authID:         a.authID,
 		model:          a.model,
+		requestedModel: a.requestedModel,
 		callerKey:      a.callerKey,
 		scope:          a.scope,
 		prefix:         a.prefix,
@@ -1282,6 +1526,10 @@ func consumeLocked(id string, a *attempt, b []byte, stream bool) consumeResult {
 }
 
 func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
+	finalizeCaptureWithAlias(id, authID, model, "", callerKey, scope, prefix, blocks, rawNonStream, stream, startCacheGen, startRuleGen, ttl)
+}
+
+func finalizeCaptureWithAlias(id, authID, model, requestedModel string, callerKey, scope, prefix digest, blocks []any, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
 	allBlocks := blocks
 	isToolStop := stream
 	if !stream {
@@ -1308,13 +1556,13 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 	if len(signed) == 0 {
 		if len(allSigs) > 0 {
 			mu.Lock()
-			if cacheGen == startCacheGen && startRuleGen > authInvalidGen[authID] && rules.matches(authID, model) {
+			if cacheGen == startCacheGen && startRuleGen > authInvalidGen[authID] && matchesRequestWithAliasesLocked(rules, authID, model, requestedModel) {
 				now := time.Now()
 				if limit.TTL > 0 && limit.TTL < ttl {
 					ttl = limit.TTL
 				}
 				sweepExpiredLocked(id, now)
-				recordSigOwnerLocked(allSigs, authID, targetFormatClaude, model, now.Add(limit.effectiveProvenanceTTL()), now)
+				recordSigOwnerWithAliasLocked(allSigs, authID, targetFormatClaude, model, requestedModel, now.Add(limit.effectiveProvenanceTTL()), now)
 				traceLocked(id, "provenance_recorded")
 			}
 			mu.Unlock()
@@ -1336,7 +1584,7 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 
 	mu.Lock()
 	defer mu.Unlock()
-	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !rules.matches(authID, model) {
+	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !matchesRequestWithAliasesLocked(rules, authID, model, requestedModel) {
 		return
 	}
 	now := time.Now()
@@ -1346,11 +1594,11 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 	sweepExpiredLocked(id, now)
 	exp := now.Add(ttl)
 	provExp := now.Add(limit.effectiveProvenanceTTL())
-	recordSigOwnerLocked(sigs, authID, targetFormatClaude, model, provExp, now)
-	storeSavedEntryLocked(id, authID, model, targetFormatClaude, callerKey, key, turnKey, raw, savedDigests, exp, now)
+	recordSigOwnerWithAliasLocked(sigs, authID, targetFormatClaude, model, requestedModel, provExp, now)
+	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatClaude, callerKey, key, turnKey, raw, savedDigests, exp, now)
 }
 
-func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, key, turnKey digest, raw []byte, digests []digest, exp, now time.Time) {
+func storeSavedEntryLocked(id, authID, model, requestedModel, targetFormat string, callerKey, key, turnKey digest, raw []byte, digests []digest, exp, now time.Time) {
 	hasTurnKey := turnKey != (digest{})
 	var existingSlot turnSlot
 	var hasTurnSlot bool
@@ -1378,14 +1626,15 @@ func storeSavedEntryLocked(id, authID, model, targetFormat string, callerKey, ke
 		return
 	}
 	nextEntry := entry{
-		expires:      exp,
-		signed:       raw,
-		sigDigests:   digests,
-		authID:       authID,
-		model:        model,
-		targetFormat: targetFormat,
-		callerKey:    callerKey,
-		turnKey:      turnKey,
+		expires:        exp,
+		signed:         raw,
+		sigDigests:     digests,
+		authID:         authID,
+		model:          model,
+		requestedModel: requestedModel,
+		targetFormat:   targetFormat,
+		callerKey:      callerKey,
+		turnKey:        turnKey,
 	}
 	entrySize := nextEntry.retainedBytes()
 	if entrySize > retainedBudget {
