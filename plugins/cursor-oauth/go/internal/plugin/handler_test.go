@@ -31,9 +31,9 @@ func Test_Handler_Register_declares_cursor_auth_models_and_executor(t *testing.T
 	require.Contains(t, string(response.Result), `"usage_plugin":false`)
 	require.Contains(t, string(response.Result), `"request_interceptor":true`)
 	require.Contains(t, string(response.Result), `"request_lifecycle_plugin":true`)
-	require.Contains(t, string(response.Result), `"Name":"Cursor"`)
-	require.Contains(t, string(response.Result), `"Version":"0.6.3"`)
-	require.Contains(t, string(response.Result), `"GitHubRepository":"https://github.com/xinghaix/CLIProxyAPI-Plugins-Store"`)
+	require.Contains(t, string(response.Result), `"Name":"Cursor OAuth"`)
+	require.Contains(t, string(response.Result), `"Version":"0.6.4"`)
+	require.Contains(t, string(response.Result), `"GitHubRepository":"https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth"`)
 }
 
 func Test_Handler_ManagementRegister_exposes_cursor_management_resource_and_authenticated_routes(t *testing.T) {

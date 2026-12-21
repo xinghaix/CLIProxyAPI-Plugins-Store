@@ -1,11 +1,11 @@
-# relay-signature-compat · 0.3.12
+# relay-signature-compat · 0.3.13
 
-基于 `anthropic-relay-compat` v0.3.5 演进而来的**双协议思考签名缓存与跨协议切换兜底插件**（CPA v8.1.27 / Schema v13，不适用于 CPA v7）。同时支持 **Anthropic Messages（`claude`）** 与 **Gemini / Vertex AI（`gemini` / `vertex` / `aistudio`）** 两类上游协议，无论下游客户端使用 Claude、OpenAI Chat Completions、OpenAI Responses、Codex 还是 Gemini 协议（流式与非流式）均可生效。
+**双协议思考签名缓存与跨协议切换兜底插件**（CPA v8.1.27 / Schema v13，不适用于 CPA v7）。同时支持 **Anthropic Messages（`claude`）** 与 **Gemini / Vertex AI（`gemini` / `vertex` / `aistudio`）** 两类上游协议，无论下游客户端使用 Claude、OpenAI Chat Completions、OpenAI Responses、Codex 还是 Gemini 协议（流式与非流式）均可生效。
 
 ## 核心能力
 
 1. **双协议同渠道无损缓存与回放 + 模型别名前后统一共享**
-   - **Anthropic Messages 上游（`claude`）**：完整继承 `anthropic-relay-compat` v0.3.5 的串行/并行工具调用思考签名采集、精确前缀回放（`cache_hit`）、前缀漂移按轮次兜底（`cache_hit_turn`）、滑动 TTL 续期、LRU 淘汰与无感热重载保活。
+   - **Anthropic Messages 上游（`claude`）**：支持串行/并行工具调用思考签名采集、精确前缀回放（`cache_hit`）、前缀漂移按轮次兜底（`cache_hit_turn`）、滑动 TTL 续期、LRU 淘汰与无感热重载保活。
    - **Gemini / Vertex 上游（`gemini`）**：支持直通（`gemini → gemini`）与跨协议转换（`claude / openai / openai-response / codex → gemini`），采集并按 `(auth_index, model, caller_scope)` 隔离缓存 `thought` 思考块、首个 `functionCall` 的 `thoughtSignature` 与终轮 `text` 签名；回放时保留实时 `functionCall.id` 且严格遵循 Gemini 4 Neon 并行调用规范（仅首个 `functionCall` 挂签名、兄弟调用不重复挂签名）。
    - **别名前后统一命中与共享缓存**：规则同时匹配上游真实模型名（`Model`）与客户端请求的模型别名（`RequestedModel`），并自动记录已观测到的 `(auth_index, canonical_model) ↔ alias` 映射；无论规则填写的是别名还是真实上游模型名，指向同一上游 `(auth_index, targetFormat, canonical_model)` 的别名前后请求都会**共享同一份热回放缓存与签名归属索引**。
    - **跨下游协议精确前缀共享**：同一会话在 `chat_completions`（`openai`）、`codex_responses`（`codex` / `openai-response`）、`anthropic_messages`（`claude`）与 `gemini` 间切换下游协议时，精确前缀回放缓存可直接命中（前缀漂移的 `byTurn` 兜底仍保持按 `SourceFormat` 严格隔离）。
@@ -55,7 +55,7 @@ plugins:
 
 ```bash
 GOCACHE=/tmp/go-build go test -race ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.12" -o relay-signature-compat-v0.3.12.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.13" -o relay-signature-compat-v0.3.13.so .
 ```
 
 ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
@@ -71,10 +71,9 @@ ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
 - `cross_protocol_fallback`：检测到跨协议/跨渠道未命中或外源签名，已自动清洗并在 Gemini/Vertex（及对接 `gemini-*` 的 Claude 中转渠道）工具轮注入 `skip_thought_signature_validator` 兜底。
 - `signature_revoked`：上游返回 400 签名无效（含 HTTP 错误与流式带内 `error` 帧），已自动吊销对应签名哈希并驱逐关联热缓存，以便下一次重试立即自愈。
 - `upstream_error`：上游返回流式带内错误帧，已安全中止采集（不误计为 `no_signed_tool`）。
-- 其余生命周期与超限事件与 `anthropic-relay-compat` 一致（`reconfigure_noop`、`cache_expired`、`cache_evicted`、`no_signed_tool`、`result_mismatch`、`ambiguous`、`capture_timeout`、`capture_oversize` 等）。
+- 其余生命周期与超限事件包括 `reconfigure_noop`、`cache_expired`、`cache_evicted`、`no_signed_tool`、`result_mismatch`、`ambiguous`、`capture_timeout`、`capture_oversize` 等。
 
-## 能力边界与迁移说明
+## 能力边界与使用说明
 
-- **切勿同时在相同规则上启用旧插件**：`relay-signature-compat` 已完整覆盖 `anthropic-relay-compat` 的全部能力；请在新插件安装并核对规则生效后，及时禁用或卸载旧版 `anthropic-relay-compat`。
 - **`auto` vs `strict` 选择**：搭配 7 天冷快照持久化，`auto` 与 `strict` 均可在 CPA 重启和跨天续聊后准确识别本地与外源签名；若存在插件安装前就已开启的旧会话，可切到 `strict` 模式立即清洗未验证历史签名（跑通一轮后即恢复原生签名链）。
 - **流式 `partialArgs` 与复杂多段签名响应**：当 Vertex 响应使用流式 `partialArgs` 或包含多组不连续签名布局时，插件会安全记录签名归属（保证不被误清洗），但不做有损回放覆盖。

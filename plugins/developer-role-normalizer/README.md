@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-`developer-role-normalizer`（当前版本 `v0.3.9`）是一个 CPA request normalizer 插件，用于兼容不支持 `developer` 消息角色的 OpenAI-compatible 上游。插件会在 CPA 转发请求前，把命中的 `messages[*].role == "developer"` 改写为 `system`。
+`developer-role-normalizer`（当前版本 `v0.3.10`）是一个 CPA request normalizer 插件，用于兼容不支持 `developer` 消息角色的 OpenAI-compatible 上游。插件会在 CPA 转发请求前，把命中的 `messages[*].role == "developer"` 改写为 `system`。
 
 默认策略是保守的：只处理目标格式为 `openai` / `codex`，且模型名包含 `deepseek` 的请求。
 
@@ -224,7 +224,7 @@ nm developer-role-normalizer.dylib | grep cliproxy_plugin_init
 将动态库放入 CPA 插件目录，例如：
 
 ```text
-plugins/linux/amd64/developer-role-normalizer-v0.3.9.so
+plugins/linux/amd64/developer-role-normalizer-v0.3.10.so
 ```
 
 安装或升级后需要重启 CPA 进程，已加载的动态库不会热替换。

@@ -40,8 +40,11 @@ func TestPluginRegistrationExposesUsagePlugin(t *testing.T) {
 	if !registration.Capabilities.ManagementAPI || !registration.Capabilities.UsagePlugin {
 		t.Fatalf("capabilities = %#v", registration.Capabilities)
 	}
-	if registration.Metadata.Version != "0.5.51" {
+	if registration.Metadata.Version != "0.5.52" {
 		t.Fatalf("version = %s", registration.Metadata.Version)
+	}
+	if registration.Metadata.GitHubRepository != "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus" {
+		t.Fatalf("repository = %s", registration.Metadata.GitHubRepository)
 	}
 	if registration.SchemaVersion != 1 {
 		t.Fatalf("schema version = %d, want 1", registration.SchemaVersion)

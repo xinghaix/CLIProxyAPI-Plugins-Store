@@ -54,7 +54,7 @@ const (
 	abiVersion   = 1
 )
 
-var pluginVersion = "0.2.0"
+var pluginVersion = "0.2.1"
 
 type envelope struct {
 	OK     bool            `json:"ok"`
@@ -178,7 +178,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 			SchemaVersion: 1,
 			Metadata: metadata{
 				Name: pluginName, Version: pluginVersion, Author: "JemmyIndex",
-				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter",
 				ConfigFields:     []any{},
 			},
 			Capabilities: capabilities{ManagementAPI: true},

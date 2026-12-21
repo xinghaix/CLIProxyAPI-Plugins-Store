@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-`cpa-credential-splitter` (**CPA Credential Importer**, `v0.2.0`) is a CLIProxyAPI management plugin that adds a standalone CPAMC page where you can paste mixed text, let your CPA instance extract and split embedded JSON credential objects or arrays, preview every record, and import them into CPA's local auth directory.
+`cpa-credential-splitter` (**CPA Credential Importer**, `v0.2.1`) is a CLIProxyAPI management plugin that adds a standalone CPAMC page where you can paste mixed text, let your CPA instance extract and split embedded JSON credential objects or arrays, preview every record, and import them into CPA's local auth directory.
 
 ## UI Previews
 
@@ -98,7 +98,7 @@ plugins:
 Download the platform ZIP archive from [GitHub Releases](https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases), place the dynamic library in CPA's plugin directory, and restart CPA:
 
 ```text
-plugins/<os>/<arch>/cpa-credential-splitter-v0.2.0.{so|dylib|dll}
+plugins/<os>/<arch>/cpa-credential-splitter-v0.2.1.{so|dylib|dll}
 ```
 
 ## Build & Verification
@@ -107,7 +107,7 @@ plugins/<os>/<arch>/cpa-credential-splitter-v0.2.0.{so|dylib|dll}
 cd plugins/cpa-credential-splitter/go
 go test ./...
 go vet ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o cpa-credential-splitter-v0.2.0.dylib .
+CGO_ENABLED=1 go build -buildmode=c-shared -o cpa-credential-splitter-v0.2.1.dylib .
 ```
 
 ## Releasing

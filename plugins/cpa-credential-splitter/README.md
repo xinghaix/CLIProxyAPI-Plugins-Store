@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-`cpa-credential-splitter`（**CPA Credential Importer**，当前版本 `v0.2.0`）是一个 CPA 管理台插件，用于在 CPAMC 独立插件页面中粘贴混杂文本，由当前 CPA 实例自动提取并拆分其中的 JSON 凭证对象或数组，核对预览后一键导入 CPA 本地认证目录。
+`cpa-credential-splitter`（**CPA Credential Importer**，当前版本 `v0.2.1`）是一个 CPA 管理台插件，用于在 CPAMC 独立插件页面中粘贴混杂文本，由当前 CPA 实例自动提取并拆分其中的 JSON 凭证对象或数组，核对预览后一键导入 CPA 本地认证目录。
 
 ## 界面预览
 
@@ -98,7 +98,7 @@ plugins:
 从 [GitHub Releases](https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases) 下载对应平台 ZIP，将动态库放入 CPA 插件目录后重启 CPA：
 
 ```text
-plugins/<os>/<arch>/cpa-credential-splitter-v0.2.0.{so|dylib|dll}
+plugins/<os>/<arch>/cpa-credential-splitter-v0.2.1.{so|dylib|dll}
 ```
 
 ## 构建与测试
@@ -107,7 +107,7 @@ plugins/<os>/<arch>/cpa-credential-splitter-v0.2.0.{so|dylib|dll}
 cd plugins/cpa-credential-splitter/go
 go test ./...
 go vet ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o cpa-credential-splitter-v0.2.0.dylib .
+CGO_ENABLED=1 go build -buildmode=c-shared -o cpa-credential-splitter-v0.2.1.dylib .
 ```
 
 ## 发布

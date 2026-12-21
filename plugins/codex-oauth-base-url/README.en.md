@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-`codex-oauth-base-url` (`v0.1.1`) is a CPA auth provider plugin that rewrites the upstream base URL of **Codex OAuth (ChatGPT subscription)** credentials, so a Codex account can be pointed at a self-hosted or third-party upstream without patching CPA.
+`codex-oauth-base-url` (`v0.1.2`) is a CPA auth provider plugin that rewrites the upstream base URL of **Codex OAuth (ChatGPT subscription)** credentials, so a Codex account can be pointed at a self-hosted or third-party upstream without patching CPA.
 
 ## Architecture & Configuration Previews
 
@@ -255,7 +255,7 @@ Restart CPA after installing or upgrading. Already loaded dynamic libraries are 
 Place the dynamic library in the CPA plugin directory, for example:
 
 ```text
-plugins/darwin/arm64/codex-oauth-base-url-v0.1.1.dylib
+plugins/darwin/arm64/codex-oauth-base-url-v0.1.2.dylib
 ```
 
 ## Compatibility notes

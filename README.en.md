@@ -8,23 +8,18 @@ This is a third-party plugin store repository for [CLIProxyAPI](https://github.c
 
 | Plugin | Version | UI Mode | Min CPA | Description |
 |--------|---------|---------|---------|-------------|
-| [relay-signature-compat](plugins/relay-signature-compat/README.md) | `0.3.6` | Embedded Console | `v8.1.27+` | Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol, with foreign-signature scrubbing, sliding-TTL LRU cache, and an embedded management UI. |
-| [anthropic-relay-compat](plugins/anthropic-relay-compat/README.en.md) | `0.3.5` | Embedded Console | `v8.1.27+` | Experimental: restores signed Anthropic thinking blocks across Claude, OpenAI Chat/Responses, and Gemini clients with sliding TTL, LRU cache, disabled-credential pre-config, and an embedded management UI. |
-| [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) | `0.5.51` | Embedded Vue SPA | `v7.2.103+` | In-process local Runtime (SQLite) delivering Dashboard, Request Monitoring, OAuth Credentials & Quota, Model Price Sync, Codex Quota Window Keeper, Auto-Ban, and Inspection inside CPA (4 locales + light/dark themes). |
-| [cursor-oauth](plugins/cursor-oauth/README.en.md) | `0.6.3` | Embedded UI + Executor | `v7.2.46+` | Bridges user-authorized Cursor subscription accounts to OpenAI-compatible `/v1/chat/completions`, with reasoning stream passthrough, constraint injection, session checkpoint reuse, and an embedded status/model console. |
-| [cpa-credential-splitter](plugins/cpa-credential-splitter/README.en.md) | `0.2.0` | Embedded UI | `v7.2.46+` | Extracts JSON credential objects and arrays from mixed text (logs, numbered lists, Markdown fences), previews every record, and batch-imports them into CPA's local auth directory. |
-| [codex-oauth-base-url](plugins/codex-oauth-base-url/README.en.md) | `0.1.1` | CPA ConfigFields | `v7.2.46+` | Rewrites the upstream base URL of Codex OAuth credentials (global or per-file) for inference endpoints only, leaving login and token refresh on `auth.openai.com`. |
-| [developer-role-normalizer](plugins/developer-role-normalizer/README.en.md) | `0.3.9` | CPA ConfigFields | `v7.2.46+` | Rewrites unsupported `developer` message roles to `system` in a single pass for selected OpenAI-compatible upstreams such as DeepSeek. |
+| [relay-signature-compat](plugins/relay-signature-compat/README.md) | `0.3.13` | Embedded Console | `v8.1.27+` | Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol, with foreign-signature scrubbing, sliding-TTL LRU cache, and an embedded management UI. |
+| [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) | `0.5.52` | Embedded Vue SPA | `v7.2.103+` | In-process local Runtime (SQLite) delivering Dashboard, Request Monitoring, OAuth Credentials & Quota, Model Price Sync, Codex Quota Window Keeper, Auto-Ban, and Inspection inside CPA (4 locales + light/dark themes). |
+| [cursor-oauth](plugins/cursor-oauth/README.en.md) | `0.6.4` | Embedded UI + Executor | `v7.2.46+` | Bridges user-authorized Cursor subscription accounts to OpenAI-compatible `/v1/chat/completions`, with reasoning stream passthrough, constraint injection, session checkpoint reuse, and an embedded status/model console. |
+| [cpa-credential-splitter](plugins/cpa-credential-splitter/README.en.md) | `0.2.1` | Embedded UI | `v7.2.46+` | Extracts JSON credential objects and arrays from mixed text (logs, numbered lists, Markdown fences), previews every record, and batch-imports them into CPA's local auth directory. |
+| [codex-oauth-base-url](plugins/codex-oauth-base-url/README.en.md) | `0.1.2` | CPA ConfigFields | `v7.2.46+` | Rewrites the upstream base URL of Codex OAuth credentials (global or per-file) for inference endpoints only, leaving login and token refresh on `auth.openai.com`. |
+| [developer-role-normalizer](plugins/developer-role-normalizer/README.en.md) | `0.3.10` | CPA ConfigFields | `v7.2.46+` | Rewrites unsupported `developer` message roles to `system` in a single pass for selected OpenAI-compatible upstreams such as DeepSeek. |
 
 ## Plugin Preview Showcase
 
 | [CPA Manager Plus](plugins/cpa-manager-plus/README.en.md) · Dashboard & Analytics | [CPA Manager Plus](plugins/cpa-manager-plus/README.en.md) · OAuth Credentials & Quota |
 | :---: | :---: |
 | ![CPA Manager Plus Dashboard](plugins/cpa-manager-plus/assets/previews/dashboard-en.png) | ![CPA Manager Plus OAuth Credentials](plugins/cpa-manager-plus/assets/previews/credentials-en.png) |
-
-| [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.en.md) · Overview & Diagnostics | [Anthropic Relay Compat](plugins/anthropic-relay-compat/README.en.md) · Rules & Simulator |
-| :---: | :---: |
-| ![Anthropic Relay Compat Overview](plugins/anthropic-relay-compat/assets/previews/overview-en.png) | ![Anthropic Relay Compat Rules and Simulator](plugins/anthropic-relay-compat/assets/previews/rules-en.png) |
 
 | [Cursor OAuth](plugins/cursor-oauth/README.en.md) · Embedded Management UI | [CPA Credential Importer](plugins/cpa-credential-splitter/README.en.md) · Mixed-Text Split Preview |
 | :---: | :---: |
@@ -218,7 +213,7 @@ PY
 ## Detailed docs
 
 - [Registry / CDN distribution strategy](docs/registry-schema-strategy.en.md) ([中文](docs/registry-schema-strategy.md))
-- [anthropic-relay-compat](plugins/anthropic-relay-compat/README.en.md) ([中文](plugins/anthropic-relay-compat/README.md))
+- [relay-signature-compat](plugins/relay-signature-compat/README.md)
 - [cpa-manager-plus](plugins/cpa-manager-plus/README.en.md) ([中文](plugins/cpa-manager-plus/README.md))
 - [cursor-oauth](plugins/cursor-oauth/README.en.md) ([中文](plugins/cursor-oauth/README.md))
 - [cpa-credential-splitter](plugins/cpa-credential-splitter/README.en.md) ([中文](plugins/cpa-credential-splitter/README.md))

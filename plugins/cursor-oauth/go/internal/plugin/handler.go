@@ -114,16 +114,16 @@ func (handler *Handler) dispatch(ctx context.Context, method string, request []b
 const pluginLogoURL = "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cursor-oauth/assets/logo.svg"
 
 // PluginVersion is the released plugin version. It can be overridden at runtime by main.
-var PluginVersion = "0.6.3"
+var PluginVersion = "0.6.4"
 
 func registration() map[string]any {
 	return map[string]any{
 		"schema_version": 3,
 		"metadata": map[string]any{
-			"Name":             "Cursor",
+			"Name":             "Cursor OAuth",
 			"Version":          PluginVersion,
 			"Author":           "kilolonion",
-			"GitHubRepository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+			"GitHubRepository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth",
 			"Logo":             pluginLogoURL,
 			"ConfigFields":     []string{},
 		},

@@ -69,6 +69,12 @@ func TestSchemaV13CapabilitiesAndConfigDefaults(t *testing.T) {
 			t.Errorf("missing required capability %q in %v", capName, env.Result.Capabilities)
 		}
 	}
+	if env.Result.Metadata.Name != "Relay Signature Compat" {
+		t.Errorf("unexpected metadata name: %q", env.Result.Metadata.Name)
+	}
+	if env.Result.Metadata.GitHubRepository != "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat" {
+		t.Errorf("unexpected metadata repository: %q", env.Result.Metadata.GitHubRepository)
+	}
 	if !strings.HasSuffix(env.Result.Metadata.Logo, "/plugins/relay-signature-compat/assets/logo.svg") {
 		t.Errorf("unexpected metadata logo: %q", env.Result.Metadata.Logo)
 	}

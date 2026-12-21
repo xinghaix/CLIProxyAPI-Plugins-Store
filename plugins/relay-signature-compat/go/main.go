@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.12"
+var pluginVersion = "0.3.13"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -202,10 +202,10 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		return okEnvelope(registration{
 			SchemaVersion: pluginabi.SchemaVersion,
 			Metadata: pluginapi.Metadata{
-				Name:             "relay-signature-compat",
+				Name:             "Relay Signature Compat",
 				Version:          pluginVersion,
 				Author:           "xinghaix",
-				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
 				Logo:             pluginLogoURL,
 				ConfigFields: []pluginapi.ConfigField{
 					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组（支持 Anthropic / Gemini / Vertex 凭证），每项包含 auth-indexes（精确索引）、models（支持 * 通配）与可选 shared-pool（同上游池跨凭证/跨协议共享真实签名）。Each rule requires auth-indexes and models arrays (only models support *) and optional shared-pool boolean."},
