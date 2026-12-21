@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.5"
+var pluginVersion = "0.3.6"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -202,10 +202,10 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 		return okEnvelope(registration{
 			SchemaVersion: pluginabi.SchemaVersion,
 			Metadata: pluginapi.Metadata{
-				Name:             "anthropic-relay-compat",
+				Name:             "Anthropic Relay Compat",
 				Version:          pluginVersion,
 				Author:           "xinghaix",
-				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/anthropic-relay-compat",
 				Logo:             pluginLogoURL,
 				ConfigFields: []pluginapi.ConfigField{
 					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组，每项包含 auth-indexes（精确索引）和 models（支持 * 通配）。Each rule requires auth-indexes and models arrays; only models support *."},

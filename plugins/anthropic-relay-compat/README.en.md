@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-`anthropic-relay-compat` (`v0.3.5` Experimental) is a cross-protocol thought-signature capture and replay plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) `v8.1.27+` (Plugin SDK Schema v13; not compatible with CPA v7).
+`anthropic-relay-compat` (`v0.3.6` Experimental) is a cross-protocol thought-signature capture and replay plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) `v8.1.27+` (Plugin SDK Schema v13; not compatible with CPA v7).
 
 When downstream clients strip original Anthropic `thinking` signatures during multi-turn tool calls, this plugin matches CPA's scheduled `selected_auth_index` and upstream model name, caches signed thinking blocks strictly in memory, and restores them on subsequent turns. As long as the upstream target format is Anthropic Messages (`claude`), it works seamlessly across **Claude, OpenAI Chat Completions, OpenAI Responses, and Gemini** downstream clients (both streaming and non-streaming). Non-Anthropic upstreams are bypassed untouched.
 
@@ -84,7 +84,7 @@ curl -X POST http://localhost:8317/v0/management/plugin-store/anthropic-relay-co
 Download the platform ZIP archive from [GitHub Releases](https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases) and place the dynamic library into CPA's plugin directory:
 
 ```text
-plugins/<os>/<arch>/anthropic-relay-compat-v0.3.5.{so|dylib|dll}
+plugins/<os>/<arch>/anthropic-relay-compat-v0.3.6.{so|dylib|dll}
 ```
 
 Restart CPA after installing or upgrading; already loaded dynamic libraries are not hot-swapped.
@@ -146,7 +146,7 @@ Run inside `plugins/anthropic-relay-compat/go/`:
 
 ```bash
 go test -race ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.5.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -o anthropic-relay-compat-v0.3.6.so .
 ```
 
 ## License & Attribution
