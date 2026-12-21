@@ -27,7 +27,7 @@ func TestRegistration(t *testing.T) {
 	for _, method := range []string{"plugin.register", "plugin.reconfigure"} {
 		var reg registration
 		rpc(t, method, nil, &reg)
-		if reg.SchemaVersion != 1 || !reg.Capabilities.ManagementAPI || reg.Metadata.Name != "CPA Credential Importer" || reg.Metadata.Version != pluginVersion || reg.Metadata.GitHubRepository == "" {
+		if reg.SchemaVersion != 1 || !reg.Capabilities.ManagementAPI || reg.Metadata.Name != "CPA Credential Importer" || reg.Metadata.Version != pluginVersion || reg.Metadata.GitHubRepository != "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter" {
 			t.Fatal(reg)
 		}
 	}

@@ -50,7 +50,7 @@ const (
 	defaultStrategy  = "role_to_system"
 )
 
-var pluginVersion = "0.3.9"
+var pluginVersion = "0.3.10"
 
 var activeConfig atomic.Value
 
@@ -303,10 +303,10 @@ func pluginRegistration() registration {
 	return registration{
 		SchemaVersion: pluginabi.SchemaVersion,
 		Metadata: pluginapi.Metadata{
-			Name:             "developer-role-normalizer",
+			Name:             "Developer Role Normalizer",
 			Version:          pluginVersion,
 			Author:           "xinghaix",
-			GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+			GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
 			ConfigFields: []pluginapi.ConfigField{
 				{
 					Name:        "normalize_enabled",

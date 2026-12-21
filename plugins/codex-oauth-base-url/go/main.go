@@ -98,7 +98,7 @@ const (
 // pluginVersion is the released plugin version. The build sets it with
 // -ldflags "-X main.pluginVersion=<version>" so a tag and the shipped library
 // can never disagree; the literal here is the development default.
-var pluginVersion = "0.1.1"
+var pluginVersion = "0.1.2"
 
 // pluginConfig is the plugins.configs.<pluginName> subtree owned by this plugin.
 type pluginConfig struct {
@@ -288,10 +288,10 @@ func pluginRegistration() registration {
 	return registration{
 		SchemaVersion: pluginabi.SchemaVersion,
 		Metadata: pluginapi.Metadata{
-			Name:             pluginName,
+			Name:             "Codex OAuth Base URL",
 			Version:          pluginVersion,
 			Author:           "xinghaix",
-			GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
+			GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/codex-oauth-base-url",
 			Logo:             "",
 			ConfigFields: []pluginapi.ConfigField{{
 				Name:        "base-url",
