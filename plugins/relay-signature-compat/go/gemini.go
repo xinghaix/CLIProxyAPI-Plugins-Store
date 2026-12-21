@@ -14,12 +14,14 @@ const (
 	targetFormatClaude = "claude"
 	targetFormatGemini = "gemini"
 
-	geminiBypassSentinel = "skip_thought_signature_validator"
-	geminiContextBypass  = "context_engineering_is_the_way_to_go"
-	cpaGeminiCarrierPfx  = "cpa-gemini-carrier-v1:"
-	cpaCommentaryMarker  = "cpa:commentary:v1"
+	geminiBypassSentinel    = "skip_thought_signature_validator"
+	geminiContextBypass     = "context_engineering_is_the_way_to_go"
+	cpaGeminiCarrierPfx     = "cpa-gemini-carrier-v1:"
+	cpaGeminiRespCarrierPfx = "cpa-gemini-responses-carrier-v1:"
+	cpaCommentaryMarker     = "cpa:commentary:v1"
 
 	maxSigOwnerEntries   = 16384
+	maxRevokedSigEntries = 4096
 	maxOwnersPerSig      = 8
 	maxGeminiStreamParts = 256
 	geminiPartOverhead   = 256
@@ -32,10 +34,11 @@ func isSupportedTargetFormat(format string) bool {
 // --- Bounded multi-owner signature provenance ---
 
 type sigOwnerScope struct {
-	authID       string
-	targetFormat string
-	model        string
-	expires      time.Time
+	authID         string
+	targetFormat   string
+	model          string
+	requestedModel string
+	expires        time.Time
 }
 
 type sigOwnerRecord struct {
@@ -188,11 +191,19 @@ func pruneExpiredOwners(owners []sigOwnerScope, now time.Time) []sigOwnerScope {
 // recordSigOwnerLocked upserts a signature owner scope into the bounded multi-owner
 // provenance map without clobbering other credentials/protocols that observed the same digest.
 func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp, now time.Time) {
+	recordSigOwnerWithAliasLocked(sigs, authID, targetFormat, model, "", exp, now)
+}
+
+func recordSigOwnerWithAliasLocked(sigs []string, authID, targetFormat, model, requestedModel string, exp, now time.Time) {
 	if authID == "" || !isSupportedTargetFormat(targetFormat) || len(sigs) == 0 {
 		return
 	}
 	if sigOwner == nil {
 		sigOwner = map[digest]sigOwnerRecord{}
+	}
+	reqAlias := strings.TrimSpace(requestedModel)
+	if reqAlias == model {
+		reqAlias = ""
 	}
 	dirty := false
 	for _, raw := range sigs {
@@ -201,6 +212,28 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 			continue
 		}
 		k := sigDigest(sig)
+		// Clear any prior revocation for this exact (digest, authID, targetFormat, model)
+		// if upstream legitimately minted the signature again.
+		if revRec, isRev := revokedSig[k]; isRev {
+			kept := revRec.owners[:0]
+			removed := false
+			for _, o := range revRec.owners {
+				if !now.Before(o.expires) || (o.authID == authID && o.targetFormat == targetFormat && o.model == model) {
+					removed = true
+					continue
+				}
+				kept = append(kept, o)
+			}
+			if removed {
+				dirty = true
+				if len(kept) == 0 {
+					delete(revokedSig, k)
+				} else {
+					revRec.owners = kept
+					revokedSig[k] = revRec
+				}
+			}
+		}
 		rec, exists := sigOwner[k]
 		if exists {
 			prevLen := len(rec.owners)
@@ -219,11 +252,16 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 					rec.owners[i].expires = exp
 					dirty = true
 				}
+				if reqAlias != "" && rec.owners[i].requestedModel != reqAlias {
+					rec.owners[i].requestedModel = reqAlias
+					dirty = true
+				}
 				updated = true
 				break
 			}
 		}
 		if !updated {
+			scope := sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, requestedModel: reqAlias, expires: exp}
 			if len(rec.owners) >= maxOwnersPerSig {
 				victim := 0
 				for i := 1; i < len(rec.owners); i++ {
@@ -231,9 +269,9 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 						victim = i
 					}
 				}
-				rec.owners[victim] = sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, expires: exp}
+				rec.owners[victim] = scope
 			} else {
-				rec.owners = append(rec.owners, sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, expires: exp})
+				rec.owners = append(rec.owners, scope)
 			}
 			dirty = true
 		}
@@ -246,24 +284,24 @@ func recordSigOwnerLocked(sigs []string, authID, targetFormat, model string, exp
 	}
 }
 
-func evictOldestSigOwnerLocked(now time.Time) {
+func evictOldestFromOwnerMapLocked(m map[digest]sigOwnerRecord, capLimit int, now time.Time) {
 	swept := false
-	for k, rec := range sigOwner {
+	for k, rec := range m {
 		rec.owners = pruneExpiredOwners(rec.owners, now)
 		if len(rec.owners) == 0 {
-			delete(sigOwner, k)
+			delete(m, k)
 			swept = true
 		} else {
-			sigOwner[k] = rec
+			m[k] = rec
 		}
 	}
-	if swept && len(sigOwner) < maxSigOwnerEntries {
+	if swept && len(m) < capLimit {
 		return
 	}
 	var victim digest
 	var minSeq uint64
 	first := true
-	for k, rec := range sigOwner {
+	for k, rec := range m {
 		if first || rec.seq < minSeq {
 			first = false
 			minSeq = rec.seq
@@ -271,8 +309,122 @@ func evictOldestSigOwnerLocked(now time.Time) {
 		}
 	}
 	if !first {
-		delete(sigOwner, victim)
+		delete(m, victim)
 	}
+}
+
+func evictOldestSigOwnerLocked(now time.Time) {
+	evictOldestFromOwnerMapLocked(sigOwner, maxSigOwnerEntries, now)
+}
+
+func evictOldestRevokedSigLocked(now time.Time) {
+	evictOldestFromOwnerMapLocked(revokedSig, maxRevokedSigEntries, now)
+}
+
+// revokeSigDigestsLocked invalidates signatures that upstream rejected (HTTP 400
+// invalid thought/thinking signature) for (authID, targetFormat, model) so the next
+// retry scrubs them even when the CPA credential authID did not change (e.g. an
+// upstream New-API aggregator rotating sub-channels or upstream signing key rotation).
+func revokeSigDigestsLocked(digests []digest, authID, targetFormat, model, requestedModel string, exp, now time.Time) int {
+	if authID == "" || !isSupportedTargetFormat(targetFormat) || len(digests) == 0 {
+		return 0
+	}
+	if revokedSig == nil {
+		revokedSig = map[digest]sigOwnerRecord{}
+	}
+	reqAlias := strings.TrimSpace(requestedModel)
+	if reqAlias == model {
+		reqAlias = ""
+	}
+	revSet := make(map[digest]struct{}, len(digests))
+	revokedCount := 0
+	for _, k := range digests {
+		if k == (digest{}) {
+			continue
+		}
+		if _, dup := revSet[k]; dup {
+			continue
+		}
+		revSet[k] = struct{}{}
+
+		// 1. Remove matching scope from sigOwner.
+		if rec, ok := sigOwner[k]; ok {
+			kept := rec.owners[:0]
+			for _, o := range rec.owners {
+				if !now.Before(o.expires) || (o.authID == authID && o.targetFormat == targetFormat && o.model == model) {
+					continue
+				}
+				kept = append(kept, o)
+			}
+			if len(kept) == 0 {
+				delete(sigOwner, k)
+			} else {
+				rec.owners = kept
+				sigOwner[k] = rec
+			}
+		}
+
+		// 2. Record negative revocation digest (hash only, zero plaintext).
+		rec, exists := revokedSig[k]
+		if exists {
+			rec.owners = pruneExpiredOwners(rec.owners, now)
+		} else if len(revokedSig) >= maxRevokedSigEntries {
+			evictOldestRevokedSigLocked(now)
+		}
+		updated := false
+		for i := range rec.owners {
+			if rec.owners[i].authID == authID && rec.owners[i].targetFormat == targetFormat && rec.owners[i].model == model {
+				if exp.After(rec.owners[i].expires) {
+					rec.owners[i].expires = exp
+				}
+				if reqAlias != "" {
+					rec.owners[i].requestedModel = reqAlias
+				}
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			scope := sigOwnerScope{authID: authID, targetFormat: targetFormat, model: model, requestedModel: reqAlias, expires: exp}
+			if len(rec.owners) >= maxOwnersPerSig {
+				victim := 0
+				for i := 1; i < len(rec.owners); i++ {
+					if rec.owners[i].expires.Before(rec.owners[victim].expires) {
+						victim = i
+					}
+				}
+				rec.owners[victim] = scope
+			} else {
+				rec.owners = append(rec.owners, scope)
+			}
+		}
+		lruSeq++
+		rec.seq = lruSeq
+		revokedSig[k] = rec
+		revokedCount++
+	}
+
+	// 3. Evict any cached hot replay entries containing these rejected signatures for this scope.
+	var toEvict []digest
+	for sk, sv := range saved {
+		if sv.authID != authID || sv.targetFormat != targetFormat || sv.model != model {
+			continue
+		}
+		for _, sd := range sv.sigDigests {
+			if _, bad := revSet[sd]; bad {
+				toEvict = append(toEvict, sk)
+				break
+			}
+		}
+	}
+	for _, sk := range toEvict {
+		evictSavedLocked(sk, now)
+	}
+
+	if revokedCount > 0 {
+		markSigOwnerDirtyLocked(now)
+	}
+	return revokedCount
 }
 
 // renewSigOwnerDigestsLocked extends TTL only for already-existing matching owner scopes.
@@ -343,6 +495,34 @@ func classifySigLocked(rawSig, authID, targetFormat, model string, now time.Time
 	}
 
 	k := sigDigest(payload)
+	// Negative-feedback revocation check takes precedence over provenance so
+	// upstream-rejected signatures are immediately scrubbed on retry.
+	if rrec, hasRev := revokedSig[k]; hasRev {
+		prevLen := len(rrec.owners)
+		rrec.owners = pruneExpiredOwners(rrec.owners, now)
+		revDirty := len(rrec.owners) != prevLen
+		if len(rrec.owners) == 0 {
+			delete(revokedSig, k)
+			if revDirty {
+				markSigOwnerDirtyLocked(now)
+			}
+		} else {
+			matchedRev := false
+			for i := range rrec.owners {
+				if rrec.owners[i].targetFormat == targetFormat && rrec.owners[i].authID == authID && rrec.owners[i].model == model {
+					matchedRev = true
+					break
+				}
+			}
+			revokedSig[k] = rrec
+			if revDirty {
+				markSigOwnerDirtyLocked(now)
+			}
+			if matchedRev {
+				return sigClassKnownForeign
+			}
+		}
+	}
 	if rec, ok := sigOwner[k]; ok {
 		prevLen := len(rec.owners)
 		rec.owners = pruneExpiredOwners(rec.owners, now)
@@ -399,6 +579,330 @@ func extractClaudeSignatures(blocks []any) []string {
 		}
 	}
 	return out
+}
+
+func extractClaudeBodySignatureDigests(body obj) []digest {
+	if body == nil {
+		return nil
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return nil
+	}
+	var sigs []string
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			continue
+		}
+		if blocks, ok := m["content"].([]any); ok {
+			sigs = append(sigs, extractClaudeSignatures(blocks)...)
+		}
+	}
+	return sigDigests(sigs)
+}
+
+func extractGeminiBodySignatureDigests(body obj) []digest {
+	if body == nil {
+		return nil
+	}
+	contents, ok := body["contents"].([]any)
+	if !ok {
+		return nil
+	}
+	var sigs []string
+	for _, rawC := range contents {
+		c, ok := rawC.(obj)
+		if !ok || !isGeminiModelRole(c["role"]) {
+			continue
+		}
+		parts, _ := c["parts"].([]any)
+		for _, rawP := range parts {
+			p, ok := rawP.(obj)
+			if !ok {
+				continue
+			}
+			if sig, has := geminiPartSig(p); has {
+				sigs = append(sigs, sig)
+			}
+		}
+	}
+	return sigDigests(sigs)
+}
+
+// extractCPAResponsesCarrierSig unwraps CPA's Responses API Gemini carrier format:
+// "cpa-gemini-responses-carrier-v1:<anchor>:<kind>:<base64(thoughtSignature)>".
+func extractCPAResponsesCarrierSig(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, cpaGeminiRespCarrierPfx) {
+		return "", false
+	}
+	rest := trimmed[len(cpaGeminiRespCarrierPfx):]
+	parts := strings.SplitN(rest, ":", 3)
+	if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+		return "", false
+	}
+	enc := strings.TrimSpace(parts[2])
+	for _, decoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if dec, err := decoding.DecodeString(enc); err == nil {
+			sig := strings.TrimSpace(string(dec))
+			if sig != "" {
+				return sig, true
+			}
+		}
+	}
+	return "", false
+}
+
+func extractOpenAIExtraSig(extra any) (string, bool) {
+	em, ok := extra.(obj)
+	if !ok {
+		return "", false
+	}
+	if g, ok := em["google"].(obj); ok {
+		if s, ok := g["thought_signature"].(string); ok && strings.TrimSpace(s) != "" {
+			return s, true
+		}
+		if s, ok := g["thoughtSignature"].(string); ok && strings.TrimSpace(s) != "" {
+			return s, true
+		}
+	}
+	if s, ok := em["thought_signature"].(string); ok && strings.TrimSpace(s) != "" {
+		return s, true
+	}
+	if s, ok := em["thoughtSignature"].(string); ok && strings.TrimSpace(s) != "" {
+		return s, true
+	}
+	return "", false
+}
+
+func deleteOpenAIExtraSig(container obj) bool {
+	em, ok := container["extra_content"].(obj)
+	if !ok {
+		return false
+	}
+	changed := false
+	if g, ok := em["google"].(obj); ok {
+		if _, has := g["thought_signature"]; has {
+			delete(g, "thought_signature")
+			changed = true
+		}
+		if _, has := g["thoughtSignature"]; has {
+			delete(g, "thoughtSignature")
+			changed = true
+		}
+		if len(g) == 0 {
+			delete(em, "google")
+		}
+	}
+	if _, has := em["thought_signature"]; has {
+		delete(em, "thought_signature")
+		changed = true
+	}
+	if _, has := em["thoughtSignature"]; has {
+		delete(em, "thoughtSignature")
+		changed = true
+	}
+	if len(em) == 0 {
+		delete(container, "extra_content")
+	}
+	return changed
+}
+
+func extractOpenAIChatSignatureDigests(body obj) []digest {
+	if body == nil {
+		return nil
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return nil
+	}
+	var sigs []string
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			continue
+		}
+		if s, has := extractOpenAIExtraSig(m["extra_content"]); has {
+			sigs = append(sigs, s)
+		}
+		if tcs, ok := m["tool_calls"].([]any); ok {
+			for _, rawTC := range tcs {
+				tc, ok := rawTC.(obj)
+				if !ok {
+					continue
+				}
+				if s, has := extractOpenAIExtraSig(tc["extra_content"]); has {
+					sigs = append(sigs, s)
+				}
+				if fn, ok := tc["function"].(obj); ok {
+					if s, ok := fn["thought_signature"].(string); ok && strings.TrimSpace(s) != "" {
+						sigs = append(sigs, s)
+					}
+				}
+			}
+		}
+	}
+	return sigDigests(sigs)
+}
+
+func extractResponsesSignatureDigests(body obj) []digest {
+	if body == nil {
+		return nil
+	}
+	items, ok := body["input"].([]any)
+	if !ok {
+		return nil
+	}
+	var sigs []string
+	for _, rawItem := range items {
+		it, ok := rawItem.(obj)
+		if !ok || it["type"] != "reasoning" {
+			continue
+		}
+		enc, _ := it["encrypted_content"].(string)
+		if enc == "" {
+			continue
+		}
+		if inner, ok := extractCPAResponsesCarrierSig(enc); ok {
+			sigs = append(sigs, inner)
+		} else {
+			sigs = append(sigs, enc)
+		}
+	}
+	return sigDigests(sigs)
+}
+
+// scrubForeignOpenAIChatLocked scrubs foreign/revoked/strict-unproven thought signatures
+// on OpenAI Chat Completions requests when bridge() takes the tool-less/inflight-saturated path.
+func scrubForeignOpenAIChatLocked(body obj, authID, targetFormat, model, fallbackMode string, now time.Time) bool {
+	if fallbackMode == fallbackModeOff || body == nil {
+		return false
+	}
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return false
+	}
+	shouldScrub := func(sig string) bool {
+		cls := classifySigLocked(sig, authID, targetFormat, model, now)
+		if cls == sigClassKnownForeign || cls == sigClassExplicitForeign {
+			return true
+		}
+		if targetFormat == targetFormatClaude && cls == sigClassSentinel {
+			return true
+		}
+		return targetFormat == targetFormatGemini && fallbackMode == fallbackModeStrict && cls == sigClassUnknown
+	}
+	changed := false
+	for _, rawMsg := range msgs {
+		m, ok := rawMsg.(obj)
+		if !ok || m["role"] != "assistant" {
+			continue
+		}
+		if s, has := extractOpenAIExtraSig(m["extra_content"]); has && shouldScrub(s) {
+			if deleteOpenAIExtraSig(m) {
+				changed = true
+			}
+		}
+		if tcs, ok := m["tool_calls"].([]any); ok {
+			for _, rawTC := range tcs {
+				tc, ok := rawTC.(obj)
+				if !ok {
+					continue
+				}
+				if s, has := extractOpenAIExtraSig(tc["extra_content"]); has && shouldScrub(s) {
+					if deleteOpenAIExtraSig(tc) {
+						changed = true
+					}
+				}
+				if fn, ok := tc["function"].(obj); ok {
+					if s, ok := fn["thought_signature"].(string); ok && strings.TrimSpace(s) != "" && shouldScrub(s) {
+						delete(fn, "thought_signature")
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// scrubForeignResponsesLocked drops foreign/revoked/strict-unproven CPA Gemini reasoning
+// carrier items from OpenAI Responses / Codex requests on the tool-less/inflight-saturated path.
+func scrubForeignResponsesLocked(body obj, authID, targetFormat, model, fallbackMode string, now time.Time) bool {
+	if fallbackMode == fallbackModeOff || body == nil {
+		return false
+	}
+	items, ok := body["input"].([]any)
+	if !ok || len(items) == 0 {
+		return false
+	}
+	changed := false
+	nextItems := make([]any, 0, len(items))
+	for _, rawItem := range items {
+		it, ok := rawItem.(obj)
+		if !ok || it["type"] != "reasoning" {
+			nextItems = append(nextItems, rawItem)
+			continue
+		}
+		enc, _ := it["encrypted_content"].(string)
+		if strings.TrimSpace(enc) == "" {
+			nextItems = append(nextItems, rawItem)
+			continue
+		}
+		sig, isCarrier := extractCPAResponsesCarrierSig(enc)
+		if !isCarrier {
+			// Only inspect/scrub Gemini carriers or known-foreign signatures; avoid touching unrelated native blobs unless known foreign.
+			cls := classifySigLocked(enc, authID, targetFormat, model, now)
+			if cls == sigClassKnownForeign {
+				changed = true
+				continue
+			}
+			nextItems = append(nextItems, rawItem)
+			continue
+		}
+		cls := classifySigLocked(sig, authID, targetFormat, model, now)
+		scrub := cls == sigClassKnownForeign || cls == sigClassExplicitForeign ||
+			(targetFormat == targetFormatClaude && cls == sigClassSentinel) ||
+			(targetFormat == targetFormatGemini && fallbackMode == fallbackModeStrict && cls == sigClassUnknown)
+		if scrub {
+			changed = true
+			continue
+		}
+		nextItems = append(nextItems, rawItem)
+	}
+	if !changed {
+		return false
+	}
+	body["input"] = nextItems
+	return true
+}
+
+// isSignatureRejectionError detects upstream HTTP 400 (or 502 wrapping 400) errors
+// reporting an invalid/corrupted thought or thinking signature. It intentionally avoids
+// matching "missing thought_signature" errors so valid local signatures are not revoked.
+func isSignatureRejectionError(statusCode int, errText string) bool {
+	if statusCode != 400 && statusCode != 502 {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(errText))
+	if low == "" {
+		return false
+	}
+	if strings.Contains(low, "invalid thought signature") ||
+		strings.Contains(low, "corrupted thought signature") ||
+		strings.Contains(low, "invalid thinking signature") ||
+		strings.Contains(low, "thinking_signature_invalid") ||
+		strings.Contains(low, "invalid signature in thinking") {
+		return true
+	}
+	hasSigWord := strings.Contains(low, "thought_signature") ||
+		strings.Contains(low, "thoughtsignature") ||
+		(strings.Contains(low, "signature") && (strings.Contains(low, "thinking") || strings.Contains(low, "thought")))
+	if !hasSigWord {
+		return false
+	}
+	return strings.Contains(low, "invalid") || strings.Contains(low, "corrupt") || strings.Contains(low, "mismatch")
 }
 
 // scrubForeignClaudeLocked removes thinking blocks whose signature belongs to
@@ -1039,16 +1543,16 @@ type geminiReplayPlan struct {
 	valid       bool
 }
 
-func prepareGeminiReplay(body obj, callerKey, scope digest) geminiReplayPlan {
+func prepareGeminiReplay(body obj, callerKey, exactScope, turnScope digest) geminiReplayPlan {
 	contents, ok := body["contents"].([]any)
 	if !ok {
 		return geminiReplayPlan{}
 	}
-	prefix := hash([]any{scope, stableGeminiSystem(body), stableGeminiTools(body)})
+	prefix := hash([]any{exactScope, stableGeminiSystem(body), stableGeminiTools(body)})
 	// historyHash chains the FULL canonical conversation history (without systemInstruction/tools)
 	// so byTurn survives system/tools drift within the SAME conversation while remaining
 	// strictly isolated across any different conversation history (P0-R01).
-	historyHash := scope
+	historyHash := turnScope
 	var cands []geminiReplayCandidate
 
 	for i, raw := range contents {
@@ -1100,7 +1604,7 @@ func prepareGeminiReplay(body obj, callerKey, scope digest) geminiReplayPlan {
 	}
 	return geminiReplayPlan{
 		callerKey:   callerKey,
-		scope:       scope,
+		scope:       turnScope,
 		prefix:      prefix,
 		historyHash: historyHash,
 		candidates:  cands,
@@ -1585,8 +2089,8 @@ func marshalGeminiWithScrubFallback(rawOrig []byte, body obj, contents []any, pa
 	return encoded, false, true
 }
 
-func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, callerKey, scope digest, startPolicyGen uint64) []byte {
-	plan := prepareGeminiReplay(body, callerKey, scope)
+func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, callerKey, exactScope, turnScope digest, startPolicyGen uint64) []byte {
+	plan := prepareGeminiReplay(body, callerKey, exactScope, turnScope)
 	if !plan.valid {
 		return nil
 	}
@@ -1595,21 +2099,23 @@ func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, 
 	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
 		// P1-R07: Policy changed mid-flight; do not commit old replay, but if the current
 		// rule still protects this request, apply pure scrubbing under the latest policy.
-		if rules.matches(a.authID, a.model) {
+		if matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 			scrubPatches := buildGeminiPureScrubPatchesLocked(plan.contents, a.authID, a.model, currentCfg.CrossProtocolFallback, now)
 			mu.Unlock()
 			if len(scrubPatches) > 0 {
 				if out, _, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, plan.contents, scrubPatches); didFallback && out != nil {
+					recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractGeminiBodySignatureDigests(body), now)
 					trace(requestID, "cross_protocol_fallback")
 					return out
 				}
 			}
+			recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractGeminiBodySignatureDigests(body), now)
 			return nil
 		}
 		mu.Unlock()
 		return nil
 	}
-	if !rules.matches(a.authID, a.model) {
+	if !matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 		mu.Unlock()
 		return nil
 	}
@@ -1633,9 +2139,11 @@ func replayGeminiDirect(requestID string, rawOrig []byte, body obj, a *attempt, 
 	mu.Unlock()
 
 	if len(patches) == 0 {
+		recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractGeminiBodySignatureDigests(body), now)
 		return nil
 	}
 	out, didRestore, didFallback := marshalGeminiWithScrubFallback(rawOrig, body, plan.contents, patches)
+	recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractGeminiBodySignatureDigests(body), now)
 	if out == nil {
 		return nil
 	}
@@ -2101,7 +2609,7 @@ func (p *geminiStreamParser) processFrame(frame []byte, available int) (done, ab
 	return false, false, false
 }
 
-func finalizeGeminiCapture(id, authID, model string, callerKey, scope, prefix, historyHash digest, streamParts []any, finishReason string, hasPartialArgs bool, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
+func finalizeGeminiCapture(id, authID, model, requestedModel string, callerKey, scope, prefix, historyHash digest, streamParts []any, finishReason string, hasPartialArgs bool, rawNonStream []byte, stream bool, startCacheGen, startRuleGen uint64, ttl time.Duration) {
 	parts := streamParts
 	if !stream {
 		var resp struct {
@@ -2178,7 +2686,7 @@ func finalizeGeminiCapture(id, authID, model string, callerKey, scope, prefix, h
 
 	mu.Lock()
 	defer mu.Unlock()
-	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !rules.matches(authID, model) {
+	if cacheGen != startCacheGen || startRuleGen <= authInvalidGen[authID] || !matchesRequestWithAliasesLocked(rules, authID, model, requestedModel) {
 		return
 	}
 	now := time.Now()
@@ -2191,11 +2699,11 @@ func finalizeGeminiCapture(id, authID, model string, callerKey, scope, prefix, h
 
 	// Always record signature provenance (even for partialArgs, lossy, or truncated turns)
 	// so cross-protocol auto/strict fallback recognizes native signatures accurately.
-	recordSigOwnerLocked(observedSigs, authID, targetFormatGemini, model, provExp, now)
+	recordSigOwnerWithAliasLocked(observedSigs, authID, targetFormatGemini, model, requestedModel, provExp, now)
 
 	if !canCacheTurn {
 		traceLocked(id, "provenance_recorded")
 		return
 	}
-	storeSavedEntryLocked(id, authID, model, targetFormatGemini, callerKey, key, turnKey, raw, savedDigests, exp, now)
+	storeSavedEntryLocked(id, authID, model, requestedModel, targetFormatGemini, callerKey, key, turnKey, raw, savedDigests, exp, now)
 }

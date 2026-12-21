@@ -1350,7 +1350,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Relay Signature Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.7</span>
+          <span class="badge badge-version" id="badge-version">v0.3.8</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -1560,9 +1560,23 @@
           <label class="field-label" for="sim-model" data-i18n="simModel"></label>
           <input type="text" class="input mono" id="sim-model" placeholder="claude-sonnet-4-5 / gemini-4-neon-cc-format">
         </div>
+        <div class="form-field">
+          <label class="field-label" for="sim-req-model" data-i18n="simReqModel"></label>
+          <input type="text" class="input mono" id="sim-req-model" placeholder="gemini-4-neon-cc-any">
+        </div>
         <button type="button" class="btn btn-primary" id="btn-sim-run" data-i18n="simRun"></button>
       </div>
       <div class="sim-result hidden" id="sim-result"></div>
+    </div>
+
+    <div class="card hidden" id="recent-misses-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title" data-i18n="recentMissTitle"></h2>
+          <p class="card-subtitle" data-i18n="recentMissSub"></p>
+        </div>
+      </div>
+      <div id="recent-misses-list"></div>
     </div>
   </section>
 
@@ -1766,13 +1780,18 @@
       addBtn: "添加",
       noRules: "尚未配置任何匹配规则，点击右上角「新增规则」开始。",
       simTitle: "规则匹配模拟器",
-      simSub: "基于当前编辑中的规则草稿，即时验证指定凭证与上游模型是否命中",
+      simSub: "基于当前编辑中的规则草稿，即时验证指定凭证与上游模型或客户端别名是否命中（别名前后共享缓存）",
       simCred: "选择凭证",
       simModel: "上游模型名",
+      simReqModel: "客户端别名（可选）",
       simRun: "测试匹配",
       simMatch: "命中规则 #{n}（凭证 {idx}，模式 {pat}）",
       simMiss: "未命中当前任何规则；该请求将直接旁路透传",
       simNoCred: "请先选择凭证并输入模型名",
+      recentMissTitle: "近期未命中规则请求（脱敏元数据）",
+      recentMissSub: "仅记录未命中规则的凭证索引、上游模型、别名与协议，不含请求内容；点击即可补入规则草稿",
+      recentMissAddBtn: "+ 补入规则",
+      recentMissAdded: "已将 {idx} / {model} 加入规则草稿，请保存生效",
       settingsTitle: "捕获与缓存参数",
       settingsSub: "保存后写入 CPA 插件配置并自动增量热重载，不会清空未受影响规则的签名缓存",
       diagLabel: "详细诊断日志（diagnostics）",
@@ -1861,6 +1880,7 @@
         cache_hit_turn: "前缀漂移后按轮次兜底命中缓存的签名块",
         restored: "已向发往上游的请求补回原始签名",
         cross_protocol_fallback: "检测到跨协议/外源签名，已清洗并安全降级兜底",
+        signature_revoked: "上游返回 400 签名无效，已自动吊销对应签名哈希以便下次重试自愈",
         captured: "成功采集并缓存带签名思考块",
         provenance_recorded: "已记录签名归属来源（供跨协议切换识别，不写入回放缓存）",
         provenance_loaded: "已从冷快照加载脱敏签名归属索引（重启保活）",
@@ -1964,13 +1984,18 @@
       addBtn: "新增",
       noRules: "尚未設定任何比對規則，點擊右上角「新增規則」開始。",
       simTitle: "規則比對模擬器",
-      simSub: "依據目前編輯中的規則草稿，即時驗證指定憑證與上游模型是否命中",
+      simSub: "依據目前編輯中的規則草稿，即時驗證指定憑證與上游模型或用戶端別名是否命中（別名前後共享快取）",
       simCred: "選擇憑證",
       simModel: "上游模型名",
+      simReqModel: "用戶端別名（選填）",
       simRun: "測試比對",
       simMatch: "命中規則 #{n}（憑證 {idx}，模式 {pat}）",
       simMiss: "未命中目前任何規則；該請求將直接旁路透傳",
       simNoCred: "請先選擇憑證並輸入模型名",
+      recentMissTitle: "近期未命中規則請求（去敏中繼資料）",
+      recentMissSub: "僅記錄未命中規則的憑證索引、上游模型、別名與協議，不含請求內容；點擊即可補入規則草稿",
+      recentMissAddBtn: "+ 補入規則",
+      recentMissAdded: "已將 {idx} / {model} 加入規則草稿，請儲存生效",
       settingsTitle: "擷取與快取參數",
       settingsSub: "儲存後寫入 CPA 外掛設定並自動增量熱重載，不會清空未受影響規則的簽名快取",
       diagLabel: "詳細診斷日誌（diagnostics）",
@@ -2059,6 +2084,7 @@
         cache_hit_turn: "前綴漂移後依輪次兜底命中快取的簽名塊",
         restored: "已向發往上游的請求補回原始簽名",
         cross_protocol_fallback: "偵測到跨協議/外源簽名，已清洗並安全降級兜底",
+        signature_revoked: "上游回傳 400 簽名無效，已自動吊銷對應簽名雜湊以便下次重試自癒",
         captured: "成功擷取並快取帶簽名思考塊",
         provenance_recorded: "已記錄簽名歸屬來源（供跨協議切換識別，不寫入回放快取）",
         provenance_loaded: "已從冷快照載入去敏簽名歸屬索引（重啟保活）",
@@ -2162,13 +2188,18 @@
       addBtn: "Add",
       noRules: "No matching rules configured yet. Click \"Add Rule\" to create one.",
       simTitle: "Rule Match Simulator",
-      simSub: "Test whether a credential and upstream model match your current draft rules",
+      simSub: "Test whether a credential and upstream model or client alias match your current draft rules (aliases share replay cache)",
       simCred: "Credential",
       simModel: "Upstream Model",
+      simReqModel: "Client Alias (optional)",
       simRun: "Simulate",
       simMatch: "Matched Rule #{n} (credential {idx}, pattern {pat})",
       simMiss: "No rule matched; request will pass through untouched",
       simNoCred: "Select a credential and enter a model name first",
+      recentMissTitle: "Recent Unmatched Requests (Redacted Metadata)",
+      recentMissSub: "Only records credential index, upstream model, alias, and protocol — no payload data. Click to add to draft rules.",
+      recentMissAddBtn: "+ Add to Rule",
+      recentMissAdded: "Added {idx} / {model} to draft rules — save to apply",
       settingsTitle: "Capture & Cache Parameters",
       settingsSub: "Saved to CPA plugin config and incrementally hot-reloaded while preserving unaffected cache entries",
       diagLabel: "Verbose Diagnostics Logging (diagnostics)",
@@ -2257,6 +2288,7 @@
         cache_hit_turn: "Turn-level fallback hit cached signature after prefix drift",
         restored: "Restored original signature into upstream request",
         cross_protocol_fallback: "Detected foreign/cross-protocol signature; scrubbed and safely degraded",
+        signature_revoked: "Upstream rejected signature with 400; revoked signature hash for automatic self-healing on retry",
         captured: "Captured and cached signed thinking block",
         provenance_recorded: "Recorded signature provenance for cross-protocol detection (not cached for replay)",
         provenance_loaded: "Loaded redacted signature provenance index from cold snapshot",
@@ -2337,7 +2369,7 @@
   }
 
   function eventCategory(ev) {
-    if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
+    if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "signature_revoked" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
     if (ev === "captured" || ev === "provenance_recorded" || ev === "provenance_loaded" || ev === "provenance_flushed" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
     if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous" || ev === "provenance_load_error" || ev === "provenance_flush_error") return "issue";
     return "skip";
@@ -2834,7 +2866,7 @@
             const name = String(m.name || "").trim();
             const alias = String(m.alias || "").trim();
             if (name) modelSet.add(name);
-            else if (alias) modelSet.add(alias);
+            if (alias) modelSet.add(alias);
           }
         }
       }
@@ -3146,7 +3178,7 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.7");
+    $("badge-version").textContent = "v" + (st.version || "0.3.8");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
@@ -3190,12 +3222,12 @@
       ? `${t("kvProvEnabled")} · ${cfg.provenance_ttl || "168h"} · ${formatBytes(rt.provenance_file_bytes || 0)} · ${rt.provenance_dirty ? t("kvProvDirty") : t("kvProvSynced")}`
       : `${t("kvProvDisabled")} · ${cfg.provenance_ttl || "168h"}`;
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.7")],
+      [t("kvVersion"), "v" + (st.version || "0.3.8")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],
       [t("kvLimits"), `${cfg.capture_timeout || "15m"} / ${cfg.cache_ttl || "30m"} / ${cfg.max_response_kib || 2048} KiB`],
-      [t("kvFallback"), `${cfg.cross_protocol_fallback || "auto"} · ${rt.sig_owner_count || 0} / ${rt.sig_owner_cap || 16384}`],
+      [t("kvFallback"), `${cfg.cross_protocol_fallback || "auto"} · ${rt.sig_owner_count || 0}/${rt.sig_owner_cap || 16384} · revoked ${rt.revoked_sig_count || 0}/${rt.revoked_sig_cap || 4096}`],
       [t("kvProvStore"), provStateText],
       [t("kvActiveSplit"), `${rt.active_translated || 0} / ${rt.active_direct || 0}`],
       [t("kvSavedMem"), `${formatBytes(rt.saved_bytes)} / ${formatBytes(rt.saved_budget_bytes)}`],
@@ -3806,6 +3838,7 @@
   function runSimulation() {
     const idx = $("sim-cred").value.trim();
     const model = $("sim-model").value.trim();
+    const reqModel = ($("sim-req-model") ? $("sim-req-model").value.trim() : "");
     const box = $("sim-result");
     if (!idx || !model) {
       box.className = "sim-result miss";
@@ -3817,7 +3850,7 @@
       const r = rules[i];
       if (!r.auth_indexes.includes(idx)) continue;
       for (const pat of r.models) {
-        if (matchModelPattern(pat, model)) {
+        if (matchModelPattern(pat, model) || (reqModel && matchModelPattern(pat, reqModel))) {
           box.className = "sim-result match";
           box.textContent = t("simMatch", { n: i + 1, idx, pat });
           return;
@@ -3826,6 +3859,47 @@
     }
     box.className = "sim-result miss";
     box.textContent = t("simMiss");
+  }
+
+  function renderRecentRuleMisses() {
+    const card = $("recent-misses-card");
+    const list = $("recent-misses-list");
+    if (!card || !list) return;
+    const misses = (state.status && Array.isArray(state.status.recent_rule_misses)) ? state.status.recent_rule_misses : [];
+    card.classList.toggle("hidden", misses.length === 0);
+    list.textContent = "";
+    for (const m of misses) {
+      const row = document.createElement("div");
+      row.className = "cpa-toggle-row";
+      row.style.marginBottom = "8px";
+      const info = document.createElement("div");
+      info.className = "mono";
+      info.style.fontSize = "12px";
+      const aliasPart = m.requested_model ? ` (alias: ${m.requested_model})` : "";
+      const protoPart = (m.source_format && m.to_format) ? ` · ${m.source_format} → ${m.to_format}` : "";
+      info.textContent = `${m.auth_index} · ${m.model}${aliasPart}${protoPart} · ×${m.count || 1}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.textContent = t("recentMissAddBtn");
+      btn.addEventListener("click", () => {
+        if (!state.draft) return;
+        const targetModel = m.model || m.requested_model;
+        if (!m.auth_index || !targetModel) return;
+        let existing = (state.draft.rules || []).find((r) => Array.isArray(r.auth_indexes) && r.auth_indexes.length === 1 && r.auth_indexes[0] === m.auth_index);
+        if (existing) {
+          if (!existing.models.includes(targetModel)) existing.models.push(targetModel);
+        } else {
+          state.draft.rules.push({ auth_indexes: [m.auth_index], models: [targetModel] });
+        }
+        markDirty();
+        renderRules();
+        showToast(t("recentMissAdded", { idx: m.auth_index, model: targetModel }), "ok");
+      });
+      row.appendChild(info);
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
   }
 
   function renderSettings() {
@@ -3866,6 +3940,7 @@
     renderWarnings();
     renderOverview();
     renderRules();
+    renderRecentRuleMisses();
     renderSettings();
   }
 

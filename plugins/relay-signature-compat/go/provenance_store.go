@@ -25,10 +25,11 @@ const (
 )
 
 type persistedOwnerScope struct {
-	AuthID       string `json:"a"`
-	TargetFormat string `json:"f"`
-	Model        string `json:"m"`
-	ExpiresUnix  int64  `json:"e"`
+	AuthID         string `json:"a"`
+	TargetFormat   string `json:"f"`
+	Model          string `json:"m"`
+	RequestedModel string `json:"rm,omitempty"`
+	ExpiresUnix    int64  `json:"e"`
 }
 
 type persistedSigOwnerEntry struct {
@@ -41,6 +42,7 @@ type provenanceSnapshot struct {
 	SchemaVersion int                      `json:"schema_version"`
 	SavedAt       string                   `json:"saved_at"`
 	Entries       []persistedSigOwnerEntry `json:"entries"`
+	Revoked       []persistedSigOwnerEntry `json:"revoked,omitempty"`
 }
 
 // Lock ordering invariant: provIOMu may acquire mu briefly for snapshotting or
@@ -56,6 +58,7 @@ var (
 	provDirty            bool
 	provDirtySeq         uint64
 	provStopping         bool
+	provFlushTimer       *time.Timer
 	provLastFlushAttempt time.Time
 	provLastFlushedAt    time.Time
 	provLastLoadedAt     time.Time
@@ -106,7 +109,15 @@ func resolveProvenanceStorage(cfg config) (enabled bool, resolvedPath string, er
 	return true, p, nil
 }
 
+func stopProvenanceTimerLocked() {
+	if provFlushTimer != nil {
+		provFlushTimer.Stop()
+		provFlushTimer = nil
+	}
+}
+
 func resetProvenanceRuntimeLocked(enabled bool, path string) {
+	stopProvenanceTimerLocked()
 	provEnabled = enabled
 	provPath = path
 	provDirty = false
@@ -144,19 +155,47 @@ func maybeScheduleProvenanceFlushLocked(now time.Time) {
 	if interval <= 0 {
 		interval = defaultProvenanceFlushInterval
 	}
-	if !provLastFlushAttempt.IsZero() && now.Sub(provLastFlushAttempt) < interval {
-		return
+	if !provLastFlushAttempt.IsZero() {
+		elapsed := now.Sub(provLastFlushAttempt)
+		if elapsed < interval {
+			// Arm a single trailing debounce timer so idle dirty writes flush
+			// automatically once the throttle window elapses (resilient to SIGKILL).
+			if provFlushTimer == nil {
+				wait := interval - elapsed
+				if wait < time.Millisecond {
+					wait = time.Millisecond
+				}
+				provFlushTimer = time.AfterFunc(wait, onProvenanceFlushTimer)
+			}
+			return
+		}
 	}
 	if !provFlushInFlight.CompareAndSwap(false, true) {
 		return
 	}
+	stopProvenanceTimerLocked()
 	provLastFlushAttempt = now
 	provFlushWg.Add(1)
 	go func() {
 		defer provFlushWg.Done()
 		defer provFlushInFlight.Store(false)
 		_, _, _, _ = flushProvenanceSnapshot("auto")
+		// If new writes arrived while flushing, arm the trailing timer.
+		mu.Lock()
+		if provDirty && provEnabled && provPath != "" && !provStopping {
+			maybeScheduleProvenanceFlushLocked(time.Now())
+		}
+		mu.Unlock()
 	}()
+}
+
+func onProvenanceFlushTimer() {
+	mu.Lock()
+	provFlushTimer = nil
+	if provDirty && provEnabled && provPath != "" && !provStopping {
+		maybeScheduleProvenanceFlushLocked(time.Now())
+	}
+	mu.Unlock()
 }
 
 func verifyPathNoSymlink(targetPath string) error {
@@ -185,48 +224,14 @@ func verifyPathNoSymlink(targetPath string) error {
 	return nil
 }
 
-func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, now time.Time) (map[digest]sigOwnerRecord, uint64, int64, int, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, 0, 0, 0, nil
-	}
-	if err := verifyPathNoSymlink(path); err != nil {
-		return nil, 0, 0, 0, err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, 0, 0, nil
-		}
-		return nil, 0, 0, 0, fmt.Errorf("stat provenance snapshot: %w", err)
-	}
-	if info.Size() > maxProvenanceSnapshotBytes {
-		return nil, 0, info.Size(), 0, fmt.Errorf("provenance snapshot exceeds %d bytes", maxProvenanceSnapshotBytes)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, 0, 0, nil
-		}
-		return nil, 0, 0, 0, fmt.Errorf("read provenance snapshot: %w", err)
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, 0, int64(len(raw)), 0, nil
-	}
-	var snap provenanceSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, 0, int64(len(raw)), 0, fmt.Errorf("decode provenance snapshot: %w", err)
-	}
-	if snap.SchemaVersion != provenanceSnapshotSchemaVersion {
-		return nil, 0, int64(len(raw)), 0, fmt.Errorf("unsupported provenance snapshot schema_version=%d", snap.SchemaVersion)
-	}
-
+func decodePersistedOwnerMap(rawEntries []persistedSigOwnerEntry, targetRules ruleSet, maxEntries int, maxExp, now time.Time) (map[digest]sigOwnerRecord, uint64) {
 	type candidate struct {
 		key digest
 		rec sigOwnerRecord
 	}
-	cands := make([]candidate, 0, min(len(snap.Entries), maxSigOwnerEntries))
+	cands := make([]candidate, 0, min(len(rawEntries), maxEntries))
 	var maxSeq uint64
-	for _, e := range snap.Entries {
+	for _, e := range rawEntries {
 		if len(e.DigestHex) != 64 {
 			continue
 		}
@@ -248,7 +253,7 @@ func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, 
 			if !maxExp.IsZero() && exp.After(maxExp) {
 				exp = maxExp
 			}
-			if targetRules != nil && !targetRules.matches(o.AuthID, o.Model) {
+			if targetRules != nil && !targetRules.matchesRequest(o.AuthID, o.Model, o.RequestedModel) {
 				continue
 			}
 			dup := false
@@ -257,12 +262,22 @@ func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, 
 					if exp.After(owners[i].expires) {
 						owners[i].expires = exp
 					}
+					if owners[i].requestedModel == "" && o.RequestedModel != "" {
+						owners[i].requestedModel = o.RequestedModel
+					}
 					dup = true
 					break
 				}
 			}
 			if dup {
 				continue
+			}
+			scope := sigOwnerScope{
+				authID:         o.AuthID,
+				targetFormat:   o.TargetFormat,
+				model:          o.Model,
+				requestedModel: o.RequestedModel,
+				expires:        exp,
 			}
 			if len(owners) >= maxOwnersPerSig {
 				victim := 0
@@ -272,10 +287,10 @@ func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, 
 					}
 				}
 				if exp.After(owners[victim].expires) {
-					owners[victim] = sigOwnerScope{authID: o.AuthID, targetFormat: o.TargetFormat, model: o.Model, expires: exp}
+					owners[victim] = scope
 				}
 			} else {
-				owners = append(owners, sigOwnerScope{authID: o.AuthID, targetFormat: o.TargetFormat, model: o.Model, expires: exp})
+				owners = append(owners, scope)
 			}
 		}
 		if len(owners) == 0 {
@@ -289,41 +304,81 @@ func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, 
 			rec: sigOwnerRecord{owners: owners, seq: e.Seq},
 		})
 	}
-	if len(cands) > maxSigOwnerEntries {
+	if len(cands) > maxEntries {
 		sort.Slice(cands, func(i, j int) bool {
 			return cands[i].rec.seq > cands[j].rec.seq
 		})
-		cands = cands[:maxSigOwnerEntries]
+		cands = cands[:maxEntries]
 	}
 	out := make(map[digest]sigOwnerRecord, len(cands))
 	for _, c := range cands {
 		out[c.key] = c.rec
 	}
-	return out, maxSeq, int64(len(raw)), len(out), nil
+	return out, maxSeq
 }
 
-func mergeLoadedProvenanceLocked(loaded map[digest]sigOwnerRecord, maxSeq uint64, now time.Time) int {
+func loadProvenanceSnapshot(path string, targetRules ruleSet, maxExp time.Time, now time.Time) (owners map[digest]sigOwnerRecord, revoked map[digest]sigOwnerRecord, maxSeq uint64, fileBytes int64, err error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil, 0, 0, nil
+	}
+	if err := verifyPathNoSymlink(path); err != nil {
+		return nil, nil, 0, 0, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, 0, 0, nil
+		}
+		return nil, nil, 0, 0, fmt.Errorf("stat provenance snapshot: %w", err)
+	}
+	if info.Size() > maxProvenanceSnapshotBytes {
+		return nil, nil, 0, info.Size(), fmt.Errorf("provenance snapshot exceeds %d bytes", maxProvenanceSnapshotBytes)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, 0, 0, nil
+		}
+		return nil, nil, 0, 0, fmt.Errorf("read provenance snapshot: %w", err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil, 0, int64(len(raw)), nil
+	}
+	var snap provenanceSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return nil, nil, 0, int64(len(raw)), fmt.Errorf("decode provenance snapshot: %w", err)
+	}
+	if snap.SchemaVersion != provenanceSnapshotSchemaVersion {
+		return nil, nil, 0, int64(len(raw)), fmt.Errorf("unsupported provenance snapshot schema_version=%d", snap.SchemaVersion)
+	}
+	owners, seq1 := decodePersistedOwnerMap(snap.Entries, targetRules, maxSigOwnerEntries, maxExp, now)
+	revoked, seq2 := decodePersistedOwnerMap(snap.Revoked, targetRules, maxRevokedSigEntries, maxExp, now)
+	maxSeq = max(seq1, seq2)
+	return owners, revoked, maxSeq, int64(len(raw)), nil
+}
+
+func mergeOwnerMapLocked(dst *map[digest]sigOwnerRecord, loaded map[digest]sigOwnerRecord, maxEntries int, evictFn func(time.Time), maxSeq uint64, now time.Time) int {
 	if len(loaded) == 0 {
 		return 0
 	}
-	if sigOwner == nil {
-		sigOwner = map[digest]sigOwnerRecord{}
+	if *dst == nil {
+		*dst = map[digest]sigOwnerRecord{}
 	}
 	if maxSeq > lruSeq {
 		lruSeq = maxSeq
 	}
 	mergedCount := 0
 	for k, incoming := range loaded {
-		existing, exists := sigOwner[k]
+		existing, exists := (*dst)[k]
 		if !exists {
-			if len(sigOwner) >= maxSigOwnerEntries {
-				evictOldestSigOwnerLocked(now)
+			if len(*dst) >= maxEntries {
+				evictFn(now)
 			}
 			if incoming.seq == 0 {
 				lruSeq++
 				incoming.seq = lruSeq
 			}
-			sigOwner[k] = incoming
+			(*dst)[k] = incoming
 			mergedCount++
 			continue
 		}
@@ -341,6 +396,9 @@ func mergeLoadedProvenanceLocked(loaded map[digest]sigOwnerRecord, maxSeq uint64
 					if incOwner.expires.After(existing.owners[i].expires) {
 						existing.owners[i].expires = incOwner.expires
 						changed = true
+					}
+					if existing.owners[i].requestedModel == "" && incOwner.requestedModel != "" {
+						existing.owners[i].requestedModel = incOwner.requestedModel
 					}
 					found = true
 					break
@@ -368,7 +426,7 @@ func mergeLoadedProvenanceLocked(loaded map[digest]sigOwnerRecord, maxSeq uint64
 			existing.seq = incoming.seq
 		}
 		if len(existing.owners) > 0 {
-			sigOwner[k] = existing
+			(*dst)[k] = existing
 		}
 		if changed {
 			mergedCount++
@@ -385,7 +443,7 @@ func loadAndMergeProvenanceFromDisk(path string, expectedConfigGen uint64, targe
 	defer provIOMu.Unlock()
 
 	now := time.Now()
-	entries, maxSeq, fileBytes, _, err := loadProvenanceSnapshot(path, targetRules, maxExp, now)
+	entries, revoked, maxSeq, fileBytes, err := loadProvenanceSnapshot(path, targetRules, maxExp, now)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -402,12 +460,10 @@ func loadAndMergeProvenanceFromDisk(path string, expectedConfigGen uint64, targe
 	}
 	provLastError = ""
 	provFileBytes = fileBytes
-	if len(entries) == 0 {
-		return
-	}
-	merged := mergeLoadedProvenanceLocked(entries, maxSeq, now)
-	if merged > 0 {
-		provLoadedCount = merged
+	mergedOwners := mergeOwnerMapLocked(&sigOwner, entries, maxSigOwnerEntries, evictOldestSigOwnerLocked, maxSeq, now)
+	mergedRevoked := mergeOwnerMapLocked(&revokedSig, revoked, maxRevokedSigEntries, evictOldestRevokedSigLocked, maxSeq, now)
+	if mergedOwners+mergedRevoked > 0 {
+		provLoadedCount = mergedOwners
 		provLastLoadedAt = now.UTC()
 		traceLocked("", "provenance_loaded")
 	}
@@ -454,8 +510,6 @@ func atomicWriteProvenanceFile(targetPath string, data []byte) error {
 	}
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		if runtime.GOOS == "windows" {
-			// On Windows, replacing an existing file can fail if attributes/locks collide;
-			// remove the old snapshot only as a Windows fallback and retry rename.
 			_ = os.Remove(targetPath)
 			if errRetry := os.Rename(tmpName, targetPath); errRetry != nil {
 				return fmt.Errorf("replace provenance file: %w", errRetry)
@@ -469,6 +523,34 @@ func atomicWriteProvenanceFile(targetPath string, data []byte) error {
 		_ = os.Chmod(targetPath, 0o600)
 	}
 	return nil
+}
+
+func snapshotOwnerMapLocked(src map[digest]sigOwnerRecord, now time.Time) []persistedSigOwnerEntry {
+	out := make([]persistedSigOwnerEntry, 0, len(src))
+	for k, rec := range src {
+		owners := make([]persistedOwnerScope, 0, len(rec.owners))
+		for _, o := range rec.owners {
+			if !now.Before(o.expires) {
+				continue
+			}
+			owners = append(owners, persistedOwnerScope{
+				AuthID:         o.authID,
+				TargetFormat:   o.targetFormat,
+				Model:          o.model,
+				RequestedModel: o.requestedModel,
+				ExpiresUnix:    o.expires.Unix(),
+			})
+		}
+		if len(owners) == 0 {
+			continue
+		}
+		out = append(out, persistedSigOwnerEntry{
+			DigestHex: hex.EncodeToString(k[:]),
+			Seq:       rec.seq,
+			Owners:    owners,
+		})
+	}
+	return out
 }
 
 func flushProvenanceSnapshot(reason string) (flushed bool, entryCount int, writtenBytes int64, err error) {
@@ -486,41 +568,25 @@ func flushProvenanceSnapshot(reason string) (flushed bool, entryCount int, writt
 		mu.Unlock()
 		return false, 0, 0, nil
 	}
-	entries := make([]persistedSigOwnerEntry, 0, len(sigOwner))
-	for k, rec := range sigOwner {
-		owners := make([]persistedOwnerScope, 0, len(rec.owners))
-		for _, o := range rec.owners {
-			if !now.Before(o.expires) {
-				continue
-			}
-			owners = append(owners, persistedOwnerScope{
-				AuthID:       o.authID,
-				TargetFormat: o.targetFormat,
-				Model:        o.model,
-				ExpiresUnix:  o.expires.Unix(),
-			})
-		}
-		if len(owners) == 0 {
-			continue
-		}
-		entries = append(entries, persistedSigOwnerEntry{
-			DigestHex: hex.EncodeToString(k[:]),
-			Seq:       rec.seq,
-			Owners:    owners,
-		})
-	}
+	entries := snapshotOwnerMapLocked(sigOwner, now)
+	revoked := snapshotOwnerMapLocked(revokedSig, now)
 	mu.Unlock()
 
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Seq != entries[j].Seq {
-			return entries[i].Seq < entries[j].Seq
-		}
-		return entries[i].DigestHex < entries[j].DigestHex
-	})
+	sortEntries := func(items []persistedSigOwnerEntry) {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].Seq != items[j].Seq {
+				return items[i].Seq < items[j].Seq
+			}
+			return items[i].DigestHex < items[j].DigestHex
+		})
+	}
+	sortEntries(entries)
+	sortEntries(revoked)
 	snap := provenanceSnapshot{
 		SchemaVersion: provenanceSnapshotSchemaVersion,
 		SavedAt:       now.UTC().Format(time.RFC3339),
 		Entries:       entries,
+		Revoked:       revoked,
 	}
 	data, errMarshal := json.Marshal(snap)
 	if errMarshal != nil {

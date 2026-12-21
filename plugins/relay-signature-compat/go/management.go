@@ -97,6 +97,8 @@ type runtimeView struct {
 	SavedBudgetBytes        int     `json:"saved_budget_bytes"`
 	SigOwnerCount           int     `json:"sig_owner_count"`
 	SigOwnerCap             int     `json:"sig_owner_cap"`
+	RevokedSigCount         int     `json:"revoked_sig_count"`
+	RevokedSigCap           int     `json:"revoked_sig_cap"`
 	HitRate                 float64 `json:"hit_rate"`
 	ProvenanceStoreEnabled  bool    `json:"provenance_store_enabled"`
 	ProvenanceStorePath     string  `json:"provenance_store_path,omitempty"`
@@ -142,6 +144,7 @@ type statusResponse struct {
 	EventsPageSize   int               `json:"events_page_size"`
 	EventsTotalPages int               `json:"events_total_pages"`
 	Credentials      []credentialView  `json:"credentials"`
+	RecentRuleMisses []ruleMissRecord  `json:"recent_rule_misses"`
 	Warnings         []statusWarning   `json:"warnings"`
 }
 
@@ -196,10 +199,12 @@ func handleManagement(raw []byte) ([]byte, error) {
 		mu.Lock()
 		cleared := len(saved)
 		clearedProv := len(sigOwner)
+		clearedRevoked := len(revokedSig)
 		cacheGen++
 		saved = map[digest]entry{}
 		byTurn = map[digest]turnSlot{}
 		sigOwner = map[digest]sigOwnerRecord{}
+		revokedSig = map[digest]sigOwnerRecord{}
 		scopeBlockedUntil = map[digest]time.Time{}
 		globalFallbackBlockedUntil = time.Time{}
 		savedBytes = 0
@@ -216,6 +221,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 			"status":             "ok",
 			"cleared":            cleared,
 			"cleared_provenance": clearedProv,
+			"cleared_revoked":    clearedRevoked,
 		}))
 	}
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementProvFlushRel || reqPath == managementProvFlushAbs) {
@@ -253,6 +259,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 		recentEvents = make([]diagEvent, recentEventsCap)
 		recentCursor = 0
 		recentFull = false
+		recentRuleMisses = map[string]*ruleMissRecord{}
 		mu.Unlock()
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{"status": "ok"}))
 	}
@@ -311,7 +318,7 @@ func snapshotRecentEventsLocked() []diagEvent {
 
 func diagEventCategory(ev string) string {
 	switch ev {
-	case "cache_hit", "cache_hit_turn", "restored", "cross_protocol_fallback", "cache_miss", "cache_miss_empty", "result_mismatch":
+	case "cache_hit", "cache_hit_turn", "restored", "cross_protocol_fallback", "signature_revoked", "cache_miss", "cache_miss_empty", "result_mismatch":
 		return "replay"
 	case "captured", "provenance_recorded", "provenance_loaded", "provenance_flushed", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
 		return "capture"
@@ -409,6 +416,7 @@ func buildStatus(query url.Values) statusResponse {
 	savedCnt := len(saved)
 	savedBufBytes := savedBytes
 	sigOwnerCnt := len(sigOwner)
+	revokedSigCnt := len(revokedSig)
 	provEnabledSnap := provEnabled
 	provPathSnap := provPath
 	provDirtySnap := provDirty
@@ -421,8 +429,19 @@ func buildStatus(query url.Values) statusResponse {
 	for k, v := range eventCounts {
 		counts[k] = v
 	}
+	missesOut := make([]ruleMissRecord, 0, len(recentRuleMisses))
+	for _, rec := range recentRuleMisses {
+		missesOut = append(missesOut, *rec)
+	}
 	allEvents := snapshotRecentEventsLocked()
 	mu.Unlock()
+
+	sort.Slice(missesOut, func(i, j int) bool {
+		if missesOut[i].LastSeenMs != missesOut[j].LastSeenMs {
+			return missesOut[i].LastSeenMs > missesOut[j].LastSeenMs
+		}
+		return missesOut[i].Count > missesOut[j].Count
+	})
 
 	events, eventsTotal, eventsPage, eventsPageSize, eventsTotalPages := paginateEvents(allEvents, query)
 
@@ -491,6 +510,8 @@ func buildStatus(query url.Values) statusResponse {
 			SavedBudgetBytes:        retainedBudget,
 			SigOwnerCount:           sigOwnerCnt,
 			SigOwnerCap:             maxSigOwnerEntries,
+			RevokedSigCount:         revokedSigCnt,
+			RevokedSigCap:           maxRevokedSigEntries,
 			HitRate:                 hitRate,
 			ProvenanceStoreEnabled:  provEnabledSnap,
 			ProvenanceStorePath:     provPathSnap,
@@ -508,6 +529,7 @@ func buildStatus(query url.Values) statusResponse {
 		EventsPageSize:   eventsPageSize,
 		EventsTotalPages: eventsTotalPages,
 		Credentials:      []credentialView{},
+		RecentRuleMisses: missesOut,
 		Warnings:         []statusWarning{},
 	}
 
