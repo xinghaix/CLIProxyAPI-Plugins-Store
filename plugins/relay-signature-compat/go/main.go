@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.11"
+var pluginVersion = "0.3.12"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -208,7 +208,7 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 				GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store",
 				Logo:             pluginLogoURL,
 				ConfigFields: []pluginapi.ConfigField{
-					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组（支持 Anthropic / Gemini / Vertex 凭证），每项包含 auth-indexes（精确索引）和 models（支持 * 通配）。Each rule requires auth-indexes and models arrays; only models support *."},
+					{Name: "rules", Type: pluginapi.ConfigFieldTypeArray, Default: []any{}, Description: "匹配规则数组（支持 Anthropic / Gemini / Vertex 凭证），每项包含 auth-indexes（精确索引）、models（支持 * 通配）与可选 shared-pool（同上游池跨凭证/跨协议共享真实签名）。Each rule requires auth-indexes and models arrays (only models support *) and optional shared-pool boolean."},
 					{Name: "cross-protocol-fallback", Type: pluginapi.ConfigFieldTypeString, Default: fallbackModeAuto, Description: "跨协议/跨渠道切换兜底策略：auto（自动清洗外源签名并注入 Gemini 跳过哨兵）、strict（Gemini 目标额外清洗所有未验证历史签名，适合冷启动切渠道救场）、off（关闭）。Cross-protocol fallback mode: auto, strict, or off."},
 					{Name: "diagnostics", Type: pluginapi.ConfigFieldTypeBoolean, Default: false, Description: "向 stderr 输出脱敏诊断日志（不含提示词、凭证或签名）。Log sanitized replay status to stderr."},
 					{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Default: "15m", Description: "在途采集超时（1s 至 1h，默认 15m）。Capture deadline: 1s to 1h."},

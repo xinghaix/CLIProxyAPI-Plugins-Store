@@ -203,6 +203,8 @@ func handleManagement(raw []byte) ([]byte, error) {
 		cacheGen++
 		saved = map[digest]entry{}
 		byTurn = map[digest]turnSlot{}
+		byCrossSeq = map[digest]turnSlot{}
+		byCrossTurn = map[digest]turnSlot{}
 		sigOwner = map[digest]sigOwnerRecord{}
 		revokedSig = map[digest]sigOwnerRecord{}
 		scopeBlockedUntil = map[digest]time.Time{}
@@ -318,7 +320,7 @@ func snapshotRecentEventsLocked() []diagEvent {
 
 func diagEventCategory(ev string) string {
 	switch ev {
-	case "cache_hit", "cache_hit_turn", "restored", "cross_protocol_fallback", "signature_revoked", "cache_miss", "cache_miss_empty", "result_mismatch":
+	case "cache_hit", "cache_hit_turn", "cache_hit_pool", "restored", "cross_protocol_fallback", "signature_revoked", "cache_miss", "cache_miss_empty", "result_mismatch":
 		return "replay"
 	case "captured", "provenance_recorded", "provenance_loaded", "provenance_flushed", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
 		return "capture"
@@ -465,7 +467,7 @@ func buildStatus(query url.Values) statusResponse {
 	if provFlushInterval <= 0 {
 		provFlushInterval = defaultProvenanceFlushInterval
 	}
-	hits := counts["cache_hit"] + counts["cache_hit_turn"]
+	hits := counts["cache_hit"] + counts["cache_hit_turn"] + counts["cache_hit_pool"]
 	misses := counts["cache_miss"] + counts["cache_miss_empty"]
 	hitRate := 0.0
 	if hits+misses > 0 {

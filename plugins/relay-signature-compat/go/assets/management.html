@@ -1147,6 +1147,62 @@
   .cpa-switch input:checked + .cpa-switch-track .cpa-switch-thumb {
     transform: translateX(20px);
   }
+  .rule-pool-box {
+    margin-top: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    transition: border-color var(--dur-hover) ease, background-color var(--dur-hover) ease;
+  }
+  .rule-pool-box.is-active {
+    border-color: var(--primary-30);
+    background: var(--primary-8);
+  }
+  .rule-pool-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .rule-pool-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  .rule-pool-code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+  }
+  .rule-pool-note {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    border: 1px solid var(--border-color);
+    background: var(--bg-quinary);
+    color: var(--text-secondary);
+  }
+  .rule-pool-note.is-ok {
+    background: var(--success-badge-bg);
+    border-color: var(--success-badge-border);
+    color: var(--success-badge-text);
+  }
+  .rule-pool-note.is-warn {
+    background: var(--warning-bg);
+    border-color: var(--warning-border);
+    color: var(--warning-text);
+  }
   .cpa-switch input:focus-visible + .cpa-switch-track {
     box-shadow: 0 0 0 3px var(--primary-10);
   }
@@ -1350,7 +1406,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Relay Signature Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.11</span>
+          <span class="badge badge-version" id="badge-version">v0.3.12</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -1786,6 +1842,13 @@
       simReqModel: "客户端别名（可选）",
       simRun: "测试匹配",
       simMatch: "命中规则 #{n}（凭证 {idx}，模式 {pat}）",
+      simMatchPool: "命中规则 #{n} · 同池共享（凭证 {idx}，模式 {pat}）",
+      sharedPoolBadge: "同池共享",
+      sharedPoolTitle: "同上游签名池共享",
+      sharedPoolHelp: "仅当本规则内所有凭证在匹配模型上指向同一上游签名池时开启。开启后，GEMINI ↔ CLAUDE 与同协议多凭证切换将直接无损恢复真实加密签名与思考文本；默认关闭保持严格隔离。",
+      sharedPoolWarnWildcard: "提醒：当前模型列表包含全局通配符 *。建议仅填写确认共享同一上游池的模型（如 gemini-4-neon*），避免其他不共池模型串用签名触发 400 Invalid thought signature。",
+      sharedPoolHintSingle: "提示：当前仅勾选了 {n} 个凭证；至少勾选 2 个同上游凭证后，跨凭证 / 跨协议真签名共享才会生效。",
+      sharedPoolReady: "已就绪：{n} 个凭证在 {models} 上双向无损共享真实加密签名；若任一凭证收到 400 签名无效将全池联动吊销。",
       simMiss: "未命中当前任何规则；该请求将直接旁路透传",
       simNoCred: "请先选择凭证并输入模型名",
       recentMissTitle: "近期未命中规则请求（脱敏元数据）",
@@ -1878,6 +1941,7 @@
         translated: "协议转换完成并已剥离内部标记",
         cache_hit: "历史消息精确命中缓存的签名块",
         cache_hit_turn: "前缀漂移后按轮次兜底命中缓存的签名块",
+        cache_hit_pool: "命中同上游签名池缓存，已跨协议/跨凭证无损恢复真实签名",
         restored: "已向发往上游的请求补回原始签名",
         cross_protocol_fallback: "检测到跨协议/外源签名，已清洗并安全降级兜底",
         signature_revoked: "上游返回 400 签名无效，已自动吊销对应签名哈希以便下次重试自愈",
@@ -1991,6 +2055,13 @@
       simReqModel: "用戶端別名（選填）",
       simRun: "測試比對",
       simMatch: "命中規則 #{n}（憑證 {idx}，模式 {pat}）",
+      simMatchPool: "命中規則 #{n} · 同池共享（憑證 {idx}，模式 {pat}）",
+      sharedPoolBadge: "同池共享",
+      sharedPoolTitle: "同上游簽名池共享",
+      sharedPoolHelp: "僅當本規則內所有憑證在比對模型上指向同一上游簽名池時開啟。開啟後，GEMINI ↔ CLAUDE 與同協議多憑證切換將直接無損還原真實加密簽名與思考文本；預設關閉維持嚴格隔離。",
+      sharedPoolWarnWildcard: "提醒：目前模型清單包含全域萬用字元 *。建議僅填寫確認共享同一上游池的模型（如 gemini-4-neon*），避免其他不共池模型串用簽名觸發 400 Invalid thought signature。",
+      sharedPoolHintSingle: "提示：目前僅勾選了 {n} 個憑證；至少勾選 2 個同上游憑證後，跨憑證 / 跨協議真簽名共享才會生效。",
+      sharedPoolReady: "已就緒：{n} 個憑證在 {models} 上雙向無損共享真實加密簽名；若任一憑證收到 400 簽名無效將全池聯動吊銷。",
       simMiss: "未命中目前任何規則；該請求將直接旁路透傳",
       simNoCred: "請先選擇憑證並輸入模型名",
       recentMissTitle: "近期未命中規則請求（去敏中繼資料）",
@@ -2083,6 +2154,7 @@
         translated: "協議轉換完成並已剝離內部標記",
         cache_hit: "歷史訊息精確命中快取的簽名塊",
         cache_hit_turn: "前綴漂移後依輪次兜底命中快取的簽名塊",
+        cache_hit_pool: "命中同上游簽名池快取，已跨協議/跨憑證無損還原真實簽名",
         restored: "已向發往上游的請求補回原始簽名",
         cross_protocol_fallback: "偵測到跨協議/外源簽名，已清洗並安全降級兜底",
         signature_revoked: "上游回傳 400 簽名無效，已自動吊銷對應簽名雜湊以便下次重試自癒",
@@ -2196,6 +2268,13 @@
       simReqModel: "Client Alias (optional)",
       simRun: "Simulate",
       simMatch: "Matched Rule #{n} (credential {idx}, pattern {pat})",
+      simMatchPool: "Matched Rule #{n} · Shared Pool (credential {idx}, pattern {pat})",
+      sharedPoolBadge: "Shared Pool",
+      sharedPoolTitle: "Shared Upstream Signature Pool",
+      sharedPoolHelp: "Enable only when every credential in this rule points to the same upstream signature pool for the matched models. Restores real cryptographic signatures & thinking text losslessly across GEMINI ↔ CLAUDE and sibling credentials; off by default for strict isolation.",
+      sharedPoolWarnWildcard: "Caution: model list contains global wildcard *. Prefer specific shared models (e.g. gemini-4-neon*) so unrelated models do not cross-reuse signatures and trigger 400 Invalid thought signature.",
+      sharedPoolHintSingle: "Note: only {n} credential selected. Select at least 2 credentials backed by the same upstream pool to enable cross-credential/cross-protocol signature sharing.",
+      sharedPoolReady: "Ready: {n} credentials losslessly share real signatures bidirectionally for {models}; any 400 invalid-signature rejection revokes across the entire pool.",
       simMiss: "No rule matched; request will pass through untouched",
       simNoCred: "Select a credential and enter a model name first",
       recentMissTitle: "Recent Unmatched Requests (Redacted Metadata)",
@@ -2288,6 +2367,7 @@
         translated: "Protocol translation finished and internal tag stripped",
         cache_hit: "Exact prefix match hit cached signature block",
         cache_hit_turn: "Turn-level fallback hit cached signature after prefix drift",
+        cache_hit_pool: "Shared upstream pool hit; losslessly converted and restored real signature across credentials/protocols",
         restored: "Restored original signature into upstream request",
         cross_protocol_fallback: "Detected foreign/cross-protocol signature; scrubbed and safely degraded",
         signature_revoked: "Upstream rejected signature with 400; revoked signature hash for automatic self-healing on retry",
@@ -2372,7 +2452,7 @@
   }
 
   function eventCategory(ev) {
-    if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "signature_revoked" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
+    if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "cache_hit_pool" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "signature_revoked" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
     if (ev === "captured" || ev === "provenance_recorded" || ev === "provenance_loaded" || ev === "provenance_flushed" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
     if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous" || ev === "provenance_load_error" || ev === "provenance_flush_error") return "issue";
     return "skip";
@@ -2778,7 +2858,8 @@
     const cfg = st.config || {};
     const rules = (cfg.rules || []).map((r) => ({
       auth_indexes: Array.isArray(r["auth-indexes"]) ? r["auth-indexes"].slice() : [],
-      models: Array.isArray(r.models) ? r.models.slice() : []
+      models: Array.isArray(r.models) ? r.models.slice() : [],
+      shared_pool: Boolean(r["shared-pool"])
     }));
     return {
       diagnostics: !!cfg.diagnostics,
@@ -3181,18 +3262,21 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.11");
+    $("badge-version").textContent = "v" + (st.version || "0.3.12");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
     const c = st.counters || {};
     const restored = c.restored || 0;
-    const hits = (c.cache_hit || 0) + (c.cache_hit_turn || 0);
+    const hits = (c.cache_hit || 0) + (c.cache_hit_turn || 0) + (c.cache_hit_pool || 0);
     const misses = (c.cache_miss || 0) + (c.cache_miss_empty || 0);
     const ratePct = hits + misses > 0 ? Math.round((rt.hit_rate || 0) * 100) : 0;
 
     $("kpi-restored").textContent = restored + (hits + misses > 0 ? " (" + ratePct + "%)" : "");
-    $("kpi-hit-sub").textContent = "hit " + hits + " / miss " + misses + (c.cache_hit_turn ? " · turn " + c.cache_hit_turn : "");
+    const hitParts = ["hit " + hits + " / miss " + misses];
+    if (c.cache_hit_pool) hitParts.push("pool " + c.cache_hit_pool);
+    if (c.cache_hit_turn) hitParts.push("turn " + c.cache_hit_turn);
+    $("kpi-hit-sub").textContent = hitParts.join(" · ");
     $("meter-hit").style.width = Math.min(100, ratePct) + "%";
 
     const savedPct = rt.saved_cap > 0 ? Math.min(100, Math.round((rt.saved_count / rt.saved_cap) * 100)) : 0;
@@ -3225,7 +3309,7 @@
       ? `${t("kvProvEnabled")} · ${cfg.provenance_ttl || "168h"} · ${formatBytes(rt.provenance_file_bytes || 0)} · ${rt.provenance_dirty ? t("kvProvDirty") : t("kvProvSynced")}`
       : `${t("kvProvDisabled")} · ${cfg.provenance_ttl || "168h"}`;
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.11")],
+      [t("kvVersion"), "v" + (st.version || "0.3.12")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],
@@ -3395,8 +3479,13 @@
     const countBadge = document.createElement("span");
     countBadge.className = "badge badge-accent";
     countBadge.textContent = t("selectedCount", { n: rule.auth_indexes.length });
+    const poolBadge = document.createElement("span");
+    poolBadge.className = "badge badge-ok" + (rule.shared_pool ? "" : " hidden");
+    poolBadge.textContent = t("sharedPoolBadge");
     title.appendChild(tSpan);
     title.appendChild(countBadge);
+    title.appendChild(poolBadge);
+    let updatePoolUI = () => {};
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
@@ -3632,6 +3721,7 @@
             lbl.classList.toggle("selected", cb.checked);
             if (disabledHint) disabledHint.classList.toggle("hidden", !cb.checked);
             renderModelSuggestions();
+            updatePoolUI();
             renderSimulator();
           });
 
@@ -3732,6 +3822,7 @@
           markDirty();
           renderModelChips();
           renderModelSuggestions();
+          updatePoolUI();
           renderSimulator();
         });
         ch.appendChild(sp); ch.appendChild(xb);
@@ -3755,6 +3846,7 @@
         markDirty();
         renderModelChips();
         renderModelSuggestions();
+        updatePoolUI();
         renderSimulator();
       }
       mInput.value = "";
@@ -3785,6 +3877,7 @@
           markDirty();
           renderModelChips();
           renderModelSuggestions();
+          updatePoolUI();
           renderSimulator();
         });
         suggWrap.appendChild(b);
@@ -3796,6 +3889,82 @@
     body.appendChild(left);
     body.appendChild(right);
     card.appendChild(body);
+
+    // Rule-level shared-pool toggle & contextual guard note
+    const poolBox = document.createElement("div");
+    poolBox.className = "rule-pool-box" + (rule.shared_pool ? " is-active" : "");
+    const poolRow = document.createElement("div");
+    poolRow.className = "rule-pool-row";
+
+    const poolInfo = document.createElement("div");
+    const poolTitle = document.createElement("div");
+    poolTitle.className = "rule-pool-title";
+    const poolTitleSpan = document.createElement("span");
+    poolTitleSpan.textContent = t("sharedPoolTitle");
+    const poolCode = document.createElement("code");
+    poolCode.className = "rule-pool-code";
+    poolCode.textContent = "shared-pool";
+    poolTitle.appendChild(poolTitleSpan);
+    poolTitle.appendChild(poolCode);
+    const poolHelp = document.createElement("div");
+    poolHelp.className = "form-help";
+    poolHelp.textContent = t("sharedPoolHelp");
+    poolInfo.appendChild(poolTitle);
+    poolInfo.appendChild(poolHelp);
+
+    const poolSwitch = document.createElement("label");
+    poolSwitch.className = "cpa-switch";
+    const poolInput = document.createElement("input");
+    poolInput.type = "checkbox";
+    poolInput.checked = !!rule.shared_pool;
+    const poolTrack = document.createElement("span");
+    poolTrack.className = "cpa-switch-track";
+    const poolThumb = document.createElement("span");
+    poolThumb.className = "cpa-switch-thumb";
+    poolTrack.appendChild(poolThumb);
+    poolSwitch.appendChild(poolInput);
+    poolSwitch.appendChild(poolTrack);
+
+    poolRow.appendChild(poolInfo);
+    poolRow.appendChild(poolSwitch);
+    poolBox.appendChild(poolRow);
+
+    const poolNote = document.createElement("div");
+    poolNote.className = "rule-pool-note hidden";
+    poolBox.appendChild(poolNote);
+
+    updatePoolUI = () => {
+      const enabled = !!rule.shared_pool;
+      poolBadge.classList.toggle("hidden", !enabled);
+      poolBox.classList.toggle("is-active", enabled);
+      if (!enabled) {
+        poolNote.className = "rule-pool-note hidden";
+        poolNote.textContent = "";
+        return;
+      }
+      const hasBroad = (rule.models || []).some((m) => String(m || "").trim() === "*");
+      const nCreds = (rule.auth_indexes || []).length;
+      if (hasBroad) {
+        poolNote.className = "rule-pool-note is-warn";
+        poolNote.textContent = t("sharedPoolWarnWildcard");
+      } else if (nCreds < 2) {
+        poolNote.className = "rule-pool-note";
+        poolNote.textContent = t("sharedPoolHintSingle", { n: nCreds });
+      } else {
+        poolNote.className = "rule-pool-note is-ok";
+        poolNote.textContent = t("sharedPoolReady", {
+          n: nCreds,
+          models: (rule.models || []).join(", ") || "—"
+        });
+      }
+    };
+    poolInput.addEventListener("change", () => {
+      rule.shared_pool = poolInput.checked;
+      markDirty();
+      updatePoolUI();
+    });
+    updatePoolUI();
+    card.appendChild(poolBox);
     return card;
   }
 
@@ -3855,7 +4024,7 @@
       for (const pat of r.models) {
         if (matchModelPattern(pat, model) || (reqModel && matchModelPattern(pat, reqModel))) {
           box.className = "sim-result match";
-          box.textContent = t("simMatch", { n: i + 1, idx, pat });
+          box.textContent = t(r.shared_pool ? "simMatchPool" : "simMatch", { n: i + 1, idx, pat });
           return;
         }
       }
@@ -3893,7 +4062,7 @@
         if (existing) {
           if (!existing.models.includes(targetModel)) existing.models.push(targetModel);
         } else {
-          state.draft.rules.push({ auth_indexes: [m.auth_index], models: [targetModel] });
+          state.draft.rules.push({ auth_indexes: [m.auth_index], models: [targetModel], shared_pool: false });
         }
         markDirty();
         renderRules();
@@ -3982,7 +4151,11 @@
         showToast(t("errRuleIdx", { n: i + 1 }), "err");
         return;
       }
-      cleanRules.push({ "auth-indexes": indexes, "models": models });
+      const outRule = { "auth-indexes": indexes, "models": models };
+      if (r.shared_pool) {
+        outRule["shared-pool"] = true;
+      }
+      cleanRules.push(outRule);
     }
 
     // Snapshot validated payload & dirty sequence BEFORE awaiting any network call.
@@ -4188,7 +4361,7 @@
     // Rules actions & pagination
     $("btn-add-rule").addEventListener("click", () => {
       if (!state.draft) return;
-      state.draft.rules.push({ auth_indexes: [], models: ["*"] });
+      state.draft.rules.push({ auth_indexes: [], models: ["*"], shared_pool: false });
       state.rulesPage = Math.max(1, Math.ceil(state.draft.rules.length / RULES_PAGE_SIZE));
       markDirty();
       renderRules();

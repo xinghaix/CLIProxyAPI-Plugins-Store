@@ -134,6 +134,7 @@ var (
 	ruleGen                    uint64
 	authInvalidGen             map[string]uint64
 	rules                      ruleSet
+	sharedPools                []compiledSharedPool
 	currentCfg                 config
 	configured                 bool
 	diagnostics                bool
@@ -308,6 +309,7 @@ func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	ruleGen++
 	authInvalidGen = map[string]uint64{}
 	rules = next
+	sharedPools = compileSharedPools(cfg)
 	if cfg.Limits.KiB > 0 {
 		limit = cfg.Limits
 	} else {
@@ -373,6 +375,7 @@ func reconfigure(next ruleSet, cfg config) {
 		}
 	}
 	rules = next
+	sharedPools = compileSharedPools(cfg)
 	currentCfg = cloneConfig(cfg)
 	diagnostics = cfg.Diagnostics
 	limit = cfg.Limits
@@ -501,8 +504,9 @@ func cloneConfig(cfg config) config {
 		out.Rules = make([]rule, len(cfg.Rules))
 		for i, r := range cfg.Rules {
 			out.Rules[i] = rule{
-				Indexes: append([]string(nil), r.Indexes...),
-				Models:  append([]string(nil), r.Models...),
+				Indexes:    append([]string(nil), r.Indexes...),
+				Models:     append([]string(nil), r.Models...),
+				SharedPool: r.SharedPool,
 			}
 		}
 	}
@@ -1149,11 +1153,57 @@ type matchedRestore struct {
 	raw    []byte
 }
 
-func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThoughts bool, now time.Time, recordMetrics bool) ([]matchedRestore, map[int]string, bool) {
+func poolMatchesRequestWithAliasesLocked(p compiledSharedPool, id, model, requestedModel string) bool {
+	if id == "" || strings.TrimSpace(model) == "" {
+		return false
+	}
+	if _, ok := p.indexes[id]; !ok {
+		return false
+	}
+	if p.matchesModel(model) {
+		return true
+	}
+	if rm := strings.TrimSpace(requestedModel); rm != "" && rm != model && p.matchesModel(rm) {
+		return true
+	}
+	if byModel := learnedAliases[id]; byModel != nil {
+		for _, alias := range byModel[model] {
+			if p.matchesModel(alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasSharedPoolLocked(id, model, requestedModel string) bool {
+	for _, p := range sharedPools {
+		if poolMatchesRequestWithAliasesLocked(p, id, model, requestedModel) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameSharedPoolLocked(authA, modelA, reqModelA, authB, modelB, reqModelB string) bool {
+	if len(sharedPools) == 0 || authA == "" || authB == "" {
+		return false
+	}
+	for _, p := range sharedPools {
+		if poolMatchesRequestWithAliasesLocked(p, authA, modelA, reqModelA) &&
+			poolMatchesRequestWithAliasesLocked(p, authB, modelB, reqModelB) {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupReplayMatchesLocked(requestID, targetAuthID, targetModel, targetReqModel string, plan replayPlan, allowCrossThoughts bool, now time.Time, recordMetrics bool) ([]matchedRestore, map[int]string, bool) {
 	var matched []matchedRestore
 	var crossThoughts map[int]string
 	miss := false
 	fallbackBlocked := isFallbackBlockedLocked(plan.callerKey, now)
+	allowSharedPool := hasSharedPoolLocked(targetAuthID, targetModel, targetReqModel)
 	// Count per-turnKey frequency within this request so a repeated visible assistant turn
 	// cannot ambiguously reuse (or amplify) a single byTurn fallback entry across positions.
 	var turnFreq map[digest]int
@@ -1162,7 +1212,7 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 		if !fallbackBlocked {
 			turnFreq = make(map[digest]int, len(plan.candidates))
 		}
-		if allowCrossThoughts {
+		if allowCrossThoughts || allowSharedPool {
 			crossTurnFreq = make(map[digest]int, len(plan.candidates))
 		}
 		for _, c := range plan.candidates {
@@ -1177,6 +1227,7 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 	restoredBytes := 0
 	tracedHit := false
 	tracedTurnHit := false
+	tracedPoolHit := false
 	hitCount := 0
 	missCount := 0
 	lastMissIdx := -1
@@ -1218,6 +1269,20 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 		}
 		if ok && v.targetFormat != "" && v.targetFormat != targetFormatClaude {
 			ok = false
+		}
+		var restoredRaw []byte
+		if ok {
+			restoredRaw = v.signed
+		} else if allowSharedPool {
+			if pv, pKey, pOK := lookupSharedPoolEntryLocked(plan.callerKey, cand.crossSeqKey, cand.crossTurnKey, targetAuthID, targetFormatClaude, targetModel, targetReqModel, crossTurnFreq[cand.crossTurnKey] <= 1, now); pOK {
+				if convRaw, convOK := convertSavedEntryForTarget(pv, targetFormatClaude); convOK {
+					v = pv
+					hitKey = pKey
+					hitEvent = "cache_hit_pool"
+					restoredRaw = convRaw
+					ok = true
+				}
+			}
 		}
 		if !ok {
 			miss = true
@@ -1263,21 +1328,29 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 		}
 		results, _ := next["content"].([]any)
 		if complete(blocks, results) {
-			if restoredBytes+len(v.signed) > maxRequestBytes {
+			if restoredBytes+len(restoredRaw) > maxRequestBytes {
 				if recordMetrics {
 					traceLocked(requestID, "ineligible_body_size")
 				}
 				continue
 			}
 			if recordMetrics {
-				if hitEvent == "cache_hit_turn" {
+				switch hitEvent {
+				case "cache_hit_turn":
 					if !tracedTurnHit {
 						traceLocked(requestID, hitEvent)
 						tracedTurnHit = true
 					} else {
 						eventCounts[hitEvent]++
 					}
-				} else {
+				case "cache_hit_pool":
+					if !tracedPoolHit {
+						traceLocked(requestID, hitEvent)
+						tracedPoolHit = true
+					} else {
+						eventCounts[hitEvent]++
+					}
+				default:
 					if !tracedHit {
 						traceLocked(requestID, hitEvent)
 						tracedHit = true
@@ -1286,7 +1359,7 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 					}
 				}
 			}
-			restoredBytes += len(v.signed)
+			restoredBytes += len(restoredRaw)
 			lruSeq++
 			v.seq = lruSeq
 			if limit.TTL > 0 {
@@ -1305,11 +1378,15 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 				refreshCrossSlotExpiryLocked(byCrossSeq, v.crossSeqKey, hitKey, newExp)
 				refreshCrossSlotExpiryLocked(byCrossTurn, v.crossTurnKey, hitKey, newExp)
 				// Renew sigOwner via precomputed digests (zero JSON decoding under mu).
-				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
+				renewTargetFmt := v.targetFormat
+				if renewTargetFmt == "" {
+					renewTargetFmt = targetFormatClaude
+				}
+				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, renewTargetFmt, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 			}
 			saved[hitKey] = v
 			hitCount++
-			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
+			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: restoredRaw})
 		} else if recordMetrics {
 			traceLocked(requestID, "result_mismatch")
 		}
@@ -1359,12 +1436,18 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 	if policyGen != startPolicyGen || a.ruleGen <= authInvalidGen[a.authID] {
 		if matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel) {
 			curFB := currentCfg.CrossProtocolFallback
-			scrubbed := scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, curFB, now)
+			scrubbed, unwrapped := scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, curFB, now)
 			mu.Unlock()
 			injected := applyClaudeGeminiFallback(body, a.model, a.requestedModel, curFB, nil)
 			recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
-			if scrubbed || injected {
-				trace(requestID, "cross_protocol_fallback")
+			if scrubbed || unwrapped || injected {
+				if unwrapped {
+					trace(requestID, "cache_hit_pool")
+					trace(requestID, "restored")
+				}
+				if scrubbed || injected {
+					trace(requestID, "cross_protocol_fallback")
+				}
 				if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
 					return out
 				}
@@ -1379,11 +1462,11 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 		return nil
 	}
 	fbMode := currentCfg.CrossProtocolFallback
-	scrubbedForeign := scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, fbMode, now)
+	scrubbedForeign, unwrappedPool := scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, fbMode, now)
 	mu.Unlock()
 
 	var preRestoreRaw []byte
-	if scrubbedForeign || isGeminiBackedClaudeTarget(a.model, a.requestedModel) {
+	if scrubbedForeign || unwrappedPool || isGeminiBackedClaudeTarget(a.model, a.requestedModel) {
 		preRestoreRaw, _ = json.Marshal(body)
 	}
 
@@ -1391,9 +1474,15 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 	if !plan.valid {
 		fallbackInjected := applyClaudeGeminiFallback(body, a.model, a.requestedModel, fbMode, nil)
 		recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
-		if scrubbedForeign || fallbackInjected {
+		if scrubbedForeign || unwrappedPool || fallbackInjected {
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
-				trace(requestID, "cross_protocol_fallback")
+				if unwrappedPool {
+					trace(requestID, "cache_hit_pool")
+					trace(requestID, "restored")
+				}
+				if scrubbedForeign || fallbackInjected {
+					trace(requestID, "cross_protocol_fallback")
+				}
 				return out
 			}
 		}
@@ -1405,8 +1494,12 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 		curFB := currentCfg.CrossProtocolFallback
 		stillMatches := matchesRequestWithAliasesLocked(rules, a.authID, a.model, a.requestedModel)
 		if stillMatches {
-			if scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, curFB, now) {
+			sc, uw := scrubForeignClaudeForTargetLocked(body, a.authID, a.model, a.requestedModel, curFB, now)
+			if sc {
 				scrubbedForeign = true
+			}
+			if uw {
+				unwrappedPool = true
 			}
 		}
 		mu.Unlock()
@@ -1415,8 +1508,14 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 			fallbackInjected = applyClaudeGeminiFallback(body, a.model, a.requestedModel, curFB, nil)
 		}
 		recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
-		if scrubbedForeign || fallbackInjected {
-			trace(requestID, "cross_protocol_fallback")
+		if scrubbedForeign || unwrappedPool || fallbackInjected {
+			if unwrappedPool {
+				trace(requestID, "cache_hit_pool")
+				trace(requestID, "restored")
+			}
+			if scrubbedForeign || fallbackInjected {
+				trace(requestID, "cross_protocol_fallback")
+			}
 			if out, err := json.Marshal(body); err == nil && len(out) <= maxRequestBytes {
 				return out
 			}
@@ -1429,7 +1528,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 	}
 	fbMode = currentCfg.CrossProtocolFallback
 	allowCross := fbMode != fallbackModeOff && isGeminiBackedClaudeTarget(a.model, a.requestedModel)
-	matched, crossThoughts, miss := lookupReplayMatchesLocked(requestID, plan, allowCross, now, true)
+	matched, crossThoughts, miss := lookupReplayMatchesLocked(requestID, a.authID, a.model, a.requestedModel, plan, allowCross, now, true)
 	if miss {
 		if len(saved) == 0 {
 			traceLocked(requestID, "cache_miss_empty")
@@ -1450,7 +1549,7 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 	didRestore := len(matched) > 0 && applyRestores(plan.msgs, matched)
 	didFallback := applyClaudeGeminiFallback(body, a.model, a.requestedModel, fbMode, crossThoughts)
 	recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(body), now)
-	if !didRestore && !scrubbedForeign && !didFallback {
+	if !didRestore && !scrubbedForeign && !unwrappedPool && !didFallback {
 		return nil
 	}
 	out, err := json.Marshal(body)
@@ -1459,10 +1558,16 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 			var fbBody obj
 			if decode(preRestoreRaw, &fbBody) && fbBody != nil {
 				fbOnly := applyClaudeGeminiFallback(fbBody, a.model, a.requestedModel, fbMode, nil)
-				if scrubbedForeign || fbOnly {
+				if scrubbedForeign || unwrappedPool || fbOnly {
 					if fbOut, errFB := json.Marshal(fbBody); errFB == nil && len(fbOut) <= maxRequestBytes {
 						recordPendingSentSigs(requestID, a.authID, a.targetFormat, a.model, a.requestedModel, extractClaudeBodySignatureDigests(fbBody), now)
-						trace(requestID, "cross_protocol_fallback")
+						if unwrappedPool {
+							trace(requestID, "cache_hit_pool")
+							trace(requestID, "restored")
+						}
+						if scrubbedForeign || fbOnly {
+							trace(requestID, "cross_protocol_fallback")
+						}
 						return fbOut
 					}
 				}
@@ -1470,7 +1575,10 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 		}
 		return nil
 	}
-	if didRestore {
+	if unwrappedPool {
+		trace(requestID, "cache_hit_pool")
+	}
+	if didRestore || unwrappedPool {
 		trace(requestID, "restored")
 	}
 	if scrubbedForeign || didFallback {
@@ -2032,7 +2140,7 @@ func refreshCrossSlotExpiryLocked(m map[digest]turnSlot, crossKey, hitKey digest
 	}
 }
 
-func registerCrossSlotLocked(m map[digest]turnSlot, crossKey, entryKey, callerKey digest, nextThoughts []string, exp time.Time) {
+func registerCrossSlotLocked(m map[digest]turnSlot, crossKey, entryKey, callerKey digest, nextThoughts []string, nextDigests []digest, exp time.Time) {
 	if crossKey == (digest{}) {
 		return
 	}
@@ -2047,7 +2155,8 @@ func registerCrossSlotLocked(m map[digest]turnSlot, crossKey, entryKey, callerKe
 		}
 		if existing.prefixKey != entryKey {
 			if prev, ok := saved[existing.prefixKey]; ok {
-				if !slices.Equal(extractThoughtsFromRaw(prev.targetFormat, prev.signed), nextThoughts) {
+				if !slices.Equal(extractThoughtsFromRaw(prev.targetFormat, prev.signed), nextThoughts) ||
+					!slices.Equal(prev.sigDigests, nextDigests) {
 					m[crossKey] = turnSlot{callerKey: callerKey, ambiguous: true, expires: later}
 					return
 				}
@@ -2057,6 +2166,173 @@ func registerCrossSlotLocked(m map[digest]turnSlot, crossKey, entryKey, callerKe
 		return
 	}
 	setCrossSlotLocked(m, crossKey, turnSlot{callerKey: callerKey, prefixKey: entryKey, expires: exp})
+}
+
+func entryHasRevokedDigestLocked(digests []digest, targetAuthID, targetFormat, targetModel, targetReqModel string, now time.Time) bool {
+	for _, k := range digests {
+		rrec, hasRev := revokedSig[k]
+		if !hasRev {
+			continue
+		}
+		rrec.owners = pruneExpiredOwners(rrec.owners, now)
+		if len(rrec.owners) == 0 {
+			delete(revokedSig, k)
+			continue
+		}
+		revokedSig[k] = rrec
+		for i := range rrec.owners {
+			o := rrec.owners[i]
+			if (o.targetFormat == targetFormat && o.authID == targetAuthID && o.model == targetModel) ||
+				sameSharedPoolLocked(targetAuthID, targetModel, targetReqModel, o.authID, o.model, o.requestedModel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func lookupSharedPoolEntryFromMapLocked(m map[digest]turnSlot, crossKey, callerKey digest, targetAuthID, targetFormat, targetModel, targetReqModel string, now time.Time) (entry, digest, bool) {
+	if crossKey == (digest{}) {
+		return entry{}, digest{}, false
+	}
+	slot, ok := m[crossKey]
+	if !ok {
+		return entry{}, digest{}, false
+	}
+	if !now.Before(slot.expires) {
+		delete(m, crossKey)
+		return entry{}, digest{}, false
+	}
+	if slot.ambiguous || slot.evicted {
+		return entry{}, digest{}, false
+	}
+	v, ok := saved[slot.prefixKey]
+	if !ok {
+		delete(m, crossKey)
+		return entry{}, digest{}, false
+	}
+	if !now.Before(v.expires) {
+		deleteSavedLocked(slot.prefixKey)
+		return entry{}, digest{}, false
+	}
+	if v.callerKey != callerKey || !matchesRequestWithAliasesLocked(rules, v.authID, v.model, v.requestedModel) {
+		return entry{}, digest{}, false
+	}
+	if !sameSharedPoolLocked(targetAuthID, targetModel, targetReqModel, v.authID, v.model, v.requestedModel) {
+		return entry{}, digest{}, false
+	}
+	if entryHasRevokedDigestLocked(v.sigDigests, targetAuthID, targetFormat, targetModel, targetReqModel, now) {
+		return entry{}, digest{}, false
+	}
+	return v, slot.prefixKey, true
+}
+
+func lookupSharedPoolEntryLocked(callerKey, crossSeqKey, crossTurnKey digest, targetAuthID, targetFormat, targetModel, targetReqModel string, allowByTurn bool, now time.Time) (entry, digest, bool) {
+	if v, key, ok := lookupSharedPoolEntryFromMapLocked(byCrossSeq, crossSeqKey, callerKey, targetAuthID, targetFormat, targetModel, targetReqModel, now); ok {
+		return v, key, true
+	}
+	if allowByTurn {
+		if v, key, ok := lookupSharedPoolEntryFromMapLocked(byCrossTurn, crossTurnKey, callerKey, targetAuthID, targetFormat, targetModel, targetReqModel, now); ok {
+			return v, key, true
+		}
+	}
+	return entry{}, digest{}, false
+}
+
+// convertSavedEntryForTarget losslessly adapts a shared-pool cached signature entry
+// between Gemini and Anthropic-protocol Gemini relay representations, preserving
+// both the real cryptographic thought signature and original thinking text.
+func convertSavedEntryForTarget(v entry, targetFormat string) ([]byte, bool) {
+	if len(v.signed) == 0 {
+		return nil, false
+	}
+	srcFmt := v.targetFormat
+	if srcFmt == "" {
+		srcFmt = targetFormatClaude
+	}
+	if srcFmt == targetFormat {
+		return v.signed, true
+	}
+	if srcFmt == targetFormatGemini && targetFormat == targetFormatClaude {
+		var st geminiSavedTurn
+		if !decode(v.signed, &st) || !st.validForReplay() {
+			return nil, false
+		}
+		realSig := strings.TrimSpace(st.FirstFuncSig)
+		if !isAdmissibleGeminiReplaySig(realSig) {
+			realSig = ""
+			for i := len(st.LeadingThoughts) - 1; i >= 0; i-- {
+				if sig, ok := geminiPartSig(st.LeadingThoughts[i]); ok && isAdmissibleGeminiReplaySig(sig) {
+					realSig = sig
+					break
+				}
+			}
+		}
+		realSig = normalizeSigPayload(realSig)
+		if realSig == "" {
+			return nil, false
+		}
+		var thoughtParts []string
+		for _, t := range st.LeadingThoughts {
+			if txt, ok := t["text"].(string); ok && strings.TrimSpace(txt) != "" {
+				thoughtParts = append(thoughtParts, txt)
+			}
+		}
+		thoughtText := strings.Join(thoughtParts, "\n\n")
+		if strings.TrimSpace(thoughtText) == "" {
+			thoughtText = claudeGeminiBypassThinkingText
+		}
+		out, err := json.Marshal([]any{obj{
+			"type":      "thinking",
+			"thinking":  thoughtText,
+			"signature": realSig,
+		}})
+		if err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	if srcFmt == targetFormatClaude && targetFormat == targetFormatGemini {
+		var blocks []any
+		if !decode(v.signed, &blocks) || len(blocks) == 0 {
+			return nil, false
+		}
+		var leadingThoughts []obj
+		realSig := ""
+		for _, rawB := range blocks {
+			b, ok := rawB.(obj)
+			if !ok || b["type"] != "thinking" {
+				continue
+			}
+			if sig, _ := b["signature"].(string); isAdmissibleGeminiReplaySig(sig) {
+				realSig = strings.TrimSpace(sig)
+			}
+			if txt, _ := b["thinking"].(string); strings.TrimSpace(txt) != "" {
+				leadingThoughts = append(leadingThoughts, obj{
+					"thought": true,
+					"text":    txt,
+				})
+			}
+		}
+		realSig = normalizeSigPayload(realSig)
+		if !isAdmissibleGeminiReplaySig(realSig) {
+			return nil, false
+		}
+		st := geminiSavedTurn{
+			LeadingThoughts: leadingThoughts,
+			FirstFuncSig:    realSig,
+			HasFunctionCall: true,
+		}
+		if !st.validForReplay() {
+			return nil, false
+		}
+		out, err := json.Marshal(st)
+		if err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 func lookupCrossChannelThoughtsFromMapLocked(m map[digest]turnSlot, crossKey, callerKey digest, now time.Time) ([]string, int, bool) {
@@ -2233,8 +2509,8 @@ func storeSavedEntryLocked(id, authID, model, requestedModel, targetFormat strin
 	}
 	if crossSeqKey != (digest{}) || crossTurnKey != (digest{}) {
 		nextThoughts := extractThoughtsFromRaw(targetFormat, raw)
-		registerCrossSlotLocked(byCrossSeq, crossSeqKey, key, callerKey, nextThoughts, exp)
-		registerCrossSlotLocked(byCrossTurn, crossTurnKey, key, callerKey, nextThoughts, exp)
+		registerCrossSlotLocked(byCrossSeq, crossSeqKey, key, callerKey, nextThoughts, digests, exp)
+		registerCrossSlotLocked(byCrossTurn, crossTurnKey, key, callerKey, nextThoughts, digests, exp)
 	}
 	traceLocked(id, "captured")
 }
