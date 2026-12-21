@@ -1350,7 +1350,7 @@
       <div>
         <div class="brand-title-row">
           <h1 class="page-title">Relay Signature Compat</h1>
-          <span class="badge badge-version" id="badge-version">v0.3.6</span>
+          <span class="badge badge-version" id="badge-version">v0.3.7</span>
           <span class="badge" id="badge-conn">
             <span class="status-dot"></span>
             <span id="badge-conn-text">...</span>
@@ -1438,6 +1438,7 @@
             <p class="card-subtitle" data-i18n="runtimeCardSub"></p>
           </div>
           <div class="card-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-flush-prov" data-i18n="flushProv"></button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-cache" data-i18n="clearCache"></button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-diag" data-i18n="resetDiag"></button>
           </div>
@@ -1624,6 +1625,34 @@
         </div>
       </div>
 
+      <div class="form-grid" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border-secondary);">
+        <div class="form-field">
+          <label class="field-label" for="opt-prov-persistence" data-i18n="provPersistLabel"></label>
+          <select class="input" id="opt-prov-persistence">
+            <option value="auto" data-i18n="provPersistAuto"></option>
+            <option value="off" data-i18n="provPersistOff"></option>
+          </select>
+          <div class="form-help" data-i18n="provPersistHelp"></div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="opt-prov-ttl" data-i18n="provTTLLabel"></label>
+          <input type="text" class="input mono" id="opt-prov-ttl" placeholder="168h">
+          <div class="form-help" data-i18n="provTTLHelp"></div>
+          <div class="form-error" id="err-prov-ttl"></div>
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="opt-prov-flush" data-i18n="provFlushLabel"></label>
+          <input type="text" class="input mono" id="opt-prov-flush" placeholder="5m">
+          <div class="form-help" data-i18n="provFlushHelp"></div>
+          <div class="form-error" id="err-prov-flush"></div>
+        </div>
+        <div class="form-field" style="grid-column:1 / -1;">
+          <label class="field-label" for="opt-prov-file" data-i18n="provFileLabel"></label>
+          <input type="text" class="input mono" id="opt-prov-file" placeholder="">
+          <div class="form-help" data-i18n="provFileHelp"></div>
+        </div>
+      </div>
+
       <div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:20px;padding-top:16px;border-top:1px solid var(--border-secondary);">
         <button type="button" class="btn btn-secondary" id="btn-reset-defaults" data-i18n="restoreDefaults"></button>
         <button type="button" class="btn btn-primary" id="btn-save-settings" data-i18n="saveApply"></button>
@@ -1692,6 +1721,7 @@
       counterCardTitle: "诊断事件汇总",
       counterCardSub: "自启动或上次重置以来的累计脱敏事件计数",
       clearCache: "清空缓存",
+      flushProv: "立即落盘",
       resetDiag: "重置统计",
       eventsTitle: "实时诊断事件",
       eventsSub: "按页按需拉取（点击请求摘要可快速筛选），仅显示脱敏摘要与常量事件名",
@@ -1758,6 +1788,16 @@
       ttlHelp: "范围 1s–24h（默认 30m）；活跃命中回放时自动滑动续期，空闲超时后清理",
       kibLabel: "单次响应捕获上限 KiB（max-response-kib）",
       kibHelp: "范围 1–4096 KiB，默认 2048（2 MiB）",
+      provPersistLabel: "归属索引冷快照持久化（provenance-persistence）",
+      provPersistAuto: "auto — 启用脱敏冷快照落盘（推荐默认，重启保活）",
+      provPersistOff: "off — 仅内存模式（不读写磁盘）",
+      provPersistHelp: "仅保存 sha256 脱敏摘要与归属元数据，绝不落盘明文签名、思考内容或凭证；热路径 0 磁盘 I/O",
+      provTTLLabel: "归属索引有效期（provenance-ttl）",
+      provTTLHelp: "范围 1m–720h（默认 168h 即 7 天）；独立于热缓存 cache-ttl，活跃校验命中自动滑动续期",
+      provFlushLabel: "后台异步刷盘间隔（provenance-flush-interval）",
+      provFlushHelp: "范围 10s–1h（默认 5m）；仅归属索引变更时按间隔原子落盘，停机自动同步刷盘",
+      provFileLabel: "自定义冷快照路径（provenance-file，可选）",
+      provFileHelp: "留空自动使用用户缓存目录 relay-signature-compat/provenance-v1.json（或环境变量 RELAY_SIGNATURE_COMPAT_PROVENANCE_FILE）",
       restoreDefaults: "恢复默认值",
       presetDefault: "默认 (15m/30m/2048)",
       presetLong: "长思考 Agent (30m/1h/4096)",
@@ -1768,6 +1808,8 @@
       errTimeout: "格式须为正数 Go 时长，且在 1s–1h 之间（如 15m）",
       errTTL: "格式须为正数 Go 时长，且在 1s–24h 之间（如 30m）",
       errKiB: "必须为 1–4096 之间的整数",
+      errProvTTL: "格式须为正数 Go 时长，且在 1m–720h 之间（如 168h）",
+      errProvFlush: "格式须为正数 Go 时长，且在 10s–1h 之间（如 5m）",
       errRuleEmpty: "规则 #{n} 至少需要 1 个凭证与 1 个模型模式",
       errRuleIdx: "规则 #{n} 的 auth-index 不能包含 * 或空白",
       kvVersion: "插件版本",
@@ -1776,6 +1818,12 @@
       kvReconfNoop: "无感重载跳过（保活）",
       kvLimits: "生效阈值 (超时 / TTL / 上限)",
       kvFallback: "跨协议兜底策略 / 归属索引",
+      kvProvStore: "归属索引冷快照（TTL / 磁盘）",
+      kvProvPath: "冷快照路径",
+      kvProvEnabled: "已启用",
+      kvProvDisabled: "仅内存",
+      kvProvDirty: "待落盘",
+      kvProvSynced: "已同步",
       kvActiveSplit: "在途拆分 (跨协议 / 直通)",
       kvSavedMem: "签名缓存内存占用",
       kvActiveMem: "在途缓冲内存占用",
@@ -1788,6 +1836,9 @@
       saveConflict: "配置已被其他会话修改，请先刷新后再保存",
       saveErr: "保存失败：{msg}",
       clearedOk: "已清空 {n} 条签名缓存",
+      flushedOk: "归属索引已落盘（{n} 条，{size}）",
+      flushedDisabled: "冷快照持久化当前未启用（仅内存模式）",
+      flushedErr: "落盘失败：{msg}",
       resetOk: "已重置诊断计数与事件缓冲",
       reqFilterTip: "点击按此请求摘要筛选",
       oauthTag: "OAuth",
@@ -1812,6 +1863,10 @@
         cross_protocol_fallback: "检测到跨协议/外源签名，已清洗并安全降级兜底",
         captured: "成功采集并缓存带签名思考块",
         provenance_recorded: "已记录签名归属来源（供跨协议切换识别，不写入回放缓存）",
+        provenance_loaded: "已从冷快照加载脱敏签名归属索引（重启保活）",
+        provenance_flushed: "已将脱敏签名归属索引原子落盘到冷快照",
+        provenance_load_error: "加载归属索引冷快照失败，已降级为纯内存模式",
+        provenance_flush_error: "写入归属索引冷快照失败，内存索引仍正常生效",
         cache_miss: "未命中签名缓存（可能为普通对话或缓存已过期）",
         cache_miss_empty: "当前签名缓存为空（如刚重启或已手动清空），未能命中",
         result_mismatch: "工具调用结果校验不匹配，已安全跳过兜底恢复",
@@ -1864,6 +1919,7 @@
       counterCardTitle: "診斷事件彙總",
       counterCardSub: "自啟動或上次重設以來的累計去敏事件計數",
       clearCache: "清空快取",
+      flushProv: "立即落盤",
       resetDiag: "重設統計",
       eventsTitle: "即時診斷事件",
       eventsSub: "分頁按需載入（點擊請求摘要可快速篩選），僅顯示去敏摘要與常數事件名",
@@ -1930,6 +1986,16 @@
       ttlHelp: "範圍 1s–24h（預設 30m）；活躍命中回放時自動滑動續期，空閒逾時後清理",
       kibLabel: "單次回應擷取上限 KiB（max-response-kib）",
       kibHelp: "範圍 1–4096 KiB，預設 2048（2 MiB）",
+      provPersistLabel: "歸屬索引冷快照持久化（provenance-persistence）",
+      provPersistAuto: "auto — 啟用去敏冷快照落盤（推薦預設，重啟保活）",
+      provPersistOff: "off — 僅記憶體模式（不讀寫磁碟）",
+      provPersistHelp: "僅儲存 sha256 去敏摘要與歸屬中繼資料，絕不落盤明文簽名、思考內容或憑證；熱路徑 0 磁碟 I/O",
+      provTTLLabel: "歸屬索引有效期（provenance-ttl）",
+      provTTLHelp: "範圍 1m–720h（預設 168h 即 7 天）；獨立於熱快取 cache-ttl，活躍驗證命中自動滑動續期",
+      provFlushLabel: "背景非同步刷盤間隔（provenance-flush-interval）",
+      provFlushHelp: "範圍 10s–1h（預設 5m）；僅歸屬索引變更時按間隔原子落盤，停機自動同步刷盤",
+      provFileLabel: "自訂冷快照路徑（provenance-file，選填）",
+      provFileHelp: "留空自動使用使用者快取目錄 relay-signature-compat/provenance-v1.json（或環境變數 RELAY_SIGNATURE_COMPAT_PROVENANCE_FILE）",
       restoreDefaults: "還原預設值",
       presetDefault: "預設 (15m/30m/2048)",
       presetLong: "長思考 Agent (30m/1h/4096)",
@@ -1940,6 +2006,8 @@
       errTimeout: "格式須為正數 Go 時長，且在 1s–1h 之間（如 15m）",
       errTTL: "格式須為正數 Go 時長，且在 1s–24h 之間（如 30m）",
       errKiB: "必須為 1–4096 之間的整數",
+      errProvTTL: "格式須為正數 Go 時長，且在 1m–720h 之間（如 168h）",
+      errProvFlush: "格式須為正數 Go 時長，且在 10s–1h 之間（如 5m）",
       errRuleEmpty: "規則 #{n} 至少需要 1 個憑證與 1 個模型模式",
       errRuleIdx: "規則 #{n} 的 auth-index 不能包含 * 或空白",
       kvVersion: "外掛版本",
@@ -1948,6 +2016,12 @@
       kvReconfNoop: "無感重載跳過（保活）",
       kvLimits: "生效閾值 (逾時 / TTL / 上限)",
       kvFallback: "跨協議兜底策略 / 歸屬索引",
+      kvProvStore: "歸屬索引冷快照（TTL / 磁碟）",
+      kvProvPath: "冷快照路徑",
+      kvProvEnabled: "已啟用",
+      kvProvDisabled: "僅記憶體",
+      kvProvDirty: "待落盤",
+      kvProvSynced: "已同步",
       kvActiveSplit: "進行中拆分 (跨協議 / 直通)",
       kvSavedMem: "簽名快取記憶體佔用",
       kvActiveMem: "進行中緩衝記憶體佔用",
@@ -1960,6 +2034,9 @@
       saveConflict: "設定已被其他工作階段修改，請先重新整理再儲存",
       saveErr: "儲存失敗：{msg}",
       clearedOk: "已清空 {n} 筆簽名快取",
+      flushedOk: "歸屬索引已落盤（{n} 筆，{size}）",
+      flushedDisabled: "冷快照持久化目前未啟用（僅記憶體模式）",
+      flushedErr: "落盤失敗：{msg}",
       resetOk: "已重設診斷計數與事件緩衝",
       reqFilterTip: "點擊依此請求摘要篩選",
       oauthTag: "OAuth",
@@ -1984,6 +2061,10 @@
         cross_protocol_fallback: "偵測到跨協議/外源簽名，已清洗並安全降級兜底",
         captured: "成功擷取並快取帶簽名思考塊",
         provenance_recorded: "已記錄簽名歸屬來源（供跨協議切換識別，不寫入回放快取）",
+        provenance_loaded: "已從冷快照載入去敏簽名歸屬索引（重啟保活）",
+        provenance_flushed: "已將去敏簽名歸屬索引原子落盤到冷快照",
+        provenance_load_error: "載入歸屬索引冷快照失敗，已降級為純記憶體模式",
+        provenance_flush_error: "寫入歸屬索引冷快照失敗，記憶體索引仍正常生效",
         cache_miss: "未命中簽名快取（可能為一般對話或快取已過期）",
         cache_miss_empty: "目前簽名快取為空（如剛重啟或已手動清空），未能命中",
         result_mismatch: "工具呼叫結果驗證不符，已安全跳過兜底還原",
@@ -2036,6 +2117,7 @@
       counterCardTitle: "Diagnostic Counters",
       counterCardSub: "Cumulative redacted event totals since process start or last reset",
       clearCache: "Clear Cache",
+      flushProv: "Flush Snapshot",
       resetDiag: "Reset Stats",
       eventsTitle: "Live Diagnostic Events",
       eventsSub: "Paginated on demand (click a request digest to filter); shows redacted digests & constant event names only",
@@ -2102,6 +2184,16 @@
       ttlHelp: "Range 1s–24h (default 30m); slides on verified replay hits and expires when idle",
       kibLabel: "Max Response Size KiB (max-response-kib)",
       kibHelp: "Integer 1–4096 KiB, default 2048 (2 MiB)",
+      provPersistLabel: "Provenance Cold Snapshot (provenance-persistence)",
+      provPersistAuto: "auto — Persist redacted provenance snapshot (Recommended, survives restarts)",
+      provPersistOff: "off — Memory only (no disk I/O)",
+      provPersistHelp: "Persists only sha256 signature digests & owner metadata (never raw signatures, thoughts, or keys); 0 hot-path disk I/O",
+      provTTLLabel: "Provenance Index TTL (provenance-ttl)",
+      provTTLHelp: "Range 1m–720h (default 168h / 7d); decoupled from cache-ttl and slides on verified local hits",
+      provFlushLabel: "Async Snapshot Flush Interval (provenance-flush-interval)",
+      provFlushHelp: "Range 10s–1h (default 5m); atomically flushes only when dirty, plus sync flush on shutdown",
+      provFileLabel: "Custom Snapshot File Path (provenance-file, optional)",
+      provFileHelp: "Leave empty to use user cache dir relay-signature-compat/provenance-v1.json (or env RELAY_SIGNATURE_COMPAT_PROVENANCE_FILE)",
       restoreDefaults: "Restore Defaults",
       presetDefault: "Default (15m/30m/2048)",
       presetLong: "Long Agent (30m/1h/4096)",
@@ -2112,6 +2204,8 @@
       errTimeout: "Must be a valid Go duration between 1s and 1h",
       errTTL: "Must be a valid Go duration between 1s and 24h",
       errKiB: "Must be an integer between 1 and 4096",
+      errProvTTL: "Must be a valid Go duration between 1m and 720h (e.g. 168h)",
+      errProvFlush: "Must be a valid Go duration between 10s and 1h (e.g. 5m)",
       errRuleEmpty: "Rule #{n} needs at least 1 credential and 1 model pattern",
       errRuleIdx: "Rule #{n} auth-index cannot contain * or whitespace",
       kvVersion: "Plugin Version",
@@ -2120,6 +2214,12 @@
       kvReconfNoop: "No-op Hot Reloads (Cache Kept)",
       kvLimits: "Effective Limits (Timeout / TTL / Max)",
       kvFallback: "Cross-Protocol Fallback / Provenance",
+      kvProvStore: "Provenance Snapshot (TTL / Disk)",
+      kvProvPath: "Snapshot File",
+      kvProvEnabled: "Enabled",
+      kvProvDisabled: "Memory Only",
+      kvProvDirty: "Dirty",
+      kvProvSynced: "Synced",
       kvActiveSplit: "In-flight Split (Translated / Direct)",
       kvSavedMem: "Signature Cache Memory",
       kvActiveMem: "Active Buffer Memory",
@@ -2132,6 +2232,9 @@
       saveConflict: "Config changed in another session; refresh before saving",
       saveErr: "Save failed: {msg}",
       clearedOk: "Cleared {n} cached signature entries",
+      flushedOk: "Flushed provenance snapshot ({n} entries, {size})",
+      flushedDisabled: "Provenance persistence is disabled (memory-only mode)",
+      flushedErr: "Flush failed: {msg}",
       resetOk: "Diagnostic counters and event buffer reset",
       reqFilterTip: "Click to filter by this request digest",
       oauthTag: "OAuth",
@@ -2156,6 +2259,10 @@
         cross_protocol_fallback: "Detected foreign/cross-protocol signature; scrubbed and safely degraded",
         captured: "Captured and cached signed thinking block",
         provenance_recorded: "Recorded signature provenance for cross-protocol detection (not cached for replay)",
+        provenance_loaded: "Loaded redacted signature provenance index from cold snapshot",
+        provenance_flushed: "Atomically flushed redacted signature provenance index to disk",
+        provenance_load_error: "Failed to load provenance snapshot; fell back to memory-only mode",
+        provenance_flush_error: "Failed to write provenance snapshot; in-memory index remains active",
         cache_miss: "No cached signature found (normal turn or expired entry)",
         cache_miss_empty: "Signature cache is empty (after restart or manual clear)",
         result_mismatch: "Tool result check mismatched; skipped fallback safely",
@@ -2231,8 +2338,8 @@
 
   function eventCategory(ev) {
     if (ev === "cache_hit" || ev === "cache_hit_turn" || ev === "restored" || ev === "cross_protocol_fallback" || ev === "cache_miss" || ev === "cache_miss_empty" || ev === "result_mismatch") return "replay";
-    if (ev === "captured" || ev === "provenance_recorded" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
-    if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous") return "issue";
+    if (ev === "captured" || ev === "provenance_recorded" || ev === "provenance_loaded" || ev === "provenance_flushed" || ev === "translation_pending" || ev === "translated" || ev === "cache_evicted" || ev === "cache_expired" || ev === "reconfigured" || ev === "reconfigure_noop") return "capture";
+    if (ev.startsWith("capture_") || ev === "cache_full" || ev === "inflight_limit" || ev === "ambiguous" || ev === "provenance_load_error" || ev === "provenance_flush_error") return "issue";
     return "skip";
   }
 
@@ -2566,6 +2673,16 @@
     return Number.isInteger(n) && n >= 1 && n <= 4096;
   }
 
+  function validateProvenanceTTL(raw) {
+    const ms = parseGoDurationMs(raw);
+    return ms !== null && ms >= 60000 && ms <= 720 * 3600000;
+  }
+
+  function validateFlushInterval(raw) {
+    const ms = parseGoDurationMs(raw);
+    return ms !== null && ms >= 10000 && ms <= 3600000;
+  }
+
   function authHeaders(extra) {
     const h = Object.assign({ "Accept": "application/json" }, extra || {});
     if (state.mgmtKey) {
@@ -2634,6 +2751,10 @@
       capture_timeout: cfg.capture_timeout || "15m",
       cache_ttl: cfg.cache_ttl || "30m",
       max_response_kib: String(cfg.max_response_kib || 2048),
+      provenance_persistence: cfg.provenance_persistence || "auto",
+      provenance_ttl: cfg.provenance_ttl || "168h",
+      provenance_flush_interval: cfg.provenance_flush_interval || "5m",
+      provenance_file: cfg.provenance_file || "",
       rules
     };
   }
@@ -3025,7 +3146,7 @@
   function renderOverview() {
     const st = state.status;
     if (!st) return;
-    $("badge-version").textContent = "v" + (st.version || "0.3.6");
+    $("badge-version").textContent = "v" + (st.version || "0.3.7");
     $("dirty-bar").classList.toggle("hidden", !state.dirty);
 
     const rt = st.runtime || {};
@@ -3064,17 +3185,26 @@
     const kvRt = $("kv-runtime");
     kvRt.textContent = "";
     const cfg = st.config || {};
+    const provEnabled = Boolean(rt.provenance_store_enabled);
+    const provStateText = provEnabled
+      ? `${t("kvProvEnabled")} · ${cfg.provenance_ttl || "168h"} · ${formatBytes(rt.provenance_file_bytes || 0)} · ${rt.provenance_dirty ? t("kvProvDirty") : t("kvProvSynced")}`
+      : `${t("kvProvDisabled")} · ${cfg.provenance_ttl || "168h"}`;
     const rtRows = [
-      [t("kvVersion"), "v" + (st.version || "0.3.6")],
+      [t("kvVersion"), "v" + (st.version || "0.3.7")],
       [t("kvStarted"), formatDateTime(st.started_at)],
       [t("kvReconf"), formatDateTime(st.reconfigured_at)],
       [t("kvReconfNoop"), String(c.reconfigure_noop || 0)],
       [t("kvLimits"), `${cfg.capture_timeout || "15m"} / ${cfg.cache_ttl || "30m"} / ${cfg.max_response_kib || 2048} KiB`],
-      [t("kvFallback"), `${cfg.cross_protocol_fallback || "auto"} · ${rt.sig_owner_count || 0} / ${rt.sig_owner_cap || 4096}`],
+      [t("kvFallback"), `${cfg.cross_protocol_fallback || "auto"} · ${rt.sig_owner_count || 0} / ${rt.sig_owner_cap || 16384}`],
+      [t("kvProvStore"), provStateText],
       [t("kvActiveSplit"), `${rt.active_translated || 0} / ${rt.active_direct || 0}`],
       [t("kvSavedMem"), `${formatBytes(rt.saved_bytes)} / ${formatBytes(rt.saved_budget_bytes)}`],
       [t("kvActiveMem"), `${formatBytes(rt.active_bytes)} / ${formatBytes(rt.active_budget_bytes)}`]
     ];
+    if (rt.provenance_store_path) {
+      rtRows.splice(7, 0, [t("kvProvPath"), rt.provenance_store_path + (rt.provenance_last_flushed_at ? ` (${formatTime(rt.provenance_last_flushed_at)})` : "")]);
+    }
+    $("btn-flush-prov").disabled = !provEnabled;
     for (const [k, v] of rtRows) {
       const dk = document.createElement("div"); dk.className = "kv-key"; dk.textContent = k;
       const dv = document.createElement("div"); dv.className = "kv-val"; dv.textContent = v;
@@ -3705,6 +3835,10 @@
     $("opt-timeout").value = state.draft.capture_timeout == null ? "" : String(state.draft.capture_timeout);
     $("opt-ttl").value = state.draft.cache_ttl == null ? "" : String(state.draft.cache_ttl);
     $("opt-kib").value = state.draft.max_response_kib == null ? "" : String(state.draft.max_response_kib);
+    $("opt-prov-persistence").value = state.draft.provenance_persistence || "auto";
+    $("opt-prov-ttl").value = state.draft.provenance_ttl == null ? "" : String(state.draft.provenance_ttl);
+    $("opt-prov-flush").value = state.draft.provenance_flush_interval == null ? "" : String(state.draft.provenance_flush_interval);
+    $("opt-prov-file").value = state.draft.provenance_file == null ? "" : String(state.draft.provenance_file);
     validateSettingsFields();
   }
 
@@ -3713,13 +3847,19 @@
     const rawTimeout = d ? d.capture_timeout : $("opt-timeout").value;
     const rawTTL = d ? d.cache_ttl : $("opt-ttl").value;
     const rawKiB = d ? d.max_response_kib : $("opt-kib").value;
+    const rawProvTTL = d ? d.provenance_ttl : $("opt-prov-ttl").value;
+    const rawProvFlush = d ? d.provenance_flush_interval : $("opt-prov-flush").value;
     const okTimeout = validateTimeout(rawTimeout);
     const okTTL = validateTTL(rawTTL);
     const okKiB = validateKiB(rawKiB);
+    const okProvTTL = validateProvenanceTTL(rawProvTTL);
+    const okProvFlush = validateFlushInterval(rawProvFlush);
     $("err-timeout").textContent = okTimeout ? "" : t("errTimeout");
     $("err-ttl").textContent = okTTL ? "" : t("errTTL");
     $("err-kib").textContent = okKiB ? "" : t("errKiB");
-    return okTimeout && okTTL && okKiB;
+    $("err-prov-ttl").textContent = okProvTTL ? "" : t("errProvTTL");
+    $("err-prov-flush").textContent = okProvFlush ? "" : t("errProvFlush");
+    return okTimeout && okTTL && okKiB && okProvTTL && okProvFlush;
   }
 
   function renderAll() {
@@ -3740,9 +3880,12 @@
     if (!state.draft || state.saving) return;
     if (!validateSettingsFields()) {
       switchTab("settings");
-      const errMsg = !validateTimeout(state.draft.capture_timeout)
-        ? t("errTimeout")
-        : (!validateTTL(state.draft.cache_ttl) ? t("errTTL") : t("errKiB"));
+      let errMsg = t("errKiB");
+      if (!validateTimeout(state.draft.capture_timeout)) errMsg = t("errTimeout");
+      else if (!validateTTL(state.draft.cache_ttl)) errMsg = t("errTTL");
+      else if (!validateKiB(state.draft.max_response_kib)) errMsg = t("errKiB");
+      else if (!validateProvenanceTTL(state.draft.provenance_ttl)) errMsg = t("errProvTTL");
+      else if (!validateFlushInterval(state.draft.provenance_flush_interval)) errMsg = t("errProvFlush");
       showToast(errMsg, "err");
       return;
     }
@@ -3772,6 +3915,10 @@
       "capture-timeout": String(state.draft.capture_timeout).trim(),
       "cache-ttl": String(state.draft.cache_ttl).trim(),
       "max-response-kib": Number(String(state.draft.max_response_kib).trim()),
+      "provenance-persistence": state.draft.provenance_persistence || "auto",
+      "provenance-ttl": String(state.draft.provenance_ttl || "168h").trim(),
+      "provenance-flush-interval": String(state.draft.provenance_flush_interval || "5m").trim(),
+      "provenance-file": String(state.draft.provenance_file || "").trim(),
       "rules": cleanRules,
       "auth-index": null,
       "model": null
@@ -3876,6 +4023,25 @@
     });
     $("btn-save").addEventListener("click", saveDraft);
     $("btn-save-settings").addEventListener("click", saveDraft);
+
+    $("btn-flush-prov").addEventListener("click", async () => {
+      const res = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/provenance/flush`, { method: "POST" });
+      if (res.status === 401 || res.status === 403) {
+        setConnBadge("auth");
+        return;
+      }
+      if (res.ok && res.data) {
+        if (res.data.status === "disabled") {
+          showToast(t("flushedDisabled"), "warn");
+        } else {
+          showToast(t("flushedOk", { n: res.data.entries || 0, size: formatBytes(res.data.bytes || 0) }), "ok");
+        }
+        refreshAll(false);
+      } else {
+        const msg = (res.data && res.data.error) || ("HTTP " + res.status);
+        showToast(t("flushedErr", { msg }), "err");
+      }
+    });
 
     $("btn-clear-cache").addEventListener("click", async () => {
       const res = await apiFetch(`/v0/management/plugins/${PLUGIN_ID}/cache/clear`, { method: "POST" });
@@ -3994,8 +4160,36 @@
       validateSettingsFields();
       markDirty();
     });
+    $("opt-prov-persistence").addEventListener("change", () => {
+      if (!state.draft) return;
+      state.draft.provenance_persistence = $("opt-prov-persistence").value || "auto";
+      markDirty();
+    });
+    $("opt-prov-ttl").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.provenance_ttl = $("opt-prov-ttl").value;
+      validateSettingsFields();
+      markDirty();
+    });
+    $("opt-prov-flush").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.provenance_flush_interval = $("opt-prov-flush").value;
+      validateSettingsFields();
+      markDirty();
+    });
+    $("opt-prov-file").addEventListener("input", () => {
+      if (!state.draft) return;
+      state.draft.provenance_file = $("opt-prov-file").value;
+      markDirty();
+    });
     $("btn-reset-defaults").addEventListener("click", () => {
-      if (state.draft) state.draft.cross_protocol_fallback = "auto";
+      if (state.draft) {
+        state.draft.cross_protocol_fallback = "auto";
+        state.draft.provenance_persistence = "auto";
+        state.draft.provenance_ttl = "168h";
+        state.draft.provenance_flush_interval = "5m";
+        state.draft.provenance_file = "";
+      }
       applySettingsPreset("15m", "30m", 2048, false);
     });
     $("btn-preset-default").addEventListener("click", () => applySettingsPreset("15m", "30m", 2048));

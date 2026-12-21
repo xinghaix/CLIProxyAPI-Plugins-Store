@@ -216,15 +216,39 @@ func markNormalizedLocked(a *attempt) {
 }
 
 func reset(next ruleSet, cfg config) {
+	provFlushWg.Wait()
+	enabled, storePath, pathErr := resolveProvenanceStorage(cfg)
 	mu.Lock()
-	defer mu.Unlock()
 	resetLocked(next, cfg, true)
+	resetProvenanceRuntimeLocked(enabled, storePath)
+	if pathErr != nil {
+		provLastError = sanitizeStoreError(pathErr)
+		traceLocked("", "provenance_load_error")
+	}
+	gen := configGen
+	maxProvExp := time.Now().Add(limit.effectiveProvenanceTTL())
+	mu.Unlock()
+	if enabled && storePath != "" {
+		loadAndMergeProvenanceFromDisk(storePath, gen, next, maxProvExp)
+	}
 }
 
 func shutdownReset() {
 	mu.Lock()
-	defer mu.Unlock()
+	provStopping = true
+	shouldFlush := provEnabled && provPath != "" && provDirty
+	mu.Unlock()
+
+	provFlushWg.Wait()
+	if shouldFlush {
+		_, _, _, _ = flushProvenanceSnapshot("shutdown")
+	}
+
+	mu.Lock()
 	resetLocked(nil, config{}, false)
+	resetProvenanceRuntimeLocked(false, "")
+	provStopping = false
+	mu.Unlock()
 }
 
 func resetLocked(next ruleSet, cfg config, isConfigured bool) {
@@ -263,18 +287,21 @@ func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 // on every config.yaml change (even unrelated keys/models/other plugins).
 func reconfigure(next ruleSet, cfg config) {
 	mu.Lock()
-	defer mu.Unlock()
 	if cfg.Limits.KiB <= 0 {
 		cfg.Limits = defaultLimits()
 	}
 	if !configured {
-		resetLocked(next, cfg, true)
+		mu.Unlock()
+		reset(next, cfg)
 		return
 	}
 	if configEqual(currentCfg, cfg) {
 		eventCounts["reconfigure_noop"]++
+		mu.Unlock()
 		return
 	}
+	newEnabled, newPath, pathErr := resolveProvenanceStorage(cfg)
+	prevEnabled, prevPath := provEnabled, provPath
 	policyGen++
 	narrowed := narrowedAuthIndexes(currentCfg, cfg)
 	if len(narrowed) > 0 {
@@ -296,6 +323,7 @@ func reconfigure(next ruleSet, cfg config) {
 	now := time.Now()
 	sweepExpiredLocked("", now)
 	maxSaveExp := now.Add(limit.TTL)
+	maxProvExp := now.Add(limit.effectiveProvenanceTTL())
 	maxActExp := now.Add(limit.Timeout)
 	// Prune cached signatures whose rule was removed (preserving bounded eviction tombstones
 	// in byTurn), and clamp live expiries if cache-ttl was shortened.
@@ -318,24 +346,46 @@ func reconfigure(next ruleSet, cfg config) {
 			byTurn[k] = s
 		}
 	}
+	sigOwnerChanged := false
 	for k, rec := range sigOwner {
+		prevLen := len(rec.owners)
 		kept := rec.owners[:0]
 		for _, own := range rec.owners {
 			if !next.matches(own.authID, own.model) {
+				sigOwnerChanged = true
 				continue
 			}
-			if own.expires.After(maxSaveExp) {
-				own.expires = maxSaveExp
+			if own.expires.After(maxProvExp) {
+				own.expires = maxProvExp
+				sigOwnerChanged = true
 			}
 			kept = append(kept, own)
 		}
 		if len(kept) == 0 {
 			delete(sigOwner, k)
+			if prevLen > 0 {
+				sigOwnerChanged = true
+			}
 		} else {
 			rec.owners = kept
 			sigOwner[k] = rec
 		}
 	}
+	// Apply updated provenance persistence configuration.
+	provEnabled = newEnabled
+	provPath = newPath
+	if pathErr != nil {
+		provLastError = sanitizeStoreError(pathErr)
+		traceLocked("", "provenance_load_error")
+	} else if !newEnabled {
+		provLastError = ""
+	}
+	needLoad := newEnabled && newPath != "" && (!prevEnabled || prevPath != newPath)
+	if sigOwnerChanged || (newEnabled && newPath != "" && prevPath != newPath && len(sigOwner) > 0) {
+		provDirty = true
+		provDirtySeq++
+	}
+	gen := configGen
 	// Cancel in-flight captures whose rule was removed, advance ruleGen on still-matching
 	// attempts so narrowed-sibling patterns never wrongly reject them, and clamp deadlines.
 	var cancelIDs []string
@@ -359,6 +409,16 @@ func reconfigure(next ruleSet, cfg config) {
 		ruleGen++
 	}
 	traceLocked("", "reconfigured")
+	mu.Unlock()
+
+	if needLoad {
+		loadAndMergeProvenanceFromDisk(newPath, gen, next, maxProvExp)
+	}
+	if newEnabled && newPath != "" && sigOwnerChanged {
+		mu.Lock()
+		maybeScheduleProvenanceFlushLocked(time.Now())
+		mu.Unlock()
+	}
 }
 
 func cloneConfig(cfg config) config {
@@ -564,13 +624,22 @@ func sweepExpiredLocked(id string, now time.Time) {
 			delete(scopeBlockedUntil, k)
 		}
 	}
+	sigOwnerPruned := false
 	for k, rec := range sigOwner {
+		prevLen := len(rec.owners)
 		rec.owners = pruneExpiredOwners(rec.owners, now)
+		if len(rec.owners) != prevLen {
+			sigOwnerPruned = true
+		}
 		if len(rec.owners) == 0 {
 			delete(sigOwner, k)
 		} else {
 			sigOwner[k] = rec
 		}
+	}
+	if sigOwnerPruned {
+		provDirty = true
+		provDirtySeq++
 	}
 }
 
@@ -834,7 +903,7 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, now time.Time,
 					}
 				}
 				// Renew sigOwner via precomputed digests (zero JSON decoding under mu).
-				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.model, v.expires, now)
+				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 			}
 			saved[hitKey] = v
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
@@ -1245,7 +1314,7 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 					ttl = limit.TTL
 				}
 				sweepExpiredLocked(id, now)
-				recordSigOwnerLocked(allSigs, authID, targetFormatClaude, model, now.Add(ttl), now)
+				recordSigOwnerLocked(allSigs, authID, targetFormatClaude, model, now.Add(limit.effectiveProvenanceTTL()), now)
 				traceLocked(id, "provenance_recorded")
 			}
 			mu.Unlock()
@@ -1276,7 +1345,8 @@ func finalizeCapture(id, authID, model string, callerKey, scope, prefix digest, 
 	}
 	sweepExpiredLocked(id, now)
 	exp := now.Add(ttl)
-	recordSigOwnerLocked(sigs, authID, targetFormatClaude, model, exp, now)
+	provExp := now.Add(limit.effectiveProvenanceTTL())
+	recordSigOwnerLocked(sigs, authID, targetFormatClaude, model, provExp, now)
 	storeSavedEntryLocked(id, authID, model, targetFormatClaude, callerKey, key, turnKey, raw, savedDigests, exp, now)
 }
 

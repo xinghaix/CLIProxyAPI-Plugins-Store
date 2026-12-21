@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.6"
+var pluginVersion = "0.3.7"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
@@ -214,6 +214,10 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 					{Name: "capture-timeout", Type: pluginapi.ConfigFieldTypeString, Default: "15m", Description: "在途采集超时（1s 至 1h，默认 15m）。Capture deadline: 1s to 1h."},
 					{Name: "cache-ttl", Type: pluginapi.ConfigFieldTypeString, Default: "30m", Description: "签名回放缓存有效期（1s 至 24h，默认 30m；活跃命中回放时自动滑动续期）。Signature replay window: 1s to 24h (slides on verified replay hits)."},
 					{Name: "max-response-kib", Type: pluginapi.ConfigFieldTypeInteger, Default: 2048, Description: "单次响应采集上限 KiB（1 至 4096，默认 2048）。Per-response limit in KiB: 1 to 4096."},
+					{Name: "provenance-ttl", Type: pluginapi.ConfigFieldTypeString, Default: "168h", Description: "脱敏签名归属索引有效期（1m 至 720h，默认 168h 即 7 天；独立于热缓存 cache-ttl，活跃命中时自动滑动续期）。Redacted provenance TTL: 1m to 720h (default 168h / 7d)."},
+					{Name: "provenance-persistence", Type: pluginapi.ConfigFieldTypeString, Default: persistenceModeAuto, Description: "归属索引冷快照持久化：auto（默认启用，仅落盘 sha256 脱敏摘要，绝不落盘明文签名或思考内容；热路径零磁盘 I/O）、off（纯内存）。Cold snapshot persistence for redacted provenance digests: auto or off."},
+					{Name: "provenance-file", Type: pluginapi.ConfigFieldTypeString, Default: "", Description: "可选自定义归属索引快照文件路径（留空自动使用用户缓存目录 relay-signature-compat/provenance-v1.json 或环境变量 RELAY_SIGNATURE_COMPAT_PROVENANCE_FILE）。Optional custom snapshot file path."},
+					{Name: "provenance-flush-interval", Type: pluginapi.ConfigFieldTypeString, Default: "5m", Description: "归属索引有变更时的后台异步刷盘最小间隔（10s 至 1h，默认 5m；优雅停机自动同步刷盘）。Minimum async flush interval for dirty provenance snapshots: 10s to 1h."},
 				},
 			},
 			Capabilities: registrationCapability{

@@ -58,6 +58,7 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 		"GET /plugins/relay-signature-compat/status",
 		"POST /plugins/relay-signature-compat/cache/clear",
 		"POST /plugins/relay-signature-compat/diagnostics/reset",
+		"POST /plugins/relay-signature-compat/provenance/flush",
 	} {
 		if !routeSet[want] {
 			t.Errorf("missing management route %q in %v", want, routeSet)
@@ -85,6 +86,11 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 	}
 	if !bytes.Contains(page.Body, []byte("cross-protocol-fallback")) || !bytes.Contains(page.Body, []byte("opt-fallback")) {
 		t.Fatal("management page missing cross-protocol-fallback controls")
+	}
+	for _, token := range []string{"provenance-persistence", "provenance-ttl", "provenance-flush-interval", "provenance-file", "btn-flush-prov"} {
+		if !bytes.Contains(page.Body, []byte(token)) {
+			t.Fatalf("management page missing provenance persistence control %q", token)
+		}
 	}
 	if !bytes.Contains(page.Body, []byte("refreshCredentialsOnly")) || !bytes.Contains(page.Body, []byte("credFilterDisabled")) {
 		t.Fatal("management page missing credential refresh / disabled filter controls")

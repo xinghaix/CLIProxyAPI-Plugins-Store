@@ -44,6 +44,8 @@ const (
 	managementCacheClearAbs = "/v0/management/plugins/relay-signature-compat/cache/clear"
 	managementDiagResetRel  = "/plugins/relay-signature-compat/diagnostics/reset"
 	managementDiagResetAbs  = "/v0/management/plugins/relay-signature-compat/diagnostics/reset"
+	managementProvFlushRel  = "/plugins/relay-signature-compat/provenance/flush"
+	managementProvFlushAbs  = "/v0/management/plugins/relay-signature-compat/provenance/flush"
 	resourceAppPath         = "/v0/resource/plugins/relay-signature-compat/app"
 	contentTypeJSON         = "application/json; charset=utf-8"
 	contentTypeHTML         = "text/html; charset=utf-8"
@@ -69,29 +71,41 @@ type managementResponse struct {
 }
 
 type configView struct {
-	Diagnostics           bool   `json:"diagnostics"`
-	CrossProtocolFallback string `json:"cross_protocol_fallback"`
-	CaptureTimeout        string `json:"capture_timeout"`
-	CacheTTL              string `json:"cache_ttl"`
-	MaxResponseKiB        int    `json:"max_response_kib"`
-	LegacyMode            bool   `json:"legacy_mode"`
-	Rules                 []rule `json:"rules"`
+	Diagnostics             bool   `json:"diagnostics"`
+	CrossProtocolFallback   string `json:"cross_protocol_fallback"`
+	CaptureTimeout          string `json:"capture_timeout"`
+	CacheTTL                string `json:"cache_ttl"`
+	MaxResponseKiB          int    `json:"max_response_kib"`
+	ProvenanceTTL           string `json:"provenance_ttl"`
+	ProvenancePersistence   string `json:"provenance_persistence"`
+	ProvenanceFile          string `json:"provenance_file"`
+	ProvenanceFlushInterval string `json:"provenance_flush_interval"`
+	LegacyMode              bool   `json:"legacy_mode"`
+	Rules                   []rule `json:"rules"`
 }
 
 type runtimeView struct {
-	ActiveCount       int     `json:"active_count"`
-	ActiveCap         int     `json:"active_cap"`
-	ActiveTranslated  int32   `json:"active_translated"`
-	ActiveDirect      int32   `json:"active_direct"`
-	ActiveBytes       int     `json:"active_bytes"`
-	ActiveBudgetBytes int     `json:"active_budget_bytes"`
-	SavedCount        int     `json:"saved_count"`
-	SavedCap          int     `json:"saved_cap"`
-	SavedBytes        int     `json:"saved_bytes"`
-	SavedBudgetBytes  int     `json:"saved_budget_bytes"`
-	SigOwnerCount     int     `json:"sig_owner_count"`
-	SigOwnerCap       int     `json:"sig_owner_cap"`
-	HitRate           float64 `json:"hit_rate"`
+	ActiveCount             int     `json:"active_count"`
+	ActiveCap               int     `json:"active_cap"`
+	ActiveTranslated        int32   `json:"active_translated"`
+	ActiveDirect            int32   `json:"active_direct"`
+	ActiveBytes             int     `json:"active_bytes"`
+	ActiveBudgetBytes       int     `json:"active_budget_bytes"`
+	SavedCount              int     `json:"saved_count"`
+	SavedCap                int     `json:"saved_cap"`
+	SavedBytes              int     `json:"saved_bytes"`
+	SavedBudgetBytes        int     `json:"saved_budget_bytes"`
+	SigOwnerCount           int     `json:"sig_owner_count"`
+	SigOwnerCap             int     `json:"sig_owner_cap"`
+	HitRate                 float64 `json:"hit_rate"`
+	ProvenanceStoreEnabled  bool    `json:"provenance_store_enabled"`
+	ProvenanceStorePath     string  `json:"provenance_store_path,omitempty"`
+	ProvenanceDirty         bool    `json:"provenance_dirty"`
+	ProvenanceFileBytes     int64   `json:"provenance_file_bytes"`
+	ProvenanceLoadedCount   int     `json:"provenance_loaded_count"`
+	ProvenanceLastLoadedAt  string  `json:"provenance_last_loaded_at,omitempty"`
+	ProvenanceLastFlushedAt string  `json:"provenance_last_flushed_at,omitempty"`
+	ProvenanceLastError     string  `json:"provenance_last_error,omitempty"`
 }
 
 type credentialView struct {
@@ -143,6 +157,7 @@ func managementRegistration() managementRegistrationResponse {
 			{Method: http.MethodGet, Path: managementStatusRel},
 			{Method: http.MethodPost, Path: managementCacheClearRel},
 			{Method: http.MethodPost, Path: managementDiagResetRel},
+			{Method: http.MethodPost, Path: managementProvFlushRel},
 		},
 		Resources: []pluginapi.ResourceRoute{{
 			Path:        "/app",
@@ -180,6 +195,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementCacheClearRel || reqPath == managementCacheClearAbs) {
 		mu.Lock()
 		cleared := len(saved)
+		clearedProv := len(sigOwner)
 		cacheGen++
 		saved = map[digest]entry{}
 		byTurn = map[digest]turnSlot{}
@@ -187,8 +203,49 @@ func handleManagement(raw []byte) ([]byte, error) {
 		scopeBlockedUntil = map[digest]time.Time{}
 		globalFallbackBlockedUntil = time.Time{}
 		savedBytes = 0
+		shouldClearDisk := provEnabled && provPath != ""
+		if shouldClearDisk {
+			provDirty = true
+			provDirtySeq++
+		}
 		mu.Unlock()
-		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{"status": "ok", "cleared": cleared}))
+		if shouldClearDisk {
+			_, _, _, _ = flushProvenanceSnapshot("clear")
+		}
+		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{
+			"status":             "ok",
+			"cleared":            cleared,
+			"cleared_provenance": clearedProv,
+		}))
+	}
+	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementProvFlushRel || reqPath == managementProvFlushAbs) {
+		mu.Lock()
+		enabled := provEnabled
+		storePath := provPath
+		mu.Unlock()
+		if !enabled || storePath == "" {
+			return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{
+				"status":  "disabled",
+				"flushed": false,
+				"entries": 0,
+				"bytes":   0,
+			}))
+		}
+		flushed, entries, bytesWritten, errFlush := flushProvenanceSnapshot("manual")
+		if errFlush != nil {
+			return okEnvelope(jsonMgmtResponse(http.StatusInternalServerError, map[string]any{
+				"status":  "error",
+				"flushed": false,
+				"error":   sanitizeStoreError(errFlush),
+			}))
+		}
+		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{
+			"status":  "ok",
+			"flushed": flushed,
+			"entries": entries,
+			"bytes":   bytesWritten,
+			"path":    storePath,
+		}))
 	}
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementDiagResetRel || reqPath == managementDiagResetAbs) {
 		mu.Lock()
@@ -256,9 +313,9 @@ func diagEventCategory(ev string) string {
 	switch ev {
 	case "cache_hit", "cache_hit_turn", "restored", "cross_protocol_fallback", "cache_miss", "cache_miss_empty", "result_mismatch":
 		return "replay"
-	case "captured", "provenance_recorded", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
+	case "captured", "provenance_recorded", "provenance_loaded", "provenance_flushed", "translation_pending", "translated", "cache_evicted", "cache_expired", "reconfigured", "reconfigure_noop":
 		return "capture"
-	case "cache_full", "inflight_limit", "ambiguous":
+	case "cache_full", "inflight_limit", "ambiguous", "provenance_load_error", "provenance_flush_error":
 		return "issue"
 	default:
 		if strings.HasPrefix(ev, "capture_") {
@@ -352,6 +409,14 @@ func buildStatus(query url.Values) statusResponse {
 	savedCnt := len(saved)
 	savedBufBytes := savedBytes
 	sigOwnerCnt := len(sigOwner)
+	provEnabledSnap := provEnabled
+	provPathSnap := provPath
+	provDirtySnap := provDirty
+	provFileBytesSnap := provFileBytes
+	provLoadedCntSnap := provLoadedCount
+	provLastLoadedSnap := provLastLoadedAt
+	provLastFlushedSnap := provLastFlushedAt
+	provLastErrSnap := provLastError
 	counts := make(map[string]uint64, len(eventCounts))
 	for k, v := range eventCounts {
 		counts[k] = v
@@ -369,11 +434,31 @@ func buildStatus(query url.Values) statusResponse {
 	if fbMode == "" {
 		fbMode = fallbackModeAuto
 	}
+	pMode := cfgSnap.ProvenancePersistence
+	if pMode == "" {
+		pMode = persistenceModeAuto
+	}
+	provTTL := limSnap.ProvenanceTTL
+	if provTTL <= 0 {
+		provTTL = defaultProvenanceTTL
+	}
+	provFlushInterval := limSnap.ProvenanceFlushInterval
+	if provFlushInterval <= 0 {
+		provFlushInterval = defaultProvenanceFlushInterval
+	}
 	hits := counts["cache_hit"] + counts["cache_hit_turn"]
 	misses := counts["cache_miss"] + counts["cache_miss_empty"]
 	hitRate := 0.0
 	if hits+misses > 0 {
 		hitRate = float64(hits) / float64(hits+misses)
+	}
+	lastLoadedStr := ""
+	if !provLastLoadedSnap.IsZero() {
+		lastLoadedStr = provLastLoadedSnap.Format(time.RFC3339)
+	}
+	lastFlushedStr := ""
+	if !provLastFlushedSnap.IsZero() {
+		lastFlushedStr = provLastFlushedSnap.Format(time.RFC3339)
 	}
 
 	resp := statusResponse{
@@ -381,28 +466,40 @@ func buildStatus(query url.Values) statusResponse {
 		StartedAt:      startSnap.Format(time.RFC3339),
 		ReconfiguredAt: reconfSnap.Format(time.RFC3339),
 		Config: configView{
-			Diagnostics:           cfgSnap.Diagnostics,
-			CrossProtocolFallback: fbMode,
-			CaptureTimeout:        formatDuration(limSnap.Timeout),
-			CacheTTL:              formatDuration(limSnap.TTL),
-			MaxResponseKiB:        int(limSnap.KiB),
-			LegacyMode:            cfgSnap.legacy,
-			Rules:                 rulesOut,
+			Diagnostics:             cfgSnap.Diagnostics,
+			CrossProtocolFallback:   fbMode,
+			CaptureTimeout:          formatDuration(limSnap.Timeout),
+			CacheTTL:                formatDuration(limSnap.TTL),
+			MaxResponseKiB:          int(limSnap.KiB),
+			ProvenanceTTL:           formatDuration(provTTL),
+			ProvenancePersistence:   pMode,
+			ProvenanceFile:          cfgSnap.ProvenanceFile,
+			ProvenanceFlushInterval: formatDuration(provFlushInterval),
+			LegacyMode:              cfgSnap.legacy,
+			Rules:                   rulesOut,
 		},
 		Runtime: runtimeView{
-			ActiveCount:       activeCnt,
-			ActiveCap:         maxActiveAttempts,
-			ActiveTranslated:  activeTransSnap,
-			ActiveDirect:      activeDirectSnap,
-			ActiveBytes:       activeBufBytes,
-			ActiveBudgetBytes: retainedBudget,
-			SavedCount:        savedCnt,
-			SavedCap:          maxSavedEntries,
-			SavedBytes:        savedBufBytes,
-			SavedBudgetBytes:  retainedBudget,
-			SigOwnerCount:     sigOwnerCnt,
-			SigOwnerCap:       maxSigOwnerEntries,
-			HitRate:           hitRate,
+			ActiveCount:             activeCnt,
+			ActiveCap:               maxActiveAttempts,
+			ActiveTranslated:        activeTransSnap,
+			ActiveDirect:            activeDirectSnap,
+			ActiveBytes:             activeBufBytes,
+			ActiveBudgetBytes:       retainedBudget,
+			SavedCount:              savedCnt,
+			SavedCap:                maxSavedEntries,
+			SavedBytes:              savedBufBytes,
+			SavedBudgetBytes:        retainedBudget,
+			SigOwnerCount:           sigOwnerCnt,
+			SigOwnerCap:             maxSigOwnerEntries,
+			HitRate:                 hitRate,
+			ProvenanceStoreEnabled:  provEnabledSnap,
+			ProvenanceStorePath:     provPathSnap,
+			ProvenanceDirty:         provDirtySnap,
+			ProvenanceFileBytes:     provFileBytesSnap,
+			ProvenanceLoadedCount:   provLoadedCntSnap,
+			ProvenanceLastLoadedAt:  lastLoadedStr,
+			ProvenanceLastFlushedAt: lastFlushedStr,
+			ProvenanceLastError:     provLastErrSnap,
 		},
 		Counters:         counts,
 		Events:           events,
