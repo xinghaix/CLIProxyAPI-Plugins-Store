@@ -882,13 +882,22 @@ func scrubForeignResponsesLocked(body obj, authID, targetFormat, model, fallback
 
 // isSignatureRejectionError detects upstream HTTP 400 (or 502 wrapping 400) errors
 // reporting an invalid/corrupted thought or thinking signature. It intentionally avoids
-// matching "missing thought_signature" errors so valid local signatures are not revoked.
+// matching "missing thought_signature" errors (even when Google's JSON payload includes
+// `"status":"INVALID_ARGUMENT"`) so valid local signatures are never falsely revoked.
 func isSignatureRejectionError(statusCode int, errText string) bool {
 	if statusCode != 400 && statusCode != 502 {
 		return false
 	}
 	low := strings.ToLower(strings.TrimSpace(errText))
 	if low == "" {
+		return false
+	}
+	if strings.Contains(low, "missing a thought_signature") ||
+		strings.Contains(low, "missing thought_signature") ||
+		strings.Contains(low, "missing a thoughtsignature") ||
+		strings.Contains(low, "missing thoughtsignature") ||
+		strings.Contains(low, "missing thinking signature") ||
+		strings.Contains(low, "missing a thinking signature") {
 		return false
 	}
 	if strings.Contains(low, "invalid thought signature") ||
@@ -904,7 +913,10 @@ func isSignatureRejectionError(statusCode int, errText string) bool {
 	if !hasSigWord {
 		return false
 	}
-	return strings.Contains(low, "invalid") || strings.Contains(low, "corrupt") || strings.Contains(low, "mismatch")
+	// Strip Google's generic gRPC status `"INVALID_ARGUMENT"` before checking for "invalid"
+	// so unrelated 400 INVALID_ARGUMENT errors mentioning thought_signature never false-match.
+	scrubbedStatus := strings.ReplaceAll(low, "invalid_argument", "")
+	return strings.Contains(scrubbedStatus, "invalid") || strings.Contains(scrubbedStatus, "corrupt") || strings.Contains(scrubbedStatus, "mismatch")
 }
 
 // classifyModelProviderFamily mirrors CPA's SignatureProviderFromModelName precedence
@@ -1046,21 +1058,8 @@ func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
 	if !ok || len(blocks) == 0 {
 		return nil, false
 	}
-	var out []obj
-	var textBuf strings.Builder
-	hasText := false
-	flushText := func() {
-		if !hasText {
-			return
-		}
-		txt := textBuf.String()
-		textBuf.Reset()
-		hasText = false
-		if strings.TrimSpace(txt) != "" {
-			out = append(out, obj{"k": "t", "t": txt})
-		}
-	}
-	calls := 0
+	var textParts strings.Builder
+	var callItems []obj
 	for _, raw := range blocks {
 		b, ok := raw.(obj)
 		if !ok {
@@ -1074,54 +1073,44 @@ func canonicalCrossToolItemsFromClaude(content any) ([]obj, bool) {
 			if !okTxt {
 				return nil, false
 			}
-			textBuf.WriteString(txt)
-			hasText = true
+			textParts.WriteString(txt)
 		case "tool_use":
-			flushText()
 			name := canonicalCrossToolName(b["name"])
 			if name == "" {
 				return nil, false
 			}
-			var args obj
+			var args any = obj{}
 			if rawIn, exists := b["input"]; !exists || rawIn == nil {
 				args = obj{}
 			} else if m, okObj := rawIn.(obj); okObj {
-				args = m
+				args = canonicalJSONValue(m)
 			} else {
 				return nil, false
 			}
-			out = append(out, obj{"k": "c", "n": name, "a": args})
-			calls++
+			callItems = append(callItems, obj{"k": "c", "n": name, "a": args})
 		default:
 			return nil, false
 		}
 	}
-	flushText()
-	if calls == 0 {
+	if len(callItems) == 0 {
 		return nil, false
 	}
-	return out, true
+	trimmed := strings.TrimSpace(textParts.String())
+	if trimmed != "" {
+		out := make([]obj, 0, 1+len(callItems))
+		out = append(out, obj{"k": "t", "t": trimmed})
+		out = append(out, callItems...)
+		return out, true
+	}
+	return callItems, true
 }
 
 func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
 	if len(parts) == 0 {
 		return nil, false
 	}
-	var out []obj
-	var textBuf strings.Builder
-	hasText := false
-	flushText := func() {
-		if !hasText {
-			return
-		}
-		txt := textBuf.String()
-		textBuf.Reset()
-		hasText = false
-		if strings.TrimSpace(txt) != "" {
-			out = append(out, obj{"k": "t", "t": txt})
-		}
-	}
-	calls := 0
+	var textParts strings.Builder
+	var callItems []obj
 	for _, raw := range parts {
 		p, ok := raw.(obj)
 		if !ok {
@@ -1135,34 +1124,37 @@ func canonicalCrossToolItemsFromGemini(parts []any) ([]obj, bool) {
 			if !okTxt {
 				return nil, false
 			}
-			textBuf.WriteString(txt)
-			hasText = true
+			textParts.WriteString(txt)
 		case partKindFunctionCall:
-			flushText()
 			fc, _, _ := geminiPartFunctionCall(p)
 			name := canonicalCrossToolName(fc["name"])
 			if name == "" {
 				return nil, false
 			}
-			var args obj
+			var args any = obj{}
 			if rawArgs, exists := fc["args"]; !exists || rawArgs == nil {
 				args = obj{}
 			} else if m, okObj := rawArgs.(obj); okObj {
-				args = m
+				args = canonicalJSONValue(m)
 			} else {
 				return nil, false
 			}
-			out = append(out, obj{"k": "c", "n": name, "a": args})
-			calls++
+			callItems = append(callItems, obj{"k": "c", "n": name, "a": args})
 		default:
 			return nil, false
 		}
 	}
-	flushText()
-	if calls == 0 {
+	if len(callItems) == 0 {
 		return nil, false
 	}
-	return out, true
+	trimmed := strings.TrimSpace(textParts.String())
+	if trimmed != "" {
+		out := make([]obj, 0, 1+len(callItems))
+		out = append(out, obj{"k": "t", "t": trimmed})
+		out = append(out, callItems...)
+		return out, true
+	}
+	return callItems, true
 }
 
 func computeCrossTurnKeys(callerKey, prevCrossSeq digest, items []obj) (nextCrossSeq, crossTurn digest) {
@@ -1803,6 +1795,8 @@ func stableGeminiParts(parts []any) []any {
 			delete(fcClone, "id")
 			if fcClone["args"] == nil {
 				fcClone["args"] = obj{}
+			} else {
+				fcClone["args"] = canonicalJSONValue(fcClone["args"])
 			}
 			delete(c, key)
 			c["functionCall"] = fcClone

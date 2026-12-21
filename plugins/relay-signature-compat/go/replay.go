@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1175,6 +1177,11 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 	restoredBytes := 0
 	tracedHit := false
 	tracedTurnHit := false
+	hitCount := 0
+	missCount := 0
+	lastMissIdx := -1
+	lastMissBlocks := 0
+	lastMissTools := 0
 	for _, cand := range plan.candidates {
 		hitKey := cand.prefix
 		hitEvent := "cache_hit"
@@ -1214,6 +1221,20 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 		}
 		if !ok {
 			miss = true
+			missCount++
+			lastMissIdx = cand.msgIdx
+			if m, okM := plan.msgs[cand.msgIdx].(obj); okM {
+				if bs, okB := m["content"].([]any); okB {
+					lastMissBlocks = len(bs)
+					tc := 0
+					for _, rb := range bs {
+						if bm, okBM := rb.(obj); okBM && bm["type"] == "tool_use" {
+							tc++
+						}
+					}
+					lastMissTools = tc
+				}
+			}
 			if allowCrossThoughts {
 				m, _ := plan.msgs[cand.msgIdx].(obj)
 				next, _ := plan.msgs[cand.msgIdx+1].(obj)
@@ -1287,10 +1308,15 @@ func lookupReplayMatchesLocked(requestID string, plan replayPlan, allowCrossThou
 				renewSigOwnerDigestsLocked(v.sigDigests, v.authID, targetFormatClaude, v.model, now.Add(limit.effectiveProvenanceTTL()), now)
 			}
 			saved[hitKey] = v
+			hitCount++
 			matched = append(matched, matchedRestore{msgIdx: cand.msgIdx, raw: v.signed})
 		} else if recordMetrics {
 			traceLocked(requestID, "result_mismatch")
 		}
+	}
+	if miss && recordMetrics && diagnostics {
+		log.Printf("relay-signature-compat request=%s diag=claude_miss cands=%d hits=%d misses=%d last_miss_idx=%d last_miss_blocks=%d last_miss_tools=%d saved=%d",
+			requestDigestHex(requestID), len(plan.candidates), hitCount, missCount, lastMissIdx, lastMissBlocks, lastMissTools, len(saved))
 	}
 	return matched, crossThoughts, miss
 }
@@ -1453,6 +1479,92 @@ func replayDirect(requestID string, body obj, a *attempt, callerKey, exactScope,
 	return out
 }
 
+func sanitizeClaudeToolIDCanonical(id string) string {
+	var b strings.Builder
+	b.Grow(len(id))
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func canonicalJSONValue(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		s := strings.TrimSpace(x.String())
+		if iv, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return json.Number(strconv.FormatInt(iv, 10))
+		}
+		if fv, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			if math.Trunc(fv) == fv && fv >= -9007199254740991 && fv <= 9007199254740991 {
+				return json.Number(strconv.FormatInt(int64(fv), 10))
+			}
+			return json.Number(strconv.FormatFloat(fv, 'g', -1, 64))
+		}
+		return x
+	case obj:
+		var out obj
+		for k, val := range x {
+			nv := canonicalJSONValue(val)
+			if out != nil {
+				out[k] = nv
+				continue
+			}
+			if !sameCanonicalScalar(val, nv) {
+				out = maps.Clone(x)
+				out[k] = nv
+			}
+		}
+		if out != nil {
+			return out
+		}
+		return x
+	case []any:
+		var out []any
+		for i, val := range x {
+			nv := canonicalJSONValue(val)
+			if out != nil {
+				out[i] = nv
+				continue
+			}
+			if !sameCanonicalScalar(val, nv) {
+				out = slices.Clone(x)
+				out[i] = nv
+			}
+		}
+		if out != nil {
+			return out
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func sameCanonicalScalar(a, b any) bool {
+	switch av := a.(type) {
+	case json.Number:
+		bv, ok := b.(json.Number)
+		return ok && av == bv
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case nil:
+		return b == nil
+	default:
+		// Maps/slices only compare equal by pointer identity if unchanged; allocate safely.
+		return false
+	}
+}
+
 // Cache placement can move between turns. Never strip fields inside tool inputs.
 func stable(v any) any {
 	blocks, ok := v.([]any)
@@ -1469,17 +1581,49 @@ func stable(v any) any {
 		if isPlaceholderClaudeThinkingBlock(m) {
 			continue
 		}
-		// SDKs may omit the default direct caller when rebuilding tool history.
-		caller, _ := m["caller"].(obj)
-		direct := m["type"] == "tool_use" && len(caller) == 1 && caller["type"] == "direct"
 		cur := m
-		if _, has := m["cache_control"]; has || direct {
-			c := maps.Clone(m)
-			delete(c, "cache_control")
-			if direct {
-				delete(c, "caller")
+		switch m["type"] {
+		case "tool_use":
+			// Canonicalize tool_use blocks across upstream SSE extra keys (caller,
+			// cache_control, signature, thoughtSignature, index), CPA ID/name
+			// sanitization, and JSON number formatting (10.0 vs 10).
+			idStr, _ := m["id"].(string)
+			nameStr, _ := m["name"].(string)
+			var canonIn any = obj{}
+			if rawIn, exists := m["input"]; exists && rawIn != nil {
+				canonIn = canonicalJSONValue(rawIn)
 			}
-			cur = c
+			cur = obj{
+				"type":  "tool_use",
+				"id":    sanitizeClaudeToolIDCanonical(idStr),
+				"name":  canonicalCrossToolName(nameStr),
+				"input": canonIn,
+			}
+		case "text":
+			_, hasCache := m["cache_control"]
+			rawCit, hasCit := m["citations"]
+			emptyCit := false
+			if hasCit {
+				if rawCit == nil {
+					emptyCit = true
+				} else if arr, okArr := rawCit.([]any); okArr && len(arr) == 0 {
+					emptyCit = true
+				}
+			}
+			if hasCache || emptyCit {
+				c := maps.Clone(m)
+				delete(c, "cache_control")
+				if emptyCit {
+					delete(c, "citations")
+				}
+				cur = c
+			}
+		default:
+			if _, has := m["cache_control"]; has {
+				c := maps.Clone(m)
+				delete(c, "cache_control")
+				cur = c
+			}
 		}
 		// CPA OpenAI Chat / Responses translators merge consecutive plain text
 		// blocks and drop whitespace-only text blocks on round-trip.
@@ -1500,13 +1644,55 @@ func stable(v any) any {
 		merged = append(merged, cur)
 	}
 	out := make([]any, 0, len(merged))
+	hasToolUse := false
+	onlyTextAndTool := true
 	for _, b := range merged {
-		if m, ok := b.(obj); ok && m["type"] == "text" && len(m) == 2 {
+		m, ok := b.(obj)
+		if !ok {
+			onlyTextAndTool = false
+			out = append(out, b)
+			continue
+		}
+		if m["type"] == "text" && len(m) == 2 {
 			if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) == "" {
 				continue
 			}
+			out = append(out, m)
+			continue
 		}
-		out = append(out, b)
+		if m["type"] == "tool_use" {
+			hasToolUse = true
+			out = append(out, m)
+			continue
+		}
+		onlyTextAndTool = false
+		out = append(out, m)
+	}
+	// OpenAI Chat Completions round-trips consolidate all assistant text ahead of
+	// tool_calls and some clients trim leading/trailing whitespace on text content.
+	// Canonicalize pure [text*, tool_use+] assistant turns while preserving exact
+	// text content so tampered text still fails closed.
+	if hasToolUse && onlyTextAndTool {
+		var textParts strings.Builder
+		toolsOnly := make([]any, 0, len(out))
+		for _, b := range out {
+			m := b.(obj)
+			if m["type"] == "text" {
+				if txt, ok := m["text"].(string); ok {
+					textParts.WriteString(txt)
+				}
+				continue
+			}
+			toolsOnly = append(toolsOnly, m)
+		}
+		trimmed := strings.TrimSpace(textParts.String())
+		if trimmed != "" {
+			canon := make([]any, 0, 1+len(toolsOnly))
+			canon = append(canon, obj{"type": "text", "text": trimmed})
+			canon = append(canon, toolsOnly...)
+			return canon
+		}
+		return toolsOnly
 	}
 	return out
 }

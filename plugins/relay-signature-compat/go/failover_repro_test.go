@@ -741,3 +741,73 @@ rules:
 		t.Fatalf("expected bare unsigned empty thought part to be stripped on Gemini target, got: %s", strippedGem)
 	}
 }
+
+func TestMissingThoughtSignatureWithInvalidArgumentNeverRevokesAndRoundTripCanonicalization(t *testing.T) {
+	// 1. Google's exact JSON error for missing thought_signature includes `"status":"INVALID_ARGUMENT"`.
+	// isSignatureRejectionError MUST return false so valid local signatures are NEVER falsely revoked!
+	missingErr := `{"type":"error","error":{"type":"api_error","message":"Upstream HTTP 400: {\"error\":{\"message\":\"Function call is missing a thought_signature in functionCall parts. This is required for tools to work correctly, and missing thought_signature may lead to degraded model performance. Additional data, function call ` + "`default_api:mcp__edge_hunt__hybrid_tool_call`" + ` , position 40. Please refer to https://aistudio.google.com/docs/thought-signatures for more details.\",\"type\":\"upstream_error\",\"param\":\"\",\"code\":400,\"status\":\"INVALID_ARGUMENT\"}}"}}`
+	if isSignatureRejectionError(502, missingErr) || isSignatureRejectionError(400, missingErr) {
+		t.Fatalf("missing thought_signature with status=INVALID_ARGUMENT must NEVER trigger signature revocation")
+	}
+	// Genuine invalid thought signature with INVALID_ARGUMENT MUST still revoke!
+	invalidErr := `{"type":"error","error":{"type":"api_error","message":"Upstream HTTP 400: {\"error\":{\"message\":\"Invalid thought signature.\",\"status\":\"INVALID_ARGUMENT\",\"code\":400}}"}}`
+	if !isSignatureRejectionError(502, invalidErr) || !isSignatureRejectionError(400, invalidErr) {
+		t.Fatalf("genuine Invalid thought signature must still trigger signature revocation")
+	}
+
+	// 2. Same-channel Claude round-trip canonicalization:
+	// Upstream emits:
+	//   - tool_use BEFORE text, plus trailing newline in text, plus empty citations:[]
+	//   - extra key on tool_use (e.g. caller/signature)
+	//   - colon in tool_use.id ("call:hybrid:40") sanitized by CPA OpenAI->Claude to "call_hybrid_40"
+	//   - float-formatted integer in input ({"limit": 10.0, "nested": [{"v": 1e2}]}) normalized by JS/Python to {"limit": 10, "nested": [{"v": 100}]}
+	// Next turn via OpenAI->Claude round-trip MUST hit exact-prefix cache and restore the real signature!
+	configureTest(t, `cross-protocol-fallback: auto
+rules:
+ - auth-indexes: [claude-relay]
+   models: ['gemini-4-*']`)
+
+	req1 := pluginapi.RequestInterceptRequest{
+		RequestID:      "rt-canon-1",
+		CallerScope:    "sk-canon",
+		Model:          "gemini-4-neon-cc-format",
+		RequestedModel: "gemini-4-neon",
+		SourceFormat:   "claude",
+		ToFormat:       "claude",
+		Stream:         true,
+		Metadata:       map[string]any{"selected_auth_index": "claude-relay"},
+		Body:           []byte(`{"messages":[{"role":"user","content":"run hybrid"}]}`),
+	}
+	_ = after(req1)
+	for _, ev := range []string{
+		`{"type":"message_start"}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"deep reasoning"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"real-claude-sig-pos40"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call:hybrid:40","name":"mcp__edge_hunt__hybrid_tool_call","input":{},"caller":{"type":"custom"}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"limit\":10.0,\"nested\":[{\"v\":1e2}]}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"text","text":"","citations":[]}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Running hybrid check.\n"}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"message_stop"}`,
+	} {
+		chunk("rt-canon-1", []byte("data: "+ev+"\n\n"))
+	}
+
+	req2 := req1
+	req2.RequestID = "rt-canon-2"
+	req2.Body = []byte(`{"messages":[
+		{"role":"user","content":"run hybrid"},
+		{"role":"assistant","content":[
+			{"type":"text","text":"Running hybrid check."},
+			{"type":"tool_use","id":"call_hybrid_40","name":"mcp__edge_hunt__hybrid_tool_call","input":{"limit":10,"nested":[{"v":100}]}}
+		]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_hybrid_40","content":"ok"}]}
+	]}`)
+	got2 := after(req2)
+	if !bytes.Contains(got2, []byte(`"signature":"real-claude-sig-pos40"`)) {
+		t.Fatalf("expected round-trip canonicalized tool turn to restore real-claude-sig-pos40, got: %s", got2)
+	}
+}
