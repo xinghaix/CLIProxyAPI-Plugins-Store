@@ -130,7 +130,7 @@ func fastSkipMethod(method string) bool {
 	case pluginabi.MethodResponseInterceptAfter:
 		return activeDirectNonStream.Load() == 0
 	case pluginabi.MethodRequestComplete:
-		return activeTotal.Load() == 0
+		return activeTotal.Load() == 0 && pendingSentTotal.Load() == 0
 	case pluginabi.MethodRequestNormalize:
 		return ticketsIssued.Load() == 0
 	default:
@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.8"
+var pluginVersion = "0.3.9"
 
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
