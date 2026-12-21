@@ -1,4 +1,4 @@
-# relay-signature-compat · 0.3.9
+# relay-signature-compat · 0.3.10
 
 基于 `anthropic-relay-compat` v0.3.5 演进而来的**双协议思考签名缓存与跨协议切换兜底插件**（CPA v8.1.27 / Schema v13，不适用于 CPA v7）。同时支持 **Anthropic Messages（`claude`）** 与 **Gemini / Vertex AI（`gemini` / `vertex` / `aistudio`）** 两类上游协议，无论下游客户端使用 Claude、OpenAI Chat Completions、OpenAI Responses、Codex 还是 Gemini 协议（流式与非流式）均可生效。
 
@@ -51,7 +51,7 @@ plugins:
 
 ```bash
 GOCACHE=/tmp/go-build go test -race ./...
-CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.9" -o relay-signature-compat-v0.3.9.so .
+CGO_ENABLED=1 go build -buildmode=c-shared -ldflags="-X main.pluginVersion=0.3.10" -o relay-signature-compat-v0.3.10.so .
 ```
 
 ABI 桥改自 CPA 的 request-lifecycle 示例，许可见 `LICENSE.upstream`。
