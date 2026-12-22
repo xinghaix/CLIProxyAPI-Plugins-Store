@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/config"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/datapath"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/ingest"
@@ -75,6 +75,8 @@ type Runtime struct {
 	modelExecuteStream      func(pluginapi.HostModelExecutionRequest) (pluginapi.HostModelStreamResponse, error)
 	modelStreamRead         func(pluginapi.HostModelStreamReadRequest) (pluginapi.HostModelStreamReadResponse, error)
 	modelStreamClose        func(pluginapi.HostModelStreamCloseRequest) error
+	contextWait             ContextWaitFunc
+	events                  *EventHub
 	usageSeen               atomic.Int64
 	lastUsageMS             atomic.Int64
 }
@@ -105,6 +107,7 @@ func New(rawConfig []byte) (*Runtime, error) {
 		autoBanWake:      make(chan struct{}, 1),
 		autoBanEvents:    make(chan []store.Event, 256),
 		windowKeeperWake: make(chan struct{}, 1),
+		events:           NewEventHub(),
 	}
 	failInit := func(err error) (*Runtime, error) {
 		cancel()
@@ -179,6 +182,7 @@ func (r *Runtime) Reconfigure(rawConfig []byte) error {
 	r.inspectionMu.Unlock()
 	r.config = cfg
 	r.mu.Unlock()
+	r.PublishEvent(DomainConfig)
 	return nil
 }
 
@@ -218,8 +222,9 @@ func (r *Runtime) Config() config.Config { r.mu.Lock(); defer r.mu.Unlock(); ret
 
 func (r *Runtime) UpdateCollector(enabled bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.config.Collector.Enabled = enabled
+	r.mu.Unlock()
+	r.PublishEvent(DomainConfig)
 }
 
 func (r *Runtime) Connection() (string, bool) {
@@ -252,6 +257,7 @@ func (r *Runtime) UpdateConnection(ctx context.Context, baseURL, managementKey s
 	r.mu.Lock()
 	r.connection = next
 	r.mu.Unlock()
+	r.PublishEvent(DomainConfig)
 	return nil
 }
 
@@ -337,6 +343,7 @@ func (r *Runtime) healthSummary(ctx context.Context, probeWrite bool) map[string
 		"last_usage_handle_at_ms": r.lastUsageMS.Load(),
 		"last_write_error":        r.writer.LastError(),
 		"response_observer":       r.responseObserverHealth(),
+		"revision":                r.EventRevision(),
 	}
 	if probeWrite {
 		if err := r.store.PingWrite(ctx); err != nil {
@@ -404,7 +411,11 @@ func cpaConnectionConfigErrorEN(connection connection, do func(context.Context, 
 
 func (r *Runtime) ExecuteCandidate(ctx context.Context, id int64, action string) error {
 	if action == "ignore" || action == "resolve" {
-		return r.store.ResolveCandidate(ctx, id, action)
+		if err := r.store.ResolveCandidate(ctx, id, action); err != nil {
+			return err
+		}
+		r.PublishEvent(DomainActions)
+		return nil
 	}
 	candidate, err := r.store.Candidate(ctx, id)
 	if err != nil {
@@ -446,7 +457,11 @@ func (r *Runtime) ExecuteCandidate(ctx context.Context, id int64, action string)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("CPA action returned HTTP %d", response.StatusCode)
 	}
-	return r.store.ResolveCandidate(ctx, id, action)
+	if err := r.store.ResolveCandidate(ctx, id, action); err != nil {
+		return err
+	}
+	r.PublishEvent(DomainActions)
+	return nil
 }
 
 func (r *Runtime) RunInspection(ctx context.Context) (map[string]any, error) {
@@ -485,6 +500,9 @@ func firstNonEmpty(values ...string) string {
 func (r *Runtime) Close() error {
 	if r == nil || !r.closed.CompareAndSwap(false, true) {
 		return nil
+	}
+	if r.events != nil {
+		r.events.NotifyShutdown()
 	}
 	// Wait for an in-flight observation callback to finish enqueueing before drain.
 	if r.responseObserver != nil {

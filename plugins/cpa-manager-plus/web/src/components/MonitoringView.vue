@@ -14,12 +14,9 @@
           <option value="all">{{ t('monitoring.timeRange.all') }}</option>
           <option value="custom">{{ t('monitoring.timeRange.custom') }}</option>
         </select>
-        <select v-model.number="autoRefreshMs" class="control compact">
-          <option :value="0">{{ t('monitoring.autoRefresh.off') }}</option>
-          <option :value="5000">{{ t('monitoring.autoRefresh.seconds', { n: 5 }) }}</option>
-          <option :value="15000">{{ t('monitoring.autoRefresh.seconds', { n: 15 }) }}</option>
-          <option :value="30000">{{ t('monitoring.autoRefresh.seconds', { n: 30 }) }}</option>
-          <option :value="60000">{{ t('monitoring.autoRefresh.seconds', { n: 60 }) }}</option>
+        <select v-model="liveRefreshMode" class="control compact">
+          <option value="live">{{ t('monitoring.autoRefresh.live') }}</option>
+          <option value="off">{{ t('monitoring.autoRefresh.off') }}</option>
         </select>
         <input v-model.trim="searchQuery" class="control wide"
                :placeholder="t('monitoring.searchPlaceholder')" @keyup.enter="eventPage = 1; refresh(true)"/>
@@ -468,8 +465,9 @@
 </template>
 
 <script setup>
-import {computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch} from 'vue';
+import {computed, defineComponent, h, inject, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
+import { LIVE_EVENTS_KEY } from '../utils/liveEvents.js';
 import { formatPlanType as formatOAuthPlanType, isProbeFailure } from '../utils/credentialPresentation.js';
 import DataCard from './DataCard.vue';
 import MetricGrid from './MetricGrid.vue';
@@ -516,7 +514,9 @@ const timeRange = ref('today');
 const customStart = ref(toLocalInput(startOfTodayMs()));
 const customEnd = ref(toLocalInput(Date.now()));
 const searchQuery = ref('');
-const autoRefreshMs = ref(5000);
+const liveRefreshMode = ref('live');
+const liveEvents = inject(LIVE_EVENTS_KEY, null);
+let stopLiveSub = null;
 const activeDataTab = ref('events');
 const selectedEvent = ref(null);
 const detailModalRef = ref(null);
@@ -539,7 +539,6 @@ const modelRouteTooltip = ref({visible: false, row: null, style: {}});
 const quotaNowMs = ref(Date.now());
 let failureHideTimer = null;
 let modelRouteHideTimer = null;
-let timer = null;
 let quotaClockTimer = null;
 
 const dataTabs = computed(() => [
@@ -718,13 +717,13 @@ watch(selectedEvent, (ev) => {
     requestAnimationFrame(() => focusInitialIn(detailModalRef.value, '.detail-modal-close'));
   }
 });
-watch(autoRefreshMs, setupTimer);
-watch(() => props.ready, (ready) => {
-  if (!ready) {
-    clearTimer();
-    return;
+watch(liveRefreshMode, (mode) => {
+  if (mode === 'live' && props.ready) {
+    refresh(false);
   }
-  setupTimer();
+});
+watch(() => props.ready, (ready) => {
+  if (!ready) return;
   if (!data.value) refresh(true);
 });
 function applyExternalFilterPayload(payload) {
@@ -797,15 +796,22 @@ onMounted(() => {
   quotaClockTimer = window.setInterval(() => {
     quotaNowMs.value = Date.now();
   }, 30000);
+  stopLiveSub = liveEvents?.subscribe(['usage', 'prices'], () => {
+    if (props.ready && liveRefreshMode.value === 'live') {
+      void refresh(false);
+    }
+  }) || null;
   if (props.ready) {
-    setupTimer();
     if (!appliedPending) refresh(true);
   }
 });
 onBeforeUnmount(() => {
   window.removeEventListener?.('cpa-manager-plus:open-monitoring', handleExternalOpenMonitoring);
   window.removeEventListener?.('keydown', handleDetailEscape);
-  clearTimer();
+  if (stopLiveSub) {
+    stopLiveSub();
+    stopLiveSub = null;
+  }
   clearKeyCollapseTimers();
   if (quotaClockTimer) window.clearInterval(quotaClockTimer);
   quotaClockTimer = null;
@@ -1398,16 +1404,6 @@ function setModelFilter(row) {
   filters.value.model = row.model || 'all';
   activeDataTab.value = 'events';
   if (filters.value.model === prev) refresh(true);
-}
-
-function setupTimer() {
-  clearTimer();
-  if (props.ready && autoRefreshMs.value > 0) timer = window.setInterval(() => refresh(false), autoRefreshMs.value);
-}
-
-function clearTimer() {
-  if (timer) window.clearInterval(timer);
-  timer = null;
 }
 
 function showFailureTooltip(event, row) {

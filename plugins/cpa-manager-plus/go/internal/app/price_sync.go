@@ -83,6 +83,7 @@ func (r *Runtime) UpdatePriceSyncSettings(ctx context.Context, settings PriceSyn
 	r.priceSettings = settings
 	r.priceMu.Unlock()
 	r.wakePriceSync()
+	r.PublishEvent(DomainPrices)
 	return nil
 }
 
@@ -107,6 +108,7 @@ func (r *Runtime) SyncPrices(ctx context.Context) (pricesync.Result, error) {
 	r.priceStatus.Running = true
 	r.priceStatus.LastSyncAtMS = time.Now().UnixMilli()
 	r.priceMu.Unlock()
+	r.PublishEvent(DomainPrices)
 	defer func() { r.priceMu.Lock(); r.priceStatus.Running = false; r.priceMu.Unlock() }()
 	targets, err := r.store.PriceSyncTargets(ctx)
 	if err != nil {
@@ -154,7 +156,11 @@ func (r *Runtime) ConfirmPriceSyncCandidate(ctx context.Context, model string, p
 	if err != nil {
 		return err
 	}
-	return r.pruneResolvedPriceSyncCandidates(ctx, prices)
+	if err := r.pruneResolvedPriceSyncCandidates(ctx, prices); err != nil {
+		return err
+	}
+	r.PublishEvent(DomainPrices)
+	return nil
 }
 
 // DismissPriceSyncCandidates removes pending candidates from LastResult without writing prices.
@@ -181,7 +187,11 @@ func (r *Runtime) DismissPriceSyncCandidates(ctx context.Context, models []strin
 	status.LastResult = &result
 	r.priceStatus = status
 	r.priceMu.Unlock()
-	return r.persistPriceSyncStatus(ctx, status)
+	if err := r.persistPriceSyncStatus(ctx, status); err != nil {
+		return err
+	}
+	r.PublishEvent(DomainPrices)
+	return nil
 }
 
 func (r *Runtime) pruneResolvedPriceSyncCandidates(ctx context.Context, prices map[string]store.Price) error {
@@ -196,7 +206,11 @@ func (r *Runtime) pruneResolvedPriceSyncCandidates(ctx context.Context, prices m
 	status.LastResult = &result
 	r.priceStatus = status
 	r.priceMu.Unlock()
-	return r.persistPriceSyncStatus(ctx, status)
+	if err := r.persistPriceSyncStatus(ctx, status); err != nil {
+		return err
+	}
+	r.PublishEvent(DomainPrices)
+	return nil
 }
 
 func (r *Runtime) persistPriceSyncStatus(ctx context.Context, status PriceSyncStatus) error {
@@ -291,6 +305,7 @@ func (r *Runtime) finishPriceSync(ctx context.Context, result pricesync.Result, 
 	if err := r.persistPriceSyncStatus(ctx, status); err != nil && runErr == nil {
 		runErr = err
 	}
+	r.PublishEvent(DomainPrices)
 	return result, runErr
 }
 

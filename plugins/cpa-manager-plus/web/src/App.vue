@@ -168,7 +168,7 @@
 </template>
 
 <script setup>
-import {computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import DataCard from './components/DataCard.vue';
 import MonitoringView from './components/MonitoringView.vue';
@@ -180,7 +180,8 @@ import WindowKeeperView from './components/WindowKeeperView.vue';
 import CredentialsTab from './components/credentials/CredentialsTab.vue';
 import {isAccountOpsTabVisible} from './features.js';
 
-import {formatHealthText, HEALTH, LEGACY_SESSION_KEY, PROXY, readCPAAuthStoreKey, SESSION_KEY} from './utils/data.js';
+import {EVENTS_WAIT, formatHealthText, HEALTH, LEGACY_SESSION_KEY, PROXY, readCPAAuthStoreKey, SESSION_KEY} from './utils/data.js';
+import {createLiveEventBus, LIVE_EVENTS_KEY} from './utils/liveEvents.js';
 import {DEFAULT_CPA_MANAGEMENT_BASE_URL, buildManagerConfigSaveBody} from './utils/managerConfigSave.js';
 import {destroyThemeBridge, initThemeBridge} from './themeBridge.js';
 import {
@@ -292,6 +293,14 @@ const resolvedCPAKey = computed(() => {
 const authNotice = computed(() => resolvedCPAKey.value ? '' : t('auth.notice'));
 const activeError = computed(() => errors[activeTab.value] || '');
 
+const liveEvents = createLiveEventBus({
+  endpoint: EVENTS_WAIT,
+  getHeaders: () => authHeaders(false),
+  timeoutSeconds: 20,
+});
+provide(LIVE_EVENTS_KEY, liveEvents);
+let stopConfigLiveSub = null;
+
 function authHeaders(json = true) {
   const headers = json ? {
     'Content-Type': 'application/json',
@@ -374,6 +383,7 @@ async function checkHealth() {
     if (health.response.ok) {
       health.state = 'ok';
       health.text = formatHealthText(body);
+      if (body?.revision?.seq) liveEvents.setRevision(body.revision.seq);
     } else {
       health.state = 'err';
       health.text = formatError(res.status, body) || formatHealthText(body);
@@ -602,6 +612,22 @@ function handleStorageAuthSync() {
   authVersion.value += 1;
 }
 
+function handleVisibilitySync() {
+  liveEvents.handleVisibilityChange();
+}
+
+function handlePageHideSync() {
+  liveEvents.stop();
+}
+
+watch(resolvedCPAKey, (key) => {
+  if (key) {
+    liveEvents.start();
+  } else {
+    liveEvents.stop();
+  }
+}, {immediate: true});
+
 watch(localeRef, () => {
   if (health.response) {
     health.text = health.response.ok
@@ -616,15 +642,30 @@ onMounted(() => {
   checkHealth();
   loadMasters();
   if (activeTab.value === 'config') refreshActive();
+  stopConfigLiveSub = liveEvents.subscribe(['config'], () => {
+    if (resolvedCPAKey.value) loadMasters();
+  });
+  if (resolvedCPAKey.value) liveEvents.start();
   window.addEventListener('cpa-manager-plus:open-monitoring', handleOpenMonitoring);
   window.addEventListener('cpa-manager-plus:open-tab', handleOpenTab);
   window.addEventListener('storage', handleStorageAuthSync);
+  window.addEventListener('pagehide', handlePageHideSync);
+  window.addEventListener('beforeunload', handlePageHideSync);
+  document.addEventListener('visibilitychange', handleVisibilitySync);
   document.addEventListener('wheel', passVerticalWheelToPage, {passive: false, capture: true});
 });
 onBeforeUnmount(() => {
+  if (stopConfigLiveSub) {
+    stopConfigLiveSub();
+    stopConfigLiveSub = null;
+  }
+  liveEvents.stop();
   window.removeEventListener('cpa-manager-plus:open-monitoring', handleOpenMonitoring);
   window.removeEventListener('cpa-manager-plus:open-tab', handleOpenTab);
   window.removeEventListener('storage', handleStorageAuthSync);
+  window.removeEventListener('pagehide', handlePageHideSync);
+  window.removeEventListener('beforeunload', handlePageHideSync);
+  document.removeEventListener('visibilitychange', handleVisibilitySync);
   document.removeEventListener('wheel', passVerticalWheelToPage, {capture: true});
   destroyThemeBridge();
   destroyLocaleBridge();

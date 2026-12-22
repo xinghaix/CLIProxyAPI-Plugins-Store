@@ -65,6 +65,7 @@ func (r *Runtime) UpdateLegacyAccountOpsMasters(ctx context.Context, masters Leg
 	r.mastersMu.Unlock()
 	r.wakeAutoBan()
 	r.wakeInspection()
+	r.PublishEvent(DomainConfig)
 	return nil
 }
 

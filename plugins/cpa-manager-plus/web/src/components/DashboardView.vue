@@ -697,8 +697,9 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, h, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { LIVE_EVENTS_KEY } from '../utils/liveEvents.js';
 import DataCard from './DataCard.vue';
 import { computeCacheHitRate, formatCacheHitRate } from '../utils/cacheHitRate.js';
 import { buildUsageIOC, cacheTokenCount } from '../utils/usageBreakdown.js';
@@ -720,6 +721,8 @@ const props = defineProps({
 });
 
 const { t } = useI18n();
+const liveEvents = inject(LIVE_EVENTS_KEY, null);
+let stopLiveSub = null;
 
 const DAY_MS = 86400000;
 const HOUR_MS = 3600000;
@@ -1010,7 +1013,18 @@ const selectedCredentialTimelineRows = computed(() => {
 
 // ===== Lifecycle =====
 onMounted(() => {
+  stopLiveSub = liveEvents?.subscribe(['usage', 'prices'], () => {
+    if (props.ready && !dashLoading.value) {
+      void refreshAll();
+    }
+  }) || null;
   if (props.ready) refreshAll();
+});
+onBeforeUnmount(() => {
+  if (stopLiveSub) {
+    stopLiveSub();
+    stopLiveSub = null;
+  }
 });
 watch(() => props.ready, (ready) => {
   if (ready && !dashData.value) refreshAll();

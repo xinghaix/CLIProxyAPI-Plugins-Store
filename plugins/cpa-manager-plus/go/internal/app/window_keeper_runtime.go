@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/windowkeeper"
 )
 
@@ -82,6 +82,7 @@ func (r *Runtime) SaveWindowKeeperSettings(ctx context.Context, settings windowk
 	if r.windowKeeper != nil {
 		r.windowKeeper.WakeUp()
 	}
+	r.PublishEvent(DomainWindowKeeper)
 	return nil
 }
 
@@ -120,6 +121,7 @@ func (r *Runtime) SetWindowKeeperOverride(ctx context.Context, authID, raw strin
 	if r.windowKeeper != nil {
 		r.windowKeeper.WakeUp()
 	}
+	r.PublishEvent(DomainWindowKeeper)
 	return nil
 }
 
@@ -127,14 +129,18 @@ func (r *Runtime) ProbeWindowKeeperAccount(ctx context.Context, authID string) e
 	if r.windowKeeper == nil {
 		return fmt.Errorf("window keeper is not initialized")
 	}
-	return r.windowKeeper.Probe(ctx, authID)
+	err := r.windowKeeper.Probe(ctx, authID)
+	r.PublishEvent(DomainWindowKeeper)
+	return err
 }
 
 func (r *Runtime) ActivateWindowKeeperAccount(ctx context.Context, authID string) error {
 	if r.windowKeeper == nil {
 		return fmt.Errorf("window keeper is not initialized")
 	}
-	return r.windowKeeper.Activate(ctx, authID)
+	err := r.windowKeeper.Activate(ctx, authID)
+	r.PublishEvent(DomainWindowKeeper)
+	return err
 }
 
 func (r *Runtime) ResumeWindowKeeperAccount(ctx context.Context, authID string) error {
@@ -147,6 +153,7 @@ func (r *Runtime) ResumeWindowKeeperAccount(ctx context.Context, authID string) 
 	if r.windowKeeper != nil {
 		r.windowKeeper.WakeUp()
 	}
+	r.PublishEvent(DomainWindowKeeper)
 	return nil
 }
 
@@ -273,7 +280,9 @@ func (p runtimeProber) Probe(ctx context.Context, ref windowkeeper.AccountRef) (
 		return resp.StatusCode, resp.Body, nil
 	}
 
-	return windowkeeper.ProbeUsage(ctx, httpDoer, baseURL, key, ref.AuthIndex, ref.AccountID, settings.UserAgent, time.Now().UTC())
+	res, err := windowkeeper.ProbeUsage(ctx, httpDoer, baseURL, key, ref.AuthIndex, ref.AccountID, settings.UserAgent, time.Now().UTC())
+	p.r.PublishEvent(DomainWindowKeeper)
+	return res, err
 }
 
 // Sender adapter

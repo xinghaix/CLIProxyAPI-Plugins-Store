@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/pricesync"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/store"
 )
@@ -113,6 +113,7 @@ func (r *Runtime) beginInspection(ctx context.Context, trigger, triggerKey strin
 	r.inspectionRunMu.Lock()
 	r.inspectionRunID = run.ID
 	r.inspectionRunMu.Unlock()
+	r.PublishEvent(DomainInspection)
 	release := func() {
 		cancel()
 		r.inspectionRunMu.Lock()
@@ -135,19 +136,23 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 	r.mu.Unlock()
 	if list == nil {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "failed", "host auth callback is unavailable")
+		r.PublishEvent(DomainInspection)
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
 	if connection.BaseURL == "" {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "failed", "CPA 管理 API 地址未配置；真实巡检需要管理 API")
+		r.PublishEvent(DomainInspection)
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
 	if connection.ManagementKey == "" {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "failed", "CPA 管理密钥未配置；真实巡检需要管理 API")
+		r.PublishEvent(DomainInspection)
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
 	auths, err := list()
 	if err != nil {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "failed", err.Error())
+		r.PublishEvent(DomainInspection)
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
 	accounts := filterInspectionAccounts(auths, settings)
@@ -162,6 +167,7 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 		}
 	}
 	_ = r.store.UpdateInspectionProgress(context.WithoutCancel(runCtx), run)
+	r.PublishEvent(DomainInspection)
 	log("info", "巡检集合已准备", map[string]any{"totalFiles": run.TotalFiles, "probeSetCount": run.ProbeSetCount, "sampledCount": run.SampledCount})
 	results := r.probeInspectionAccounts(runCtx, settings, accounts)
 	cancelled := runCtx.Err() != nil
@@ -174,6 +180,7 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 			log("error", "保存巡检结果失败", map[string]any{"error": err.Error(), "account": result.DisplayAccount})
 			continue
 		}
+		r.PublishEvent(DomainInspection)
 		if !cancelled {
 			r.applyAutoBanInspectionResult(context.WithoutCancel(runCtx), result)
 		}
@@ -181,6 +188,7 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 	}
 	if cancelled {
 		_, _ = r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "cancelled", runCtx.Err().Error())
+		r.PublishEvent(DomainInspection)
 		return r.store.InspectionDetail(context.Background(), run.ID)
 	}
 	if settings.AutoActionMode != "none" || settings.AutoRecoverEnabled {
@@ -191,6 +199,7 @@ func (r *Runtime) executeInspection(runCtx context.Context, settings CodexInspec
 	if _, err := r.store.FinishInspectionRun(context.WithoutCancel(runCtx), run, "completed", ""); err != nil {
 		return nil, err
 	}
+	r.PublishEvent(DomainInspection)
 	return r.store.InspectionDetail(context.Background(), run.ID)
 }
 
@@ -1278,7 +1287,11 @@ func (r *Runtime) ExecuteInspectionActions(ctx context.Context, runID int64, ids
 }
 
 func (r *Runtime) AcknowledgeInspectionResults(ctx context.Context, runID int64, ids []int64) (map[string]any, error) {
-	return r.store.AcknowledgeInspectionResults(ctx, runID, ids)
+	res, err := r.store.AcknowledgeInspectionResults(ctx, runID, ids)
+	if err == nil {
+		r.PublishEvent(DomainInspection)
+	}
+	return res, err
 }
 
 func (r *Runtime) executeInspectionActions(ctx context.Context, runID int64, ids []int64, automatic bool) (map[string]any, error) {
@@ -1313,6 +1326,7 @@ func (r *Runtime) executeInspectionActions(ctx context.Context, runID int64, ids
 	if err != nil {
 		return nil, err
 	}
+	r.PublishEvent(DomainInspection)
 	return map[string]any{"detail": detail, "outcomes": outcomes}, nil
 }
 

@@ -5,6 +5,7 @@ import { EMPTY_VALUE, formatNumber } from './localeFormat.js';
 // API gateway path (formerly /proxy). proxyCall keeps the internal name and payload shape.
 export const PROXY = '/v0/management/cpa-manager-plus/api';
 export const HEALTH = '/v0/management/cpa-manager-plus/health';
+export const EVENTS_WAIT = '/v0/management/cpa-manager-plus/events/wait';
 export const SESSION_KEY = 'cpa_manager_plus_mgmt_key';
 export const LEGACY_SESSION_KEY = 'cpa_mgmt_key';
 

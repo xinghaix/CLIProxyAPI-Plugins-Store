@@ -78,8 +78,8 @@ export default {
       runtimeBody: '定時任務由外掛本機 Runtime 執行，無需保持本頁開啟。',
       timezoneLabel: '時間基準',
       timezoneBody: '定時時間點以本機 Runtime / 主機時區為準（可在設定中指定）。',
-      autoRefreshLabel: '自動重新整理',
-      autoRefreshBody: '啟用定時或存在執行中批次時，每 30 秒靜默重新整理列表。',
+      autoRefreshLabel: '即時推送',
+      autoRefreshBody: '巡檢進度與結果變更時由服務端即時推送重新整理，無需定時輪詢。',
     },
     summary: {
       probeSet: '巡檢集合',
@@ -423,7 +423,8 @@ export default {
       custom: '自訂',
     },
     autoRefresh: {
-      off: '不自動重新整理',
+      live: '即時推送：開',
+      off: '即時推送：關',
       seconds: '{n} 秒',
     },
     searchPlaceholder: '全文搜尋：模型 / 帳號 / API Key / 路徑 / trace / 錯誤',

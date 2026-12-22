@@ -432,8 +432,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { LIVE_EVENTS_KEY } from '../utils/liveEvents.js';
 import ConfirmModal from './ConfirmModal.vue';
 import DataCard from './DataCard.vue';
 import MetricGrid from './MetricGrid.vue';
@@ -541,7 +542,8 @@ function finishConfirm(ok) {
   resolve?.(ok);
 }
 
-let pollTimer = null;
+const liveEvents = inject(LIVE_EVENTS_KEY, null);
+let stopLiveSub = null;
 let refreshInFlight = false;
 
 const handlingFilters = HANDLING_FILTERS;
@@ -1010,24 +1012,6 @@ function onConfigDrawerKeydown(event) {
   }
 }
 
-function setupPoll() {
-  clearPoll();
-  if (!props.ready) return;
-  if (!selectedConfig.value.enabled && !hasRunningRun.value) return;
-  pollTimer = window.setInterval(() => {
-    if (saving.value || running.value || actionInFlight.value) return;
-    void refreshAll(true);
-  }, 30_000);
-}
-
-function clearPoll() {
-  if (pollTimer) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
-  }
-}
-
-watch([() => selectedConfig.value.enabled, hasRunningRun], () => setupPoll());
 watch([handlingFilter, actionFilter, () => detail.value?.run?.id], () => {
   resultPage.value = 1;
 });
@@ -1037,19 +1021,25 @@ watch(resultPageSize, () => {
 
 onMounted(() => {
   if (typeof window !== 'undefined') window.addEventListener('keydown', onConfigDrawerKeydown);
-  if (props.ready) void refreshAll(false).then(setupPoll);
+  stopLiveSub = liveEvents?.subscribe(['inspection'], () => {
+    if (!props.ready || saving.value || running.value || actionInFlight.value) return;
+    void refreshAll(true);
+  }) || null;
+  if (props.ready) void refreshAll(false);
 });
 
 watch(
   () => props.ready,
   (v) => {
-    if (v) void refreshAll(false).then(setupPoll);
-    else clearPoll();
+    if (v) void refreshAll(false);
   }
 );
 
 onBeforeUnmount(() => {
-  clearPoll();
+  if (stopLiveSub) {
+    stopLiveSub();
+    stopLiveSub = null;
+  }
   if (typeof window !== 'undefined') window.removeEventListener('keydown', onConfigDrawerKeydown);
   if (confirmResolve) {
     const resolve = confirmResolve;

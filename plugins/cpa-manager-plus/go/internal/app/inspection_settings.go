@@ -333,6 +333,7 @@ func (r *Runtime) UpdateCodexInspectionSettings(ctx context.Context, settings Co
 	r.inspectionMu.Unlock()
 	r.mu.Unlock()
 	r.wakeInspection()
+	r.PublishEvent(DomainInspection)
 	return nil
 }
 

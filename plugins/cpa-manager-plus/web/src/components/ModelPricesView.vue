@@ -553,8 +553,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { LIVE_EVENTS_KEY } from '../utils/liveEvents.js';
 import ConfirmModal from './ConfirmModal.vue';
 import DataCard from './DataCard.vue';
 import { localeRef } from '../localeBridge.js';
@@ -639,7 +640,9 @@ const syncApiAvailable = reactive({
   sync: true,
 });
 
-let pollTimer = null;
+const liveEvents = inject(LIVE_EVENTS_KEY, null);
+let stopLiveSub = null;
+let liveSyncInFlight = false;
 let unmounted = false;
 let refreshSeq = 0;
 let sourceLookupSeq = 0;
@@ -838,12 +841,18 @@ watch(editingModel, (val) => {
 
 onMounted(() => {
   if (typeof window !== 'undefined') window.addEventListener('keydown', onEditDrawerKeydown);
+  stopLiveSub = liveEvents?.subscribe(['prices'], () => {
+    void refreshFromLivePush();
+  }) || null;
   if (props.ready) refresh(true);
 });
 
 onBeforeUnmount(() => {
   unmounted = true;
-  stopPolling();
+  if (stopLiveSub) {
+    stopLiveSub();
+    stopLiveSub = null;
+  }
   if (typeof window !== 'undefined') window.removeEventListener('keydown', onEditDrawerKeydown);
   if (confirmResolve) {
     const resolve = confirmResolve;
@@ -1056,11 +1065,6 @@ function applyStatus(raw, pricesOverride = prices.value, options = {}) {
   if (normalized.settings && !(fromPoll && settingsDirty.value)) {
     applySettings(normalized.settings);
   }
-  if (!unmounted && normalized.running) {
-    startPolling();
-  } else {
-    stopPolling();
-  }
 }
 
 function applySettings(raw) {
@@ -1071,19 +1075,15 @@ function applySettings(raw) {
   settingsDraft.protectManual = true;
 }
 
-function startPolling() {
-  if (pollTimer || unmounted) return;
-  pollTimer = setTimeout(async () => {
-    pollTimer = null;
-    if (unmounted) return;
+async function refreshFromLivePush() {
+  if (unmounted || !props.ready || liveSyncInFlight) return;
+  liveSyncInFlight = true;
+  try {
     const res = await softProxyCall(props.proxyCall, {
       method: 'GET',
       path: '/v0/management/model-prices/sync-status',
     });
-    if (unmounted || !res.ok) {
-      stopPolling();
-      return;
-    }
+    if (unmounted || !res.ok) return;
     applyStatus(res.data, prices.value, { fromPoll: true });
     if (!unmounted && !status.value.running) {
       const pricesRes = await softProxyCall(props.proxyCall, {
@@ -1095,13 +1095,8 @@ function startPolling() {
         applyStatus(res.data, prices.value, { fromPoll: true });
       }
     }
-  }, 2000);
-}
-
-function stopPolling() {
-  if (pollTimer) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
+  } finally {
+    liveSyncInFlight = false;
   }
 }
 

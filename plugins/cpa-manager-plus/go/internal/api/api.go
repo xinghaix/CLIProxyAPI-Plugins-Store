@@ -102,6 +102,7 @@ func Handle(ctx context.Context, runtime *app.Runtime, raw []byte) Response {
 		if err := runtime.Store().ReplacePrices(ctx, payload.Prices); err != nil {
 			return jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
+		runtime.PublishEvent(app.DomainPrices)
 		return jsonResponse(http.StatusOK, map[string]any{"ok": true})
 	case method == http.MethodDelete && path == "/v0/management/model-prices":
 		query, err := url.ParseQuery(request.Query)
@@ -112,6 +113,7 @@ func Handle(ctx context.Context, runtime *app.Runtime, raw []byte) Response {
 		if err != nil {
 			return jsonResponse(http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
+		runtime.PublishEvent(app.DomainPrices)
 		return jsonResponse(http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 	case method == http.MethodGet && path == "/v0/management/model-prices/usage-summary":
 		models, err := runtime.Store().PriceSyncTargets(ctx)

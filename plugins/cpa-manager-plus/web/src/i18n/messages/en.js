@@ -201,8 +201,8 @@ export default {
       runtimeBody: 'Scheduled jobs run in the plugin local Runtime; this page does not need to stay open.',
       timezoneLabel: 'Time base',
       timezoneBody: 'Schedule times use the local Runtime / host timezone (configurable).',
-      autoRefreshLabel: 'Auto-refresh',
-      autoRefreshBody: 'When schedule is enabled or a run is in progress, the list refreshes silently every 30 seconds.',
+      autoRefreshLabel: 'Real-time updates',
+      autoRefreshBody: 'Updates are pushed automatically in real time as inspection runs progress or finish.',
     },
     summary: {
       probeSet: 'Inspection set',
@@ -548,7 +548,8 @@ export default {
       custom: 'Custom',
     },
     autoRefresh: {
-      off: 'No auto-refresh',
+      live: 'Live push: On',
+      off: 'Live push: Off',
       seconds: '{n} s',
     },
     searchPlaceholder: 'Full-text search: model / account / API Key / path / trace / error',

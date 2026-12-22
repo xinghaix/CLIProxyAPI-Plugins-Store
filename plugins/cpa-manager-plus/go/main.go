@@ -29,13 +29,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"unsafe"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/api"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/app"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/pricesync"
@@ -44,18 +46,20 @@ import (
 var pluginVersion = "0.5.52"
 
 const (
-	// supportedPluginSchemaVersion 保持为 1，确保插件可加载于 schema 1 和 schema 2 host。
-	supportedPluginSchemaVersion uint32 = 1
+	// minPluginSchemaVersion requires CPA v8 (schema >= 11 for host.context.wait).
+	minPluginSchemaVersion uint32 = pluginabi.SchemaVersionSchedulerPickCancel
 
-	pluginLogoURL           = "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cpa-manager-plus/assets/logo.svg"
-	managementHealthPathRel = "/cpa-manager-plus/health"
-	managementAPIPathRel    = "/cpa-manager-plus/api"
-	managementHealthPathAbs = "/v0/management/cpa-manager-plus/health"
-	managementAPIPathAbs    = "/v0/management/cpa-manager-plus/api"
-	resourceAppPath         = "/v0/resource/plugins/cpa-manager-plus/app"
-	contentTypeJSON         = "application/json; charset=utf-8"
-	contentTypeHTML         = "text/html; charset=utf-8"
-	methodPluginQuiesce     = "plugin.quiesce"
+	pluginLogoURL               = "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cpa-manager-plus/assets/logo.svg"
+	managementHealthPathRel     = "/cpa-manager-plus/health"
+	managementAPIPathRel        = "/cpa-manager-plus/api"
+	managementEventsWaitPathRel = "/cpa-manager-plus/events/wait"
+	managementHealthPathAbs     = "/v0/management/cpa-manager-plus/health"
+	managementAPIPathAbs        = "/v0/management/cpa-manager-plus/api"
+	managementEventsWaitPathAbs = "/v0/management/cpa-manager-plus/events/wait"
+	resourceAppPath             = "/v0/resource/plugins/cpa-manager-plus/app"
+	contentTypeJSON             = "application/json; charset=utf-8"
+	contentTypeHTML             = "text/html; charset=utf-8"
+	methodPluginQuiesce         = pluginabi.MethodPluginQuiesce
 )
 
 type envelope struct {
@@ -68,7 +72,8 @@ type envelopeError struct {
 	Message string `json:"message"`
 }
 type lifecycleRequest struct {
-	ConfigYAML []byte `json:"config_yaml"`
+	ConfigYAML    []byte `json:"config_yaml"`
+	SchemaVersion uint32 `json:"schema_version,omitempty"`
 }
 type registration struct {
 	SchemaVersion uint32                   `json:"schema_version"`
@@ -164,10 +169,11 @@ func stopRuntime() {
 func handleMethod(method string, request []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
-		if err := configure(request); err != nil {
+		schemaVersion, err := configureWithSchema(request)
+		if err != nil {
 			return nil, err
 		}
-		return okEnvelope(pluginRegistration())
+		return okEnvelope(pluginRegistrationForSchema(schemaVersion))
 	case pluginabi.MethodUsageHandle:
 		runtimeState.RLock()
 		runtime := runtimeState.runtime
@@ -194,19 +200,41 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	}
 }
 
+func negotiatePluginSchemaVersion(hostSchema uint32) (uint32, error) {
+	if hostSchema == 0 {
+		return pluginabi.SchemaVersion, nil
+	}
+	if hostSchema < minPluginSchemaVersion {
+		return 0, fmt.Errorf("unsupported host schema version %d; CLIProxyAPI v8 (schema >= %d) is required", hostSchema, minPluginSchemaVersion)
+	}
+	if hostSchema > pluginabi.SchemaVersion {
+		return pluginabi.SchemaVersion, nil
+	}
+	return hostSchema, nil
+}
+
 func configure(raw []byte) error {
+	_, err := configureWithSchema(raw)
+	return err
+}
+
+func configureWithSchema(raw []byte) (uint32, error) {
 	var request lifecycleRequest
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return err
+			return 0, err
 		}
+	}
+	schemaVersion, err := negotiatePluginSchemaVersion(request.SchemaVersion)
+	if err != nil {
+		return 0, err
 	}
 	runtimeState.Lock()
 	defer runtimeState.Unlock()
 	if runtimeState.runtime == nil {
 		runtime, err := app.New(request.ConfigYAML)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		runtime.SetAuthList(listHostAuth)
 		runtime.SetAuthGet(getHostAuth)
@@ -214,10 +242,14 @@ func configure(raw []byte) error {
 		runtime.SetModelExecuteStream(hostModelExecuteStream)
 		runtime.SetModelStreamRead(hostModelStreamRead)
 		runtime.SetModelStreamClose(hostModelStreamClose)
+		runtime.SetContextWait(hostContextWait)
 		runtimeState.runtime = runtime
-		return nil
+		return schemaVersion, nil
 	}
-	return runtimeState.runtime.Reconfigure(request.ConfigYAML)
+	if err := runtimeState.runtime.Reconfigure(request.ConfigYAML); err != nil {
+		return 0, err
+	}
+	return schemaVersion, nil
 }
 
 func currentRuntime() *app.Runtime {
@@ -227,7 +259,14 @@ func currentRuntime() *app.Runtime {
 }
 
 func pluginRegistration() registration {
-	return registration{SchemaVersion: supportedPluginSchemaVersion, Metadata: pluginapi.Metadata{Name: "CPA Manager Plus", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus", Logo: pluginLogoURL, ConfigFields: []pluginapi.ConfigField{
+	return pluginRegistrationForSchema(pluginabi.SchemaVersion)
+}
+
+func pluginRegistrationForSchema(schemaVersion uint32) registration {
+	if schemaVersion == 0 {
+		schemaVersion = pluginabi.SchemaVersion
+	}
+	return registration{SchemaVersion: schemaVersion, Metadata: pluginapi.Metadata{Name: "CPA Manager Plus", Version: pluginVersion, Author: "xinghaix", GitHubRepository: "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus", Logo: pluginLogoURL, ConfigFields: []pluginapi.ConfigField{
 		{Name: "data_dir", Type: pluginapi.ConfigFieldTypeString, Description: "本地 SQLite 数据目录；为空时使用 data/cpa-manager-plus"},
 		{Name: "queue_capacity", Type: pluginapi.ConfigFieldTypeInteger, Description: "异步用量写入队列容量（1-65536）"},
 		{Name: "batch_size", Type: pluginapi.ConfigFieldTypeInteger, Description: "SQLite 批量写入大小（1-1024）"},
@@ -235,7 +274,14 @@ func pluginRegistration() registration {
 }
 
 func managementRegistration() managementRegistrationResponse {
-	return managementRegistrationResponse{Routes: []pluginapi.ManagementRoute{{Method: http.MethodGet, Path: managementHealthPathRel}, {Method: http.MethodPost, Path: managementAPIPathRel}}, Resources: []pluginapi.ResourceRoute{{Path: "/app", Menu: "CPA Manager Plus", Description: "本地 SQLite 用量监控、价格与账号巡检"}}}
+	return managementRegistrationResponse{
+		Routes: []pluginapi.ManagementRoute{
+			{Method: http.MethodGet, Path: managementHealthPathRel},
+			{Method: http.MethodPost, Path: managementAPIPathRel},
+			{Method: http.MethodGet, Path: managementEventsWaitPathRel},
+		},
+		Resources: []pluginapi.ResourceRoute{{Path: "/app", Menu: "CPA Manager Plus", Description: "本地 SQLite 用量监控、价格与账号巡检"}},
+	}
 }
 
 func handleManagement(raw []byte) ([]byte, error) {
@@ -243,12 +289,39 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return nil, err
 	}
-	requestPath := strings.TrimRight(strings.TrimSpace(request.Path), "/")
+	rawPath := strings.TrimSpace(request.Path)
+	query := url.Values{}
+	if qIdx := strings.IndexByte(rawPath, '?'); qIdx >= 0 {
+		if parsed, _ := url.ParseQuery(rawPath[qIdx+1:]); parsed != nil {
+			for k, vs := range parsed {
+				query[k] = append([]string(nil), vs...)
+			}
+		}
+		rawPath = rawPath[:qIdx]
+	}
+	for k, vs := range request.Query {
+		query[k] = append([]string(nil), vs...)
+	}
+	requestPath := strings.TrimRight(rawPath, "/")
 	if requestPath == "" {
 		requestPath = "/"
 	}
 	if strings.EqualFold(request.Method, http.MethodGet) && strings.HasPrefix(requestPath, "/v0/resource/plugins/cpa-manager-plus") {
 		return okEnvelope(handleResource(requestPath))
+	}
+	// Long-polling must NOT hold runtimeState.RLock across blocking waits, otherwise
+	// stopRuntime() on quiesce/shutdown would block waiting for runtimeState.Lock before
+	// it can wake active waiters via runtime.Close().
+	if strings.EqualFold(request.Method, http.MethodGet) && (requestPath == managementEventsWaitPathRel || requestPath == managementEventsWaitPathAbs) {
+		runtime := currentRuntime()
+		if runtime == nil {
+			return okEnvelope(jsonResponse(http.StatusServiceUnavailable, map[string]any{"error": "local runtime is not initialized"}))
+		}
+		since, _ := strconv.ParseUint(strings.TrimSpace(query.Get("since")), 10, 64)
+		mask := app.ParseEventDomainMask(query.Get("domains"))
+		timeout := app.ParseEventsWaitTimeout(query)
+		result := runtime.WaitEvents(since, mask, timeout, request.HostCallbackID)
+		return okEnvelope(jsonResponseNoStore(http.StatusOK, result))
 	}
 	runtimeState.RLock()
 	defer runtimeState.RUnlock()
@@ -288,6 +361,11 @@ func jsonResponse(status int, payload any) managementResponse {
 		raw = []byte(`{"error":"marshal failed"}`)
 	}
 	return managementResponse{StatusCode: status, Headers: http.Header{"Content-Type": []string{contentTypeJSON}}, Body: raw}
+}
+func jsonResponseNoStore(status int, payload any) managementResponse {
+	resp := jsonResponse(status, payload)
+	resp.Headers.Set("Cache-Control", "no-store")
+	return resp
 }
 func okEnvelope(result any) ([]byte, error) {
 	raw, err := json.Marshal(envelope{OK: true, Result: mustRaw(result)})
@@ -372,6 +450,21 @@ func hostModelStreamRead(req pluginapi.HostModelStreamReadRequest) (pluginapi.Ho
 func hostModelStreamClose(req pluginapi.HostModelStreamCloseRequest) error {
 	_, err := callHost(pluginabi.MethodHostModelStreamClose, req)
 	return err
+}
+
+func hostContextWait(callbackID string, timeoutMS int64) (pluginapi.HostContextWaitResponse, error) {
+	raw, err := callHost(pluginabi.MethodHostContextWait, pluginapi.HostContextWaitRequest{
+		HostCallbackID: callbackID,
+		TimeoutMS:      timeoutMS,
+	})
+	if err != nil {
+		return pluginapi.HostContextWaitResponse{}, err
+	}
+	var response pluginapi.HostContextWaitResponse
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return pluginapi.HostContextWaitResponse{}, fmt.Errorf("decode host.context.wait response: %w", err)
+	}
+	return response, nil
 }
 
 func decodeHostAuthList(raw json.RawMessage) ([]pluginapi.HostAuthFileEntry, error) {

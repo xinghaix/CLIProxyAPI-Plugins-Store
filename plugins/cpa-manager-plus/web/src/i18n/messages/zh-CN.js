@@ -78,8 +78,8 @@ export default {
       runtimeBody: '定时任务由插件本地 Runtime 执行，无需保持本页打开。',
       timezoneLabel: '时间基准',
       timezoneBody: '定时时间点以本地 Runtime / 主机时区为准（可在配置中指定）。',
-      autoRefreshLabel: '自动刷新',
-      autoRefreshBody: '启用定时或存在运行中批次时，每 30 秒静默刷新列表。',
+      autoRefreshLabel: '实时推送',
+      autoRefreshBody: '巡检进度与结果变更时由服务端实时推送刷新，无需定时轮询。',
     },
     summary: {
       probeSet: '巡检集合',
@@ -423,7 +423,8 @@ export default {
       custom: '自定义',
     },
     autoRefresh: {
-      off: '不自动刷新',
+      live: '实时推送：开',
+      off: '实时推送：关',
       seconds: '{n} 秒',
     },
     searchPlaceholder: '全文搜索：模型 / 账号 / API Key / 路径 / trace / 错误',

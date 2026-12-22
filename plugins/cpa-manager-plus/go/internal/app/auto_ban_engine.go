@@ -16,7 +16,11 @@ import (
 const autoBanActionTimeout = 15 * time.Second
 
 func (r *Runtime) handleCommittedUsageEvents(events []store.Event) {
-	if r == nil || r.closed.Load() || len(events) == 0 || r.autoBanEvents == nil {
+	if r == nil || r.closed.Load() || len(events) == 0 {
+		return
+	}
+	r.PublishEvent(DomainUsage)
+	if r.autoBanEvents == nil {
 		return
 	}
 	copied := append([]store.Event(nil), events...)
@@ -153,6 +157,7 @@ func (r *Runtime) applyAutoBanSignal(ctx context.Context, signal store.BanSignal
 		cooldown = r.autoBanCooldownUntil(result.MatchedRule, signal, settings, cooldown)
 	}
 	_ = r.executeAutoBanStateAction(ctx, result.State, result.ExecuteAction, cooldown, "system", signal.Source)
+	r.PublishEvent(DomainActions)
 }
 
 func (r *Runtime) autoBanCooldownUntil(rule *store.AutoBanRule, signal store.BanSignal, settings AutoBanSettings, fallback *int64) *int64 {
