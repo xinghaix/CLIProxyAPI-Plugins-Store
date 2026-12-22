@@ -480,6 +480,11 @@ jobs:
           # does not linger on this branch.
           rm -f registry.json
           cp "$RUNNER_TEMP/registry-v2-cdn.json" registry-v2.json
+          python3 "${GITHUB_WORKSPACE}/scripts/prune-cdn-branch.py" \
+            --cdn-dir . \
+            --registry registry-v2.json \
+            --keep-dir "$TAG" \
+            --keep-dir latest
           {
             printf '%s\n' "# CLIProxyAPI Plugins Store CDN branch"
             printf '%s\n' ""
