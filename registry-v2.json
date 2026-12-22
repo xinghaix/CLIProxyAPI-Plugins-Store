@@ -73,7 +73,7 @@
       "name": "Developer Role Normalizer",
       "description": "Converts developer message roles to system for OpenAI-compatible providers (e.g. DeepSeek) that do not recognize the developer role.",
       "author": "xinghaix",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
       "logo": "",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
@@ -89,44 +89,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_linux_amd64.zip",
-            "sha256": "6f8edca6911756bcf007dc4ac833347d1a97c9bdef14cad3c2aa81a02e8a1751",
-            "size": 4229815
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_linux_amd64.zip",
+            "sha256": "850be770f5db4b2322b82107ec9a1923cc2923aa7859c3a4a0fef9d369ae876b",
+            "size": 4260146
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_linux_arm64.zip",
-            "sha256": "9dcff36ada07ee966217ad5a5c24e94cb4bc96961dd228eee0b8a54ae289b722",
-            "size": 3828721
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_linux_arm64.zip",
+            "sha256": "aaf5076709c093cd66196c024ce1f233d59e327df093beb188e03b21efbe13e6",
+            "size": 3861821
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_darwin_amd64.zip",
-            "sha256": "0ab6e21d65c8741a7d8b7d8aca115eeac59552cc49d4504ebdcb09021309b872",
-            "size": 2320023
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_darwin_amd64.zip",
+            "sha256": "4f1a9b734f3b7825bf06e8d2ccc4943ff2e3b04b16a7c8fb950ea9979fc604ce",
+            "size": 2336099
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_darwin_arm64.zip",
-            "sha256": "695e98c71a21c8f030abcbbf0ef2792b70f3417169cbf082eabddfb08ad69d92",
-            "size": 2142610
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_darwin_arm64.zip",
+            "sha256": "de67837f944f391838d4ea8261835438d9ae3c0e6523a231ddb42bd8ff24780a",
+            "size": 2155075
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_windows_amd64.zip",
-            "sha256": "ee4e3fe9ee3c0f5815dd72a5c4176a59bf20648cef3464ce453f078cd9692b5f",
-            "size": 4105455
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_windows_amd64.zip",
+            "sha256": "218355219f9704269cc3005aa3bbad8952af546c58e1097b18643460016714c9",
+            "size": 4135649
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_windows_arm64.zip",
-            "sha256": "291df7f101909aaecf3eb080113f6bd1c80647ffe055f3dc0a0b3beb7f610d45",
-            "size": 3680845
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/developer-role-normalizer-v0.3.11/developer-role-normalizer_0.3.11_windows_arm64.zip",
+            "sha256": "f1579a8483c75ece79052e21b36b9584deed8a558b013c2e04239fd417815dfa",
+            "size": 3710195
           }
         ]
       }
