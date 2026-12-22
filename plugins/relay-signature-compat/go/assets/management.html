@@ -2964,6 +2964,7 @@
       out.push({
         auth_index: idx,
         provider,
+        conn_name: String(item.name || item["account-id"] || item.account_id || "").trim(),
         prefix,
         key_mask: keyMask,
         base_url: baseURL,
@@ -2978,7 +2979,106 @@
     return out;
   }
 
+  // Extract only redacted metadata from CPA v8 `/v8/management/config/api-keys`;
+  // never retain raw API keys or headers in browser memory.
+  function extractV8RedactedProviderKeys(apiKeysObj) {
+    if (!apiKeysObj || typeof apiKeysObj !== "object") return [];
+    const families = [
+      ["claude", "claude"],
+      ["gemini", "gemini"],
+      ["vertex", "vertex"],
+      ["interactions", "gemini-interactions"]
+    ];
+    const out = [];
+    for (const [key, provider] of families) {
+      const groups = Array.isArray(apiKeysObj[key]) ? apiKeysObj[key] : [];
+      for (const group of groups) {
+        if (!group || typeof group !== "object") continue;
+        const connName = String(group.name || "").trim();
+        const groupPrefix = String(group.prefix || "").trim();
+        const groupBaseURL = sanitizeDisplayBaseURL(group["base-url"] || group.base_url || group.baseUrl || "");
+        const groupPriority = typeof group.priority === "number" && Number.isFinite(group.priority) ? group.priority : 0;
+        const groupHasWeight = typeof group.weight === "number" && Number.isFinite(group.weight);
+        const groupWeight = groupHasWeight ? group.weight : null;
+        const groupExcluded = Array.isArray(group["excluded-models"])
+          ? group["excluded-models"]
+          : (Array.isArray(group.excluded_models) ? group.excluded_models : []);
+        const groupExclAll = groupExcluded.some((m) => String(m || "").trim() === "*");
+        const groupDisabled = Boolean(group.disabled);
+        const modelSet = new Set();
+        if (Array.isArray(group.models)) {
+          for (const m of group.models) {
+            if (typeof m === "string") {
+              const name = m.trim();
+              if (name) modelSet.add(name);
+            } else if (m && typeof m === "object") {
+              const name = String(m.name || "").trim();
+              const alias = String(m.alias || "").trim();
+              if (name) modelSet.add(name);
+              if (alias) modelSet.add(alias);
+            }
+          }
+        }
+        const models = Array.from(modelSet).sort();
+        const keyItems = Array.isArray(group.keys)
+          ? group.keys
+          : (Array.isArray(group["api-key-entries"]) ? group["api-key-entries"] : []);
+        const groupIdx = String(group.auth_index || group["auth-index"] || group.authIndex || "").trim();
+
+        const pushEntry = (idx, item) => {
+          if (!idx) return;
+          const itemHasWeight = item && typeof item.weight === "number" && Number.isFinite(item.weight);
+          const weight = itemHasWeight ? item.weight : groupWeight;
+          const hasWeight = itemHasWeight || groupHasWeight;
+          const weightOff = hasWeight && weight <= 0;
+          const explicitDisabled = groupDisabled || Boolean(item && item.disabled);
+          const disabled = explicitDisabled || weightOff || groupExclAll;
+          let disabledReasonKind = "";
+          if (weightOff) disabledReasonKind = "weight";
+          else if (groupExclAll) disabledReasonKind = "excluded";
+          else if (explicitDisabled) disabledReasonKind = "disabled";
+          const rawKey = item ? (item["api-key"] || item.api_key || item.apiKey || "") : "";
+          const baseURL = (item && sanitizeDisplayBaseURL(item["base-url"] || item.base_url || item.baseUrl || "")) || groupBaseURL;
+          const itemName = String((item && (item.name || item["account-id"] || item.account_id)) || "").trim();
+          out.push({
+            auth_index: idx,
+            provider,
+            conn_name: connName || itemName,
+            prefix: groupPrefix,
+            key_mask: maskApiKey(rawKey),
+            base_url: baseURL,
+            priority: (item && typeof item.priority === "number" && Number.isFinite(item.priority)) ? item.priority : groupPriority,
+            weight,
+            disabled,
+            disabled_reason_kind: disabledReasonKind,
+            disabled_weight: weightOff ? weight : null,
+            models: models.slice()
+          });
+        };
+
+        if (keyItems.length > 0) {
+          for (const item of keyItems) {
+            if (!item || typeof item !== "object") continue;
+            const idx = String(item.auth_index || item["auth-index"] || item.authIndex || groupIdx || "").trim();
+            pushEntry(idx, item);
+          }
+        } else if (groupIdx) {
+          pushEntry(groupIdx, null);
+        }
+      }
+    }
+    return out;
+  }
+
   async function fetchRedactedProviderKeys() {
+    try {
+      const v8Res = await apiFetch("/v8/management/config/api-keys");
+      if (v8Res && v8Res.ok && v8Res.data && typeof v8Res.data === "object") {
+        return extractV8RedactedProviderKeys(v8Res.data);
+      }
+    } catch (_) {
+      // Fall back to legacy v0 provider endpoints below.
+    }
     const sources = [
       ["/v0/management/claude-api-key", "claude-api-key", "claude"],
       ["/v0/management/gemini-api-key", "gemini-api-key", "gemini"],
@@ -3012,6 +3112,7 @@
       seen.add(idx);
       const km = keyMetaByIdx.get(idx) || null;
       const kind = raw.kind === "oauth" ? "oauth" : "api_key";
+      const connName = (km && km.conn_name) ? km.conn_name : "";
       const prefix = km ? km.prefix : "";
       const keyMask = km ? km.key_mask : "";
       const baseURL = (km && km.base_url) || sanitizeDisplayBaseURL(raw.base_url || "");
@@ -3034,13 +3135,13 @@
       const priority = (km && km.priority) ? km.priority : (typeof raw.priority === "number" ? raw.priority : 0);
       const weight = km ? km.weight : null;
       const email = String(raw.email || "").trim();
-      const name = String(raw.name || "").trim();
+      const name = connName || String(raw.name || "").trim();
       const note = String(raw.note || "").trim();
       let displayName = "";
       if (kind === "oauth") {
         displayName = email || name || raw.label || idx;
       } else {
-        displayName = prefix || keyMask || raw.label || idx;
+        displayName = connName || prefix || keyMask || raw.label || idx;
       }
       merged.push({
         auth_index: idx,
@@ -3071,7 +3172,7 @@
       seen.add(km.auth_index);
       const shortIdx = km.auth_index.slice(0, 8);
       const prov = km.provider || "claude";
-      const displayName = km.prefix || km.key_mask || (prov + " API Key (" + shortIdx + ")");
+      const displayName = km.conn_name || km.prefix || km.key_mask || (prov + " API Key (" + shortIdx + ")");
       merged.push({
         auth_index: km.auth_index,
         provider: prov,
@@ -3080,7 +3181,7 @@
         display_name: displayName,
         prefix: km.prefix,
         key_mask: km.key_mask,
-        name: "",
+        name: km.conn_name || "",
         email: "",
         note: "",
         base_url: km.base_url,
