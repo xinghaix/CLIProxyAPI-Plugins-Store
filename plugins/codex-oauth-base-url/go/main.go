@@ -73,14 +73,15 @@ import "C"
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"gopkg.in/yaml.v3"
 )
 
@@ -110,7 +111,23 @@ type pluginConfig struct {
 // lifecycleRequest is the payload the host sends on plugin.register and
 // plugin.reconfigure. It carries the raw YAML of this plugin's config subtree.
 type lifecycleRequest struct {
-	ConfigYAML []byte `json:"config_yaml"`
+	ConfigYAML    []byte `json:"config_yaml"`
+	SchemaVersion uint32 `json:"schema_version,omitempty"`
+}
+
+const minSupportedSchemaVersion = pluginabi.SchemaVersionRequestInterceptorOmitBody
+
+func negotiateSchemaVersion(hostSchema uint32) (uint32, error) {
+	if hostSchema == 0 {
+		return pluginabi.SchemaVersion, nil
+	}
+	if hostSchema < minSupportedSchemaVersion {
+		return 0, fmt.Errorf("unsupported host schema version %d; CLIProxyAPI v8 (schema >= %d) is required", hostSchema, minSupportedSchemaVersion)
+	}
+	if hostSchema > pluginabi.SchemaVersion {
+		return pluginabi.SchemaVersion, nil
+	}
+	return hostSchema, nil
 }
 
 type registration struct {
@@ -189,10 +206,11 @@ func cliproxyPluginShutdown() {}
 func handleMethod(method string, request []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
-		if errConfigure := configure(request); errConfigure != nil {
+		schemaVersion, errConfigure := configure(request)
+		if errConfigure != nil {
 			return nil, errConfigure
 		}
-		return okEnvelope(pluginRegistration())
+		return okEnvelope(pluginRegistration(schemaVersion))
 	case pluginabi.MethodAuthIdentifier:
 		return okEnvelope(map[string]string{"identifier": codexProviderKey})
 	case pluginabi.MethodAuthParse:
@@ -212,20 +230,26 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	}
 }
 
-func configure(raw []byte) error {
+func configure(raw []byte) (uint32, error) {
 	baseURL := ""
+	var hostSchema uint32
 	if len(raw) > 0 {
 		var req lifecycleRequest
 		if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
-			return errUnmarshal
+			return 0, errUnmarshal
 		}
+		hostSchema = req.SchemaVersion
 		if len(req.ConfigYAML) > 0 {
 			var cfg pluginConfig
 			if errDecode := yaml.Unmarshal(req.ConfigYAML, &cfg); errDecode != nil {
-				return errDecode
+				return 0, errDecode
 			}
 			baseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 		}
+	}
+	schemaVersion, errSchema := negotiateSchemaVersion(hostSchema)
+	if errSchema != nil {
+		return 0, errSchema
 	}
 	if reason := baseURLProblem(baseURL); reason != "" {
 		// Keep the configured value so the panel and this log agree, but say why
@@ -238,7 +262,7 @@ func configure(raw []byte) error {
 	}
 	value := baseURL
 	configuredBaseURL.Store(&value)
-	return nil
+	return schemaVersion, nil
 }
 
 // baseURLProblem reports why an upstream base URL cannot work, or "" when it is
@@ -284,9 +308,12 @@ func logWarning(message string, fields map[string]any) {
 	}
 }
 
-func pluginRegistration() registration {
+func pluginRegistration(schemaVersion uint32) registration {
+	if schemaVersion == 0 {
+		schemaVersion = pluginabi.SchemaVersion
+	}
 	return registration{
-		SchemaVersion: pluginabi.SchemaVersion,
+		SchemaVersion: schemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name:             "Codex OAuth Base URL",
 			Version:          pluginVersion,

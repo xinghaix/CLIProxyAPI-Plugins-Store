@@ -1,5 +1,7 @@
-github.com/router-for-me/CLIProxyAPI/v7 v7.3.9 h1:62R22lxkeImYjo6nUg8BIwc8HW/POUQDE6hJPELzFDg=
-github.com/router-for-me/CLIProxyAPI/v7 v7.3.9/go.mod h1:GGRX8CS3050BThOf8ZCs6DjSUyp/JwEupBnI2jRPVcY=
+github.com/MoeForge/moego v0.1.0-alpha.6 h1:2LS6DA8BJCEyulGDmWO9JtoMJgogiLLI2jGL9ANBe0Y=
+github.com/MoeForge/moego v0.1.0-alpha.6/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
+github.com/router-for-me/CLIProxyAPI/v8 v8.1.35 h1:qWw2i4jhL2PSXaXPE7lP4PxGhflpEt5XbifITgNvnjU=
+github.com/router-for-me/CLIProxyAPI/v8 v8.1.35/go.mod h1:KlnbJiEsRCGsthZx8r4fsF3XA56kkQKa9bGOCX3I+40=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
 gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
