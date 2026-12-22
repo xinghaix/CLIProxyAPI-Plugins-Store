@@ -136,7 +136,7 @@
       "name": "CPA Manager Plus",
       "description": "In-process local Runtime for Manager Plus dashboard, usage, monitoring, Codex quota window keeper, and real Codex/xAI credential health inspection in CPA (local SQLite; no external Manager Server).",
       "author": "xinghaix",
-      "version": "0.5.53",
+      "version": "0.5.54",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cpa-manager-plus/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
@@ -153,44 +153,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_linux_amd64.zip",
-            "sha256": "cafc31dc82eaf54657d83b3b96ee89b93469bd97a1f7105e05fb02b2708c7a2f",
-            "size": 8619952
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_linux_amd64.zip",
+            "sha256": "df08c094f95330afc00331cbbe1182b150c4be0942a071ae24c286dc6e62a0fc",
+            "size": 8629600
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_linux_arm64.zip",
-            "sha256": "dd8a7e54f2e655af502c5d5be59bccc78a60557ce4c73be1a27ba0294359b41d",
-            "size": 7912688
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_linux_arm64.zip",
+            "sha256": "67aa644a808a1b5d252a53260f1014de31fa728a9363e6df6511c9fbf577aa8d",
+            "size": 7920542
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_darwin_amd64.zip",
-            "sha256": "396b2a007a17a8ac692bfc7ac71980de7b34588326ca460a97f2ec71f8f543c4",
-            "size": 4818160
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_darwin_amd64.zip",
+            "sha256": "1273badb9abedd2f25373181a4e9be31aba5308ab21d425b3085b192c6a6171e",
+            "size": 4825711
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_darwin_arm64.zip",
-            "sha256": "81f8ebcc29208d03fb88fce27a9ab6dd49d8bed398c0eaf246dc44fb6fe70f74",
-            "size": 4529084
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_darwin_arm64.zip",
+            "sha256": "4e6aa2832678e8ce26ccc37752b2951a76ac7d28439f5c123f28cdcc22c12ddc",
+            "size": 4535150
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_windows_amd64.zip",
-            "sha256": "fe9c526128760c9f0a143b0f780d78e19797354ecbd604a3027d9c4c7e250f44",
-            "size": 8438211
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_windows_amd64.zip",
+            "sha256": "a4071a039ced16c5fd8c883bb66102a928e7635b1c518aec563e32ded59ad24f",
+            "size": 8446644
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_windows_arm64.zip",
-            "sha256": "6244496a3e45a933b95f52560527c77377df90950fedf3b99b077eb1bd4616db",
-            "size": 7726140
+            "url": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/releases/download/cpa-manager-plus-v0.5.54/cpa-manager-plus_0.5.54_windows_arm64.zip",
+            "sha256": "ccacc80c6eb0fe940c94b9cd33d39c18d247a43ac127bce3156e39e08bafe452",
+            "size": 7734072
           }
         ]
       }
