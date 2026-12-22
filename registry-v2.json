@@ -264,7 +264,7 @@
       "name": "Codex OAuth Base URL",
       "description": "Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream.",
       "author": "xinghaix",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/codex-oauth-base-url",
       "logo": "",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/codex-oauth-base-url",
@@ -282,44 +282,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_linux_amd64.zip",
-            "sha256": "b16f59b6f1b8cdcaedc97dfa35b35de0c994631e31eb41fabb35dadcf86367af",
-            "size": 4123188
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_linux_amd64.zip",
+            "sha256": "ccd14cbb14374820f8a4501cf00527fccbbddc6eb9c06f769fe0a62037e2bdb6",
+            "size": 4153987
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_linux_arm64.zip",
-            "sha256": "2c399d681b79a9a23d741e63e0b1ea2ad62d16a49b20d6af623a45198586bfbf",
-            "size": 3733876
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_linux_arm64.zip",
+            "sha256": "66913520542463c8d6ad35dccf0bfc4dc29fe0441f43d9989252de1583f66d2d",
+            "size": 3767930
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_darwin_amd64.zip",
-            "sha256": "d4dced290fee8d0e55a2f9d6a4ed7d39d443e8b9d3160a0be32b79f38cfadb83",
-            "size": 2261062
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_darwin_amd64.zip",
+            "sha256": "e032a16b10de158c392feac32f813412870a99cf581c8622408a199d4688cdbf",
+            "size": 2275627
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_darwin_arm64.zip",
-            "sha256": "39d4691a62053a8e7087bdd8809b915666ce2887c749f0b6039db15c434aedd2",
-            "size": 2086315
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_darwin_arm64.zip",
+            "sha256": "33f2a461d2bc2da3efda1adb461592d38ee2ab423191647d283653ebd6c6b540",
+            "size": 2100490
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_windows_amd64.zip",
-            "sha256": "38f385e72ad09a4b11f88fe98401de07aee8f2e5beab453cdf6db37738cd60cb",
-            "size": 4004109
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_windows_amd64.zip",
+            "sha256": "a5b91542d04d9b05bfa16448cccd1ae881ba62f76633480f2076140a5271c76a",
+            "size": 4031973
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_windows_arm64.zip",
-            "sha256": "22223552d069c903a25a9476d13b8269897411464cfb81476259d1dfdd819d06",
-            "size": 3587865
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.3/codex-oauth-base-url_0.1.3_windows_arm64.zip",
+            "sha256": "e083caceac01cbd7660d48d8666f9cba85e97f2513116b5b1924ffafdb3fce8d",
+            "size": 3616934
           }
         ]
       }

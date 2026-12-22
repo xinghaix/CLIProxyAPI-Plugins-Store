@@ -1,6 +1,0 @@
-22223552d069c903a25a9476d13b8269897411464cfb81476259d1dfdd819d06 *codex-oauth-base-url_0.1.2_windows_arm64.zip
-2c399d681b79a9a23d741e63e0b1ea2ad62d16a49b20d6af623a45198586bfbf  codex-oauth-base-url_0.1.2_linux_arm64.zip
-38f385e72ad09a4b11f88fe98401de07aee8f2e5beab453cdf6db37738cd60cb *codex-oauth-base-url_0.1.2_windows_amd64.zip
-39d4691a62053a8e7087bdd8809b915666ce2887c749f0b6039db15c434aedd2  codex-oauth-base-url_0.1.2_darwin_arm64.zip
-b16f59b6f1b8cdcaedc97dfa35b35de0c994631e31eb41fabb35dadcf86367af  codex-oauth-base-url_0.1.2_linux_amd64.zip
-d4dced290fee8d0e55a2f9d6a4ed7d39d443e8b9d3160a0be32b79f38cfadb83  codex-oauth-base-url_0.1.2_darwin_amd64.zip
