@@ -136,7 +136,7 @@
       "name": "CPA Manager Plus",
       "description": "In-process local Runtime for Manager Plus dashboard, usage, monitoring, Codex quota window keeper, and real Codex/xAI credential health inspection in CPA (local SQLite; no external Manager Server).",
       "author": "xinghaix",
-      "version": "0.5.52",
+      "version": "0.5.53",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cpa-manager-plus/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
@@ -153,44 +153,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_linux_amd64.zip",
-            "sha256": "66af89eae5126f8abbcfe37903d76d917c1c915eb71d2255b99844d7d1bdac2d",
-            "size": 8550313
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_linux_amd64.zip",
+            "sha256": "cafc31dc82eaf54657d83b3b96ee89b93469bd97a1f7105e05fb02b2708c7a2f",
+            "size": 8619952
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_linux_arm64.zip",
-            "sha256": "158c30135253db71d7a5d2bab7ac54b7e6c8bba2507abf8fe6919729363fe2a5",
-            "size": 7842883
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_linux_arm64.zip",
+            "sha256": "dd8a7e54f2e655af502c5d5be59bccc78a60557ce4c73be1a27ba0294359b41d",
+            "size": 7912688
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_darwin_amd64.zip",
-            "sha256": "1ceaf2be609238ec340be4e4cf175c0a6a1260cf36dc4d82088345e90dec1522",
-            "size": 4775988
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_darwin_amd64.zip",
+            "sha256": "396b2a007a17a8ac692bfc7ac71980de7b34588326ca460a97f2ec71f8f543c4",
+            "size": 4818160
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_darwin_arm64.zip",
-            "sha256": "f4b068a1420c440c925e0cb132c48b592343dc47b19e495f686636a4453f774e",
-            "size": 4489844
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_darwin_arm64.zip",
+            "sha256": "81f8ebcc29208d03fb88fce27a9ab6dd49d8bed398c0eaf246dc44fb6fe70f74",
+            "size": 4529084
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_windows_amd64.zip",
-            "sha256": "7f1e6b3ae1f047c0f5478e346a02cf2eb66bd98dc663c2e9876c45413b332370",
-            "size": 8372940
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_windows_amd64.zip",
+            "sha256": "fe9c526128760c9f0a143b0f780d78e19797354ecbd604a3027d9c4c7e250f44",
+            "size": 8438211
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_windows_arm64.zip",
-            "sha256": "f1b087ffd6b74330b3c7435db36be3ad7578588db8e6f3fd688cb0dbc44a32c8",
-            "size": 7663783
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.53/cpa-manager-plus_0.5.53_windows_arm64.zip",
+            "sha256": "6244496a3e45a933b95f52560527c77377df90950fedf3b99b077eb1bd4616db",
+            "size": 7726140
           }
         ]
       }
