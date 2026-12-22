@@ -4,9 +4,9 @@
     {
       "id": "relay-signature-compat",
       "name": "Relay Signature Compat",
-      "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.27.",
+      "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.35.",
       "author": "xinghaix",
-      "version": "0.3.14",
+      "version": "0.3.15",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/relay-signature-compat/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
@@ -26,44 +26,44 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_linux_amd64.zip",
-            "sha256": "8a005512472e5ec0ef816b04bd7d4e85b8e65aeab8bed4e0971fe1123d0b0710",
-            "size": 4692617
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_linux_amd64.zip",
+            "sha256": "939f16d58abef26058c49a1eb6656cd2252bc312dc997a959a338fd046ff99c0",
+            "size": 4711067
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_linux_arm64.zip",
-            "sha256": "8879ae2ec82aae597fca17b70b13539f57bc77f4f23f22232ae20eea82e1aa59",
-            "size": 4252128
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_linux_arm64.zip",
+            "sha256": "ed7a95e716cfc052adf66145f7df0a134de164133817d5c933a5d6e0cb5d8d2e",
+            "size": 4270215
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_darwin_amd64.zip",
-            "sha256": "40e11d471b9c0f032ea97a84bce37146bc11bf760a5b2274b845d16b759c0d52",
-            "size": 2589281
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_darwin_amd64.zip",
+            "sha256": "0372bcf5126242857d56a154ce4df04fdff0d926a2318a85caf2f06cdf8c084a",
+            "size": 2600802
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_darwin_arm64.zip",
-            "sha256": "adc4112900f88fcdef6fe49ed3ac31e1f272bf522380592dd6b9ea31a5ac00f1",
-            "size": 2390099
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_darwin_arm64.zip",
+            "sha256": "4754398f622bd39c819b0aafe4e9114dec4d954c44a8452db7a48f46d2eda12d",
+            "size": 2402592
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_windows_amd64.zip",
-            "sha256": "a040d63fe5432e04c8a151d7a5b7de8455dd6e62e7457a556e4f739e4e1d2cdd",
-            "size": 4534685
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_windows_amd64.zip",
+            "sha256": "df0f7e5c8462e89acde6a2c6408ead51af0905ccf77dbce267545acd2d9ab6f3",
+            "size": 4551654
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_windows_arm64.zip",
-            "sha256": "6fa63bd18d5a08aa09e35bb1753bcdc2db4720628a619669edc9e1b5f4fad80e",
-            "size": 4071509
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.15/relay-signature-compat_0.3.15_windows_arm64.zip",
+            "sha256": "3f1a95f081184697114666ce4f2bc0d9cb8218731453df01fa3cfd52cfb3cb93",
+            "size": 4088299
           }
         ]
       }
