@@ -3,9 +3,9 @@
     {
       "id": "relay-signature-compat",
       "name": "Relay Signature Compat",
-      "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.27.",
+      "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.35.",
       "author": "xinghaix",
-      "version": "0.3.14",
+      "version": "0.3.15",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
       "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/relay-signature-compat/assets/logo.svg",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
