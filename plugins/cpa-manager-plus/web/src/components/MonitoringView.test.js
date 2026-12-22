@@ -551,4 +551,159 @@ describe('latest refresh snapshots', () => {
     }, new Map());
     expect(openai.tps).toBe(100);
   });
+
+  it('defaults mobile view to list, supports card toggle, and formats API Key sources with provider + compact endpoint', () => {
+    const storage = new Map();
+    vi.stubGlobal('window', {
+      innerWidth: 390,
+      innerHeight: 844,
+      setInterval,
+      clearInterval,
+      localStorage: {
+        getItem: (k) => storage.get(k) ?? null,
+        setItem: (k, v) => storage.set(k, v),
+      },
+    });
+    app = renderer.createApp({ ...MonitoringView, render: () => null }, { ready: false, proxyCall: vi.fn() });
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }));
+    app.provide(ssrContextKey, {});
+    const state = app.mount({}).$.setupState;
+
+    expect(state.mobileViewMode).toBe('list');
+    state.setMobileViewMode('card');
+    expect(state.mobileViewMode).toBe('card');
+    expect(storage.get('cpa-manager-plus:monitoring-mobile-view')).toBe('card');
+
+    const withBoth = state.buildEventTableRow({
+      auth_type: 'apikey',
+      provider: 'openai-compatibility',
+      provider_name: 'DeepSeek Official',
+      base_url: 'https://api.deepseek.com/v1',
+      source: 'sk-deepseek-prod-12345678',
+      model: 'deepseek-reasoner',
+    }, new Map());
+    expect(withBoth.isOAuth).toBe(false);
+    expect(withBoth.apiKeyDisplay).toMatchObject({
+      primary: 'DeepSeek Official',
+      secondary: 'api.deepseek.com',
+      isKeyFallback: false,
+      showExpand: false,
+    });
+
+    const fallbackKey = state.buildEventTableRow({
+      auth_type: 'apikey',
+      provider: 'claude',
+      source: 'sk-ant-legacy-98765432',
+      model: 'claude-sonnet-4-6',
+    }, new Map());
+    expect(fallbackKey.apiKeyDisplay).toMatchObject({
+      primary: 'sk-••••5432',
+      secondary: '',
+      isKeyFallback: true,
+      showExpand: true,
+    });
+  });
+
+  it('opens shared OAuth quota drawer from events and accounts and hydrates fused Gemini-first capsules', async () => {
+    const proxyCall = vi.fn().mockImplementation(({ path }) => {
+      if (path === '/v0/management/monitoring/oauth-credentials') {
+        return Promise.resolve({
+          time_zone: 'UTC',
+          items: [
+            {
+              rowKey: 'ag-1',
+              authIndex: 'idx-ag-1',
+              authId: 'ag-file.json',
+              fileName: 'ag-file.json',
+              provider: 'antigravity',
+              authType: 'oauth',
+              email: 'ming@gmail.com',
+              planLabel: 'Ultra',
+              quotaWindows: [
+                { id: 'claude-5h', kind: 'antigravity_bucket', groupId: 'claude-and-gpt-models', groupLabel: 'Claude 和 GPT 模型', bucketLabel: '5 小时限额', label: 'Claude 和 GPT 模型 · 5 小时限额', remainingPercent: 0, periodHours: 5, modelScope: 'account' },
+                { id: 'gemini-5h', kind: 'antigravity_bucket', groupId: 'gemini-models', groupLabel: 'Gemini 模型', bucketLabel: '5 小时限额', label: 'Gemini 模型 · 5 小时限额', remainingPercent: 86, periodHours: 5, modelScope: 'account' },
+                { id: 'gemini-7d', kind: 'antigravity_bucket', groupId: 'gemini-models', groupLabel: 'Gemini 模型', bucketLabel: '周限额', label: 'Gemini 模型 · 周限额', remainingPercent: 92, periodHours: 168, modelScope: 'account' },
+              ],
+            },
+          ],
+        });
+      }
+      if (path === '/v0/management/monitoring/account-window-usage') {
+        return Promise.resolve({ items: [] });
+      }
+      if (path === '/v0/management/account-quota-probe') {
+        return Promise.resolve({
+          provider: 'antigravity',
+          planType: 'ultra',
+          quotaWindows: [
+            { id: 'claude-5h', kind: 'antigravity_bucket', groupId: 'claude-and-gpt-models', groupLabel: 'Claude 和 GPT 模型', bucketLabel: '5 小时限额', remainingPercent: 0, periodHours: 5, modelScope: 'account' },
+            { id: 'gemini-5h', kind: 'antigravity_bucket', groupId: 'gemini-models', groupLabel: 'Gemini 模型', bucketLabel: '5 小时限额', remainingPercent: 86, periodHours: 5, modelScope: 'account' },
+          ],
+        });
+      }
+      return Promise.resolve({
+        events: {
+          items: [
+            {
+              id: 1,
+              event_hash: 'ev-ag-1',
+              timestamp_ms: 1766380000000,
+              provider: 'antigravity',
+              auth_provider_snapshot: 'antigravity',
+              auth_type: 'oauth',
+              auth_index: 'idx-ag-1',
+              auth_file_snapshot: 'ag-file.json',
+              source: 'ming@gmail.com',
+              model: 'gemini-3.5-pro',
+            },
+          ],
+        },
+        account_api_key_stats: [
+          {
+            id: 'auth-index::oauth::antigravity::idx-ag-1',
+            auth_provider_snapshot: 'antigravity',
+            auth_type: 'oauth',
+            auth_index: 'idx-ag-1',
+            auth_id: 'ag-file.json',
+            source: 'ming@gmail.com',
+            calls: 12,
+            success_calls: 11,
+            failure_calls: 1,
+            success_rate: 11 / 12,
+            total_tokens: 12000,
+            total_cost: 0.12,
+          },
+        ],
+      });
+    });
+
+    app = renderer.createApp({ ...MonitoringView, render: () => null }, { ready: true, proxyCall });
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }));
+    app.provide(ssrContextKey, {});
+    const state = app.mount({}).$.setupState;
+    await nextTick();
+    await state.loadOAuthInventory();
+    await nextTick();
+
+    const evRow = state.pagedEvents[0];
+    expect(evRow.isOAuth).toBe(true);
+    expect(evRow.quotaCapsule).not.toBeNull();
+    expect(evRow.quotaCapsule.segments.map((s) => `${s.displayLabel} ${s.remainingPercent}%`)).toEqual([
+      'Gemini 5h 86%',
+      '7d 92%',
+    ]);
+    expect(evRow.quotaCapsule.hiddenCount).toBe(1);
+    expect(evRow.quotaCapsule.hiddenTone).toBe('danger');
+
+    await state.openOAuthQuotaDrawer(evRow.raw, { fromEvent: evRow.raw });
+    expect(state.quotaDrawerOpen).toBe(true);
+    expect(state.drawerCredential.provider).toBe('antigravity');
+    expect(state.drawerCredential.planLabel).toBe('Ultra');
+    expect(state.drawerWindowCards.length).toBeGreaterThanOrEqual(2);
+    expect(state.drawerSourceEvent).toEqual(evRow.raw);
+
+    state.openEventFromQuotaDrawer();
+    expect(state.quotaDrawerOpen).toBe(false);
+    expect(state.selectedEvent).toEqual(evRow.raw);
+  });
 });

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -58,7 +59,7 @@ type eventRow struct {
 	ResponseUsageCount                                                                                                                 int64
 	ID                                                                                                                                 int64
 	TimestampMS                                                                                                                        int64
-	Provider, ExecutorType, Model, Alias, ResponseModel, APIKeyHash, AuthID, AuthIndex, AuthType, Source, ReasoningEffort, ServiceTier string
+	Provider, ExecutorType, Model, Alias, ResponseModel, APIKeyHash, AuthID, AuthIndex, AuthType, Source, BaseURL, ReasoningEffort, ServiceTier string
 	InputTokens, OutputTokens, ReasoningTokens, CachedTokens, CacheReadTokens, CacheCreationTokens, TotalTokens                        int64
 	LatencyMS, TTFTMS                                                                                                                  sql.NullInt64
 	Failed                                                                                                                             int
@@ -211,7 +212,7 @@ func matchesStatus(row eventRow, request AnalyticsRequest) bool {
 // internal SQL predicates and bound values. Provider stays raw: callers backfill
 // within their own range before identity/model filtering.
 func (s *Store) enrichedEvents(ctx context.Context, where string, args ...any) ([]eventRow, error) {
-	query := `select response_correlation_key,coalesce(event_hash,''),id,timestamp_ms,coalesce(provider,''),coalesce(executor_type,''),model,coalesce(alias,''),coalesce(response_model,''),coalesce(api_key_hash,''),coalesce(auth_id,''),coalesce(auth_index,''),coalesce(auth_type,''),coalesce(source,''),coalesce(reasoning_effort,''),coalesce(service_tier,''),input_tokens,output_tokens,reasoning_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,total_tokens,latency_ms,ttft_ms,failed,fail_status_code,fail_summary,coalesce(response_headers_json,'') from usage_events where ` + where
+	query := `select response_correlation_key,coalesce(event_hash,''),id,timestamp_ms,coalesce(provider,''),coalesce(executor_type,''),model,coalesce(alias,''),coalesce(response_model,''),coalesce(api_key_hash,''),coalesce(auth_id,''),coalesce(auth_index,''),coalesce(auth_type,''),coalesce(source,''),coalesce(base_url,''),coalesce(reasoning_effort,''),coalesce(service_tier,''),input_tokens,output_tokens,reasoning_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,total_tokens,latency_ms,ttft_ms,failed,fail_status_code,fail_summary,coalesce(response_headers_json,'') from usage_events where ` + where
 	// ponytail: O(N) candidate memory for this range; streaming with a provider
 	// evidence prepass is the upgrade path. Never limit aggregate input rows.
 	// Count matches globally, not only inside the selected time/filter window.
@@ -234,7 +235,7 @@ func (s *Store) enrichedEvents(ctx context.Context, where string, args ...any) (
 	for dbRows.Next() {
 		var row eventRow
 		var correlationKey sql.NullString
-		if err := dbRows.Scan(&correlationKey, &row.EventHash, &row.ID, &row.TimestampMS, &row.Provider, &row.ExecutorType, &row.Model, &row.Alias, &row.ResponseModel, &row.APIKeyHash, &row.AuthID, &row.AuthIndex, &row.AuthType, &row.Source, &row.ReasoningEffort, &row.ServiceTier, &row.InputTokens, &row.OutputTokens, &row.ReasoningTokens, &row.CachedTokens, &row.CacheReadTokens, &row.CacheCreationTokens, &row.TotalTokens, &row.LatencyMS, &row.TTFTMS, &row.Failed, &row.FailStatus, &row.FailSummary, &row.ResponseHeadersJSON, &row.ObservedResponseModel, &row.ResponseObservationPresent, &row.ResponseObservationAmbiguous, &row.ObservedServiceTier, &row.ResponseTierAmbiguous, &row.ResponseUsageCount); err != nil {
+		if err := dbRows.Scan(&correlationKey, &row.EventHash, &row.ID, &row.TimestampMS, &row.Provider, &row.ExecutorType, &row.Model, &row.Alias, &row.ResponseModel, &row.APIKeyHash, &row.AuthID, &row.AuthIndex, &row.AuthType, &row.Source, &row.BaseURL, &row.ReasoningEffort, &row.ServiceTier, &row.InputTokens, &row.OutputTokens, &row.ReasoningTokens, &row.CachedTokens, &row.CacheReadTokens, &row.CacheCreationTokens, &row.TotalTokens, &row.LatencyMS, &row.TTFTMS, &row.Failed, &row.FailStatus, &row.FailSummary, &row.ResponseHeadersJSON, &row.ObservedResponseModel, &row.ResponseObservationPresent, &row.ResponseObservationAmbiguous, &row.ObservedServiceTier, &row.ResponseTierAmbiguous, &row.ResponseUsageCount); err != nil {
 			return nil, err
 		}
 		row.ResponseCorrelationKey = correlationKey.String
@@ -523,7 +524,36 @@ func lookupPrice(prices, lowerPrices map[string]Price, model string) Price {
 
 type accountAPIKeyStats struct {
 	stats
-	Source, APIKey, Provider, AuthType, AuthID, AuthIndex string
+	Source, APIKey, Provider, AuthType, AuthID, AuthIndex, BaseURL string
+}
+
+// SanitizeBaseURL normalizes an upstream base URL for display/storage while
+// stripping any embedded userinfo, query parameters, or fragments.
+func SanitizeBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	candidate := trimmed
+	hasScheme := strings.Contains(candidate, "://")
+	if !hasScheme {
+		candidate = "https://" + candidate
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil || strings.TrimSpace(parsed.Host) == "" {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.TrimSpace(parsed.Host)
+	path := strings.TrimRight(strings.TrimSpace(parsed.Path), "/")
+	out := scheme + "://" + host + path
+	if len(out) > 512 {
+		out = out[:512]
+	}
+	return out
 }
 
 func rowCacheTokens(row eventRow) int64 {
@@ -1092,6 +1122,13 @@ func addAccountAPIKeyStats(group map[string]*accountAPIKeyStats, row eventRow, p
 		if row.AuthIndex != "" {
 			value.AuthIndex = row.AuthIndex
 		}
+		if baseURL := SanitizeBaseURL(row.BaseURL); baseURL != "" {
+			value.BaseURL = baseURL
+		}
+	} else if value.BaseURL == "" {
+		if baseURL := SanitizeBaseURL(row.BaseURL); baseURL != "" {
+			value.BaseURL = baseURL
+		}
 	}
 	value.add(row, price)
 }
@@ -1108,6 +1145,9 @@ func accountAPIKeyStatsRows(group map[string]*accountAPIKeyStats) []map[string]a
 		row["auth_type"] = value.AuthType
 		row["auth_id"] = value.AuthID
 		row["auth_index"] = value.AuthIndex
+		if value.BaseURL != "" {
+			row["base_url"] = value.BaseURL
+		}
 		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1381,6 +1421,7 @@ func eventJSON(row eventRow, price Price) map[string]any {
 		"auth_index":              row.AuthIndex,
 		"auth_file_snapshot":      row.AuthID,
 		"source":                  sourceSnapshot(row),
+		"base_url":                SanitizeBaseURL(row.BaseURL),
 		"reasoning_effort":        row.ReasoningEffort,
 		"service_tier":            row.ServiceTier,
 		"response_service_tier":   dispTier,

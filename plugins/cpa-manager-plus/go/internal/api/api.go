@@ -71,6 +71,7 @@ func Handle(ctx context.Context, runtime *app.Runtime, raw []byte) Response {
 		if err != nil {
 			return errorResponse(err)
 		}
+		runtime.EnrichAnalyticsDisplayMetadata(result)
 		health := runtime.IngestHealth(ctx)
 		result["ingest"] = map[string]any{
 			"collector_enabled":       health["collector_enabled"],

@@ -58,3 +58,86 @@ export function eventApiKeyDisplay(value, expanded) {
   if (!text) return '—';
   return expanded ? text : maskSecretSummary(text);
 }
+
+/**
+ * Formats an upstream base URL into a compact host/domain or ip:port label
+ * (omitting scheme, path, query, fragment, userinfo, and default 80/443 ports).
+ */
+export function formatCompactEndpoint(rawUrl) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^https?:\/\//i.test(text)) {
+    // Allow bare host:port (e.g. localhost:8080 or 127.0.0.1:11434), reject other schemes like javascript:.
+    if (!/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(text)) return '';
+  }
+  try {
+    const withScheme = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const hostname = String(parsed.hostname || '').trim();
+    if (!hostname) return '';
+    const port = String(parsed.port || '').trim();
+    const isDefaultPort = (parsed.protocol === 'http:' && port === '80')
+      || (parsed.protocol === 'https:' && port === '443');
+    return port && !isDefaultPort ? `${hostname}:${port}` : hostname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves the display priority for API Key source rows:
+ * 1. Provider name + compact endpoint (domain or ip:port)
+ * 2. Provider name only
+ * 3. Compact endpoint only
+ * 4. Masked/expanded API key fallback
+ */
+export function resolveApiKeySourceDisplay({
+  providerName = '',
+  baseUrl = '',
+  source = '',
+  authType = '',
+  expanded = false,
+} = {}) {
+  const cleanName = String(providerName || '').trim();
+  const cleanUrl = String(baseUrl || '').trim();
+  const compactHost = formatCompactEndpoint(cleanUrl);
+  const rawSource = String(source || '').trim();
+
+  if (cleanName && compactHost) {
+    return {
+      primary: cleanName,
+      secondary: compactHost,
+      fullTitle: `${cleanName} · ${cleanUrl}`,
+      isKeyFallback: false,
+      showExpand: false,
+    };
+  }
+  if (cleanName) {
+    return {
+      primary: cleanName,
+      secondary: '',
+      fullTitle: cleanName,
+      isKeyFallback: false,
+      showExpand: false,
+    };
+  }
+  if (compactHost) {
+    return {
+      primary: compactHost,
+      secondary: '',
+      fullTitle: cleanUrl || compactHost,
+      isKeyFallback: false,
+      showExpand: false,
+    };
+  }
+  const sensitive = isSensitiveSource(rawSource, authType);
+  const primary = sensitive ? eventApiKeyDisplay(rawSource, expanded) : (rawSource || '—');
+  return {
+    primary,
+    secondary: '',
+    fullTitle: expanded ? (rawSource || '—') : primary,
+    isKeyFallback: true,
+    showExpand: sensitive,
+  };
+}

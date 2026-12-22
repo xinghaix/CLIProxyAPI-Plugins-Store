@@ -70,11 +70,45 @@
         <button v-for="tab in dataTabs" :key="tab.key" :class="['tab', {active: activeDataTab === tab.key}]"
                 @click="activeDataTab = tab.key">{{ tab.label }} <span>{{ tab.count }}</span></button>
       </div>
-      <span v-if="activeMonitorNote" class="monitor-tabs-note">{{ activeMonitorNote }}</span>
+      <div class="monitor-tabs-right">
+        <span v-if="activeMonitorNote" class="monitor-tabs-note">{{ activeMonitorNote }}</span>
+        <div
+          v-if="activeDataTab === 'events' || activeDataTab === 'accounts'"
+          class="mobile-view-toggle"
+          role="group"
+          :aria-label="t('monitoring.mobileView.ariaLabel')"
+        >
+          <button
+            type="button"
+            :class="['mobile-view-btn', { active: mobileViewMode === 'list' }]"
+            :aria-pressed="mobileViewMode === 'list'"
+            @click="setMobileViewMode('list')"
+          >{{ t('monitoring.mobileView.list') }}</button>
+          <button
+            type="button"
+            :class="['mobile-view-btn', { active: mobileViewMode === 'card' }]"
+            :aria-pressed="mobileViewMode === 'card'"
+            @click="setMobileViewMode('card')"
+          >{{ t('monitoring.mobileView.card') }}</button>
+        </div>
+      </div>
     </div>
     <DataCard v-if="activeDataTab === 'events'">
-      <div class="table-wrap monitor-table event-stream-table">
+      <div class="table-wrap monitor-table event-stream-table" :class="{ 'hide-on-mobile-cards': mobileViewMode === 'card' }">
         <table>
+          <colgroup>
+            <col class="col-ev-time" />
+            <col class="col-ev-source" />
+            <col class="col-ev-model" />
+            <col class="col-ev-effort" />
+            <col class="col-ev-status" />
+            <col class="col-ev-rate" />
+            <col class="col-ev-latency" />
+            <col class="col-ev-tps" />
+            <col class="col-ev-usage" />
+            <col class="col-ev-cache" />
+            <col class="col-ev-cost" />
+          </colgroup>
           <thead>
           <tr>
             <th :title="t('monitoring.eventHints.timeHeader')">{{ t('monitoring.eventColumns.time') }}</th>
@@ -97,23 +131,84 @@
               <div>{{ formatTime(row.timestampMs) }}</div>
             </td>
             <td class="event-source-cell" :title="t('monitoring.eventHints.sourceHeader')">
-              <div class="event-source-identity">
-                <strong v-if="row.sourceIsApiKey" class="sensitive-value">
-                  {{ eventApiKeyDisplay(row.sourceName, isEventKeyExpanded(row, 'source')) }}
+              <template v-if="row.isOAuth">
+                <div class="event-source-identity">
+                  <strong v-if="row.sourceIsApiKey" class="sensitive-value">
+                    <span class="source-primary-text" :title="isEventKeyExpanded(row, 'source') ? row.sourceName : eventApiKeyDisplay(row.sourceName, false)">
+                      {{ eventApiKeyDisplay(row.sourceName, isEventKeyExpanded(row, 'source')) }}
+                    </span>
+                    <button
+                      type="button"
+                      class="sensitive-value-toggle"
+                      :aria-expanded="isEventKeyExpanded(row, 'source')"
+                      :aria-label="isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
+                      @click.stop="toggleEventKey(row, 'source')"
+                    >{{ isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+                  </strong>
+                  <strong v-else class="source-primary-text" :title="row.sourceName">{{ row.sourceName }}</strong>
+                </div>
+                <div class="source-meta-line">
+                  <span v-if="row.providerChip.tag" :class="['provider-chip', row.providerChip.chip]">{{ row.providerChip.tag }}</span>
                   <button
+                    v-if="row.quotaCapsule"
                     type="button"
-                    class="sensitive-value-toggle"
-                    :aria-expanded="isEventKeyExpanded(row, 'source')"
-                    :aria-label="isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
-                    @click.stop="toggleEventKey(row, 'source')"
-                  >{{ isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
-                </strong>
-                <strong v-else>{{ row.sourceName }}</strong>
-              </div>
-              <div v-if="row.providerChip.tag" class="provider-cell">
-                <span :class="['provider-chip', row.providerChip.chip]">{{ row.providerChip.tag }}</span>
-                <span v-if="row.providerChip.showName" class="provider-chip-name">{{ row.providerChip.name }}</span>
-              </div>
+                    class="q-fused-capsule"
+                    :class="[row.quotaCapsule.capsuleTone ? `tone-${row.quotaCapsule.capsuleTone}` : '', { 'is-compact': isCompactViewport }]"
+                    :title="`${row.quotaCapsule.tooltip} · ${t('monitoring.quotaDrawer.clickToOpen')}`"
+                    :aria-label="t('monitoring.quotaDrawer.openAria', { name: row.sourceName })"
+                    @click.stop="openOAuthQuotaDrawer(row.raw, { fromEvent: row.raw })"
+                  >
+                    <span
+                      v-for="seg in row.quotaCapsule.segments"
+                      :key="seg.key"
+                      class="q-seg"
+                      :class="seg.tone ? `seg-${seg.tone}` : ''"
+                    >
+                      <span class="q-seg-lbl">{{ seg.displayLabel }}</span>
+                      <span class="q-seg-pct">{{ seg.remainingPercent }}%</span>
+                      <span class="q-seg-bar" aria-hidden="true"><i :style="{ width: `${seg.barWidth}%` }"></i></span>
+                    </span>
+                    <span
+                      v-if="row.quotaCapsule.hiddenCount > 0"
+                      class="q-seg-more"
+                      :class="row.quotaCapsule.hiddenTone ? `more-${row.quotaCapsule.hiddenTone}` : ''"
+                    >+{{ row.quotaCapsule.hiddenCount }}</span>
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="quota-trigger-pill"
+                    :title="t('monitoring.quotaDrawer.clickToProbe')"
+                    :aria-label="t('monitoring.quotaDrawer.openAria', { name: row.sourceName })"
+                    @click.stop="openOAuthQuotaDrawer(row.raw, { fromEvent: row.raw })"
+                  >
+                    <svg class="quota-trigger-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                    </svg>
+                    <span>{{ t('monitoring.quotaDrawer.shortTrigger') }}</span>
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <div class="event-source-identity">
+                  <strong v-if="row.apiKeyDisplay.showExpand" class="sensitive-value">
+                    <span class="source-primary-text is-mono" :title="row.apiKeyDisplay.fullTitle">{{ row.apiKeyDisplay.primary }}</span>
+                    <button
+                      type="button"
+                      class="sensitive-value-toggle"
+                      :aria-expanded="isEventKeyExpanded(row, 'source')"
+                      :aria-label="isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
+                      @click.stop="toggleEventKey(row, 'source')"
+                    >{{ isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+                  </strong>
+                  <strong v-else class="source-primary-text" :class="{ 'is-mono': row.apiKeyDisplay.isKeyFallback }" :title="row.apiKeyDisplay.fullTitle">{{ row.apiKeyDisplay.primary }}</strong>
+                </div>
+                <div v-if="row.providerChip.tag || row.apiKeyDisplay.secondary" class="source-meta-line">
+                  <span v-if="row.providerChip.tag" :class="['provider-chip', row.providerChip.chip]">{{ row.providerChip.tag }}</span>
+                  <span v-if="row.apiKeyDisplay.secondary" class="source-endpoint-text" :title="row.raw.base_url || row.apiKeyDisplay.secondary">{{ row.apiKeyDisplay.secondary }}</span>
+                  <span v-else-if="row.providerChip.showName" class="provider-chip-name">{{ row.providerChip.name }}</span>
+                </div>
+              </template>
             </td>
             <td class="event-model-cell">
               <button
@@ -121,6 +216,7 @@
                 type="button"
                 class="event-model-route"
                 :class="{ 'has-response-mismatch': row.responseModelMismatch }"
+                :title="row.model"
                 :aria-label="row.hints.model"
                 :aria-expanded="modelRouteTooltip.visible && modelRouteTooltip.row?.id === row.id"
                 :aria-describedby="modelRouteTooltip.visible && modelRouteTooltip.row?.id === row.id ? 'event-model-tooltip' : undefined"
@@ -137,7 +233,7 @@
                   </svg>
                 </span>
               </button>
-              <span v-else class="event-model-name">{{ row.model }}</span>
+              <span v-else class="event-model-name" :title="row.model">{{ row.model }}</span>
             </td>
             <td class="event-effort-cell" :title="row.hints.model">
               <div><span class="event-metric-label">{{ t('monitoring.eventMeta.intensityLabel') }}</span> {{ row.intensityDisplay }}</div>
@@ -204,6 +300,95 @@
           </tbody>
         </table>
       </div>
+      <div v-if="mobileViewMode === 'card' && pagedEvents.length" class="mobile-cards-only mobile-event-cards">
+        <article
+          v-for="row in pagedEvents"
+          :key="`card-${row.id}`"
+          class="mobile-event-card clickable"
+          @click="selectedEvent = row.raw"
+        >
+          <div class="mobile-card-head">
+            <div class="mobile-card-identity">
+              <template v-if="row.isOAuth">
+                <strong class="source-primary-text">{{ row.sourceIsApiKey ? eventApiKeyDisplay(row.sourceName, isEventKeyExpanded(row, 'source')) : row.sourceName }}</strong>
+                <button
+                  v-if="row.sourceIsApiKey"
+                  type="button"
+                  class="sensitive-value-toggle"
+                  @click.stop="toggleEventKey(row, 'source')"
+                >{{ isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+              </template>
+              <template v-else>
+                <strong class="source-primary-text" :class="{ 'is-mono': row.apiKeyDisplay.isKeyFallback }" :title="row.apiKeyDisplay.fullTitle">{{ row.apiKeyDisplay.primary }}</strong>
+                <button
+                  v-if="row.apiKeyDisplay.showExpand"
+                  type="button"
+                  class="sensitive-value-toggle"
+                  @click.stop="toggleEventKey(row, 'source')"
+                >{{ isEventKeyExpanded(row, 'source') ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+              </template>
+            </div>
+            <span :class="['event-protocol-tag', row.failed ? 'is-failed' : `is-${row.protocol}`]">
+              {{ row.failed ? t('monitoring.labels.failed') : t('monitoring.labels.success') }}
+              <span v-if="row.httpStatus" class="event-protocol-code">{{ row.httpStatus }}</span>
+            </span>
+          </div>
+          <div class="mobile-card-meta-row">
+            <div class="source-meta-line">
+              <span v-if="row.providerChip.tag" :class="['provider-chip', row.providerChip.chip]">{{ row.providerChip.tag }}</span>
+              <template v-if="row.isOAuth">
+                <button
+                  v-if="row.quotaCapsule"
+                  type="button"
+                  class="q-fused-capsule"
+                  :class="row.quotaCapsule.capsuleTone ? `tone-${row.quotaCapsule.capsuleTone}` : ''"
+                  :title="`${row.quotaCapsule.tooltip} · ${t('monitoring.quotaDrawer.clickToOpen')}`"
+                  @click.stop="openOAuthQuotaDrawer(row.raw, { fromEvent: row.raw })"
+                >
+                  <span
+                    v-for="seg in row.quotaCapsule.segments"
+                    :key="seg.key"
+                    class="q-seg"
+                    :class="seg.tone ? `seg-${seg.tone}` : ''"
+                  >
+                    <span class="q-seg-lbl">{{ seg.displayLabel }}</span>
+                    <span class="q-seg-pct">{{ seg.remainingPercent }}%</span>
+                    <span class="q-seg-bar" aria-hidden="true"><i :style="{ width: `${seg.barWidth}%` }"></i></span>
+                  </span>
+                  <span
+                    v-if="row.quotaCapsule.hiddenCount > 0"
+                    class="q-seg-more"
+                    :class="row.quotaCapsule.hiddenTone ? `more-${row.quotaCapsule.hiddenTone}` : ''"
+                  >+{{ row.quotaCapsule.hiddenCount }}</span>
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="quota-trigger-pill"
+                  @click.stop="openOAuthQuotaDrawer(row.raw, { fromEvent: row.raw })"
+                >
+                  <svg class="quota-trigger-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                  </svg>
+                  <span>{{ t('monitoring.quotaDrawer.shortTrigger') }}</span>
+                </button>
+              </template>
+              <span v-else-if="row.apiKeyDisplay.secondary" class="source-endpoint-text">{{ row.apiKeyDisplay.secondary }}</span>
+            </div>
+            <span class="muted small-text mobile-card-time">{{ formatTime(row.timestampMs) }}</span>
+          </div>
+          <div class="mobile-card-model-row">
+            <strong class="event-model-name" :title="row.model">{{ row.model }}</strong>
+            <span class="muted small-text">{{ row.intensityDisplay }} · {{ row.tierDisplay }}</span>
+          </div>
+          <div class="mobile-card-metrics">
+            <div><span class="muted">{{ t('monitoring.eventColumns.latency') }}</span><strong>{{ fmtSeconds(row.latencyMs) }}</strong></div>
+            <div><span class="muted">{{ t('monitoring.eventColumns.usage') }}</span><strong>{{ fmtCompact(row.totalTokens) }}</strong></div>
+            <div><span class="muted">{{ t('monitoring.eventColumns.tps') }} / {{ t('monitoring.eventColumns.cache') }}</span><strong>{{ row.tps != null ? fmtTps(row.tps) : EMPTY_VALUE }} · {{ fmtCacheHitRate(row.cacheHitRate) }}</strong></div>
+            <div class="mobile-card-metric-right"><span class="muted">{{ t('monitoring.eventColumns.cost') }}</span><strong>{{ row.costText }}</strong></div>
+          </div>
+        </article>
+      </div>
       <div v-if="!pagedEvents.length" class="empty">{{ t('monitoring.empty.events') }}</div>
       <PaginationBar :page="eventPage" :page-size="eventPageSize" :total="eventRows.length"
                      @page="eventPage = $event"/>
@@ -251,8 +436,19 @@
     </DataCard>
 
     <DataCard v-if="activeDataTab === 'accounts'">
-      <div v-if="accountApiKeyRows.length" class="table-wrap monitor-table account-api-key-table">
+      <div v-if="accountApiKeyRows.length" class="table-wrap monitor-table account-api-key-table" :class="{ 'hide-on-mobile-cards': mobileViewMode === 'card' }">
         <table>
+          <colgroup>
+            <col class="col-acc-id" />
+            <col class="col-acc-provider" />
+            <col class="col-acc-calls" />
+            <col class="col-acc-rate" />
+            <col class="col-acc-tokens" />
+            <col class="col-acc-cost" />
+            <col class="col-acc-latency" />
+            <col class="col-acc-last" />
+            <col class="col-acc-actions" />
+          </colgroup>
           <thead>
           <tr>
             <th>{{ t('monitoring.accountColumns.accountApiKey') }}</th>
@@ -269,25 +465,88 @@
           <tbody>
           <tr v-for="row in accountApiKeyRows" :key="row.id" :class="['clickable', { 'selected-row': row.id === selectedAccountId }]"
               @click="selectAccountAPIKey(row)">
-            <td>
-              <strong v-if="isAccountSourceApiKey(row)" class="sensitive-value">
-                {{ eventApiKeyDisplay(accountSource(row), isAccountSourceExpanded(row)) }}
-                <button
-                  type="button"
-                  class="sensitive-value-toggle"
-                  :aria-expanded="isAccountSourceExpanded(row)"
-                  :aria-label="isAccountSourceExpanded(row) ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
-                  @click.stop="toggleAccountSource(row)"
-                >{{ isAccountSourceExpanded(row) ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
-              </strong>
-              <strong v-else>{{ accountSource(row) }}</strong>
+            <td class="account-id-cell">
+              <template v-if="isOAuthAuthType(row.auth_type)">
+                <div class="event-source-identity">
+                  <strong v-if="isAccountSourceApiKey(row)" class="sensitive-value">
+                    <span class="source-primary-text" :title="isAccountSourceExpanded(row) ? accountSource(row) : eventApiKeyDisplay(accountSource(row), false)">
+                      {{ eventApiKeyDisplay(accountSource(row), isAccountSourceExpanded(row)) }}
+                    </span>
+                    <button
+                      type="button"
+                      class="sensitive-value-toggle"
+                      :aria-expanded="isAccountSourceExpanded(row)"
+                      :aria-label="isAccountSourceExpanded(row) ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
+                      @click.stop="toggleAccountSource(row)"
+                    >{{ isAccountSourceExpanded(row) ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+                  </strong>
+                  <strong v-else class="source-primary-text" :title="accountSource(row)">{{ accountSource(row) }}</strong>
+                </div>
+                <div v-if="accountFileName(row)" class="muted small-text account-sub-line" :title="accountFileName(row)">{{ accountFileName(row) }}</div>
+              </template>
+              <template v-else>
+                <div class="event-source-identity">
+                  <strong v-if="accountApiKeyDisplay(row).showExpand" class="sensitive-value">
+                    <span class="source-primary-text is-mono" :title="accountApiKeyDisplay(row).fullTitle">{{ accountApiKeyDisplay(row).primary }}</span>
+                    <button
+                      type="button"
+                      class="sensitive-value-toggle"
+                      :aria-expanded="isAccountSourceExpanded(row)"
+                      :aria-label="isAccountSourceExpanded(row) ? t('monitoring.labels.collapseApiKey') : t('monitoring.labels.expandApiKey')"
+                      @click.stop="toggleAccountSource(row)"
+                    >{{ isAccountSourceExpanded(row) ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}</button>
+                  </strong>
+                  <strong v-else class="source-primary-text" :class="{ 'is-mono': accountApiKeyDisplay(row).isKeyFallback }" :title="accountApiKeyDisplay(row).fullTitle">{{ accountApiKeyDisplay(row).primary }}</strong>
+                </div>
+                <div v-if="accountApiKeyDisplay(row).secondary" class="muted small-text account-sub-line is-mono" :title="row.base_url || accountApiKeyDisplay(row).secondary">{{ accountApiKeyDisplay(row).secondary }}</div>
+              </template>
             </td>
-            <td>
-              <span v-if="accountProviderChip(row).tag" class="provider-cell">
-                <span :class="['provider-chip', accountProviderChip(row).chip]">{{ accountProviderChip(row).tag }}</span>
-                <span v-if="accountProviderChip(row).showName" class="provider-chip-name">{{ accountProviderChip(row).name }}</span>
-              </span>
-              <span v-else>{{ row.auth_provider_snapshot || EMPTY_VALUE }}</span>
+            <td class="account-provider-cell">
+              <div class="source-meta-line source-meta-line-flush">
+                <span v-if="accountProviderChip(row).tag" :class="['provider-chip', accountProviderChip(row).chip]">{{ accountProviderChip(row).tag }}</span>
+                <template v-if="isOAuthAuthType(row.auth_type)">
+                  <button
+                    v-if="accountQuotaCapsule(row)"
+                    type="button"
+                    class="q-fused-capsule"
+                    :class="[accountQuotaCapsule(row).capsuleTone ? `tone-${accountQuotaCapsule(row).capsuleTone}` : '', { 'is-compact': isCompactViewport }]"
+                    :title="`${accountQuotaCapsule(row).tooltip} · ${t('monitoring.quotaDrawer.clickToOpen')}`"
+                    :aria-label="t('monitoring.quotaDrawer.openAria', { name: accountSource(row) })"
+                    @click.stop="openOAuthQuotaDrawer(row)"
+                  >
+                    <span
+                      v-for="seg in accountQuotaCapsule(row).segments"
+                      :key="seg.key"
+                      class="q-seg"
+                      :class="seg.tone ? `seg-${seg.tone}` : ''"
+                    >
+                      <span class="q-seg-lbl">{{ seg.displayLabel }}</span>
+                      <span class="q-seg-pct">{{ seg.remainingPercent }}%</span>
+                      <span class="q-seg-bar" aria-hidden="true"><i :style="{ width: `${seg.barWidth}%` }"></i></span>
+                    </span>
+                    <span
+                      v-if="accountQuotaCapsule(row).hiddenCount > 0"
+                      class="q-seg-more"
+                      :class="accountQuotaCapsule(row).hiddenTone ? `more-${accountQuotaCapsule(row).hiddenTone}` : ''"
+                    >+{{ accountQuotaCapsule(row).hiddenCount }}</span>
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="quota-trigger-pill"
+                    :title="t('monitoring.quotaDrawer.clickToProbe')"
+                    :aria-label="t('monitoring.quotaDrawer.openAria', { name: accountSource(row) })"
+                    @click.stop="openOAuthQuotaDrawer(row)"
+                  >
+                    <svg class="quota-trigger-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                    </svg>
+                    <span>{{ t('monitoring.quotaDrawer.shortTrigger') }}</span>
+                  </button>
+                </template>
+                <span v-else-if="accountProviderChip(row).showName" class="provider-chip-name">{{ accountProviderChip(row).name }}</span>
+                <span v-else-if="!accountProviderChip(row).tag">{{ row.auth_provider_snapshot || EMPTY_VALUE }}</span>
+              </div>
             </td>
             <td>{{ fmtInt(row.calls) }}</td>
             <td><strong :class="successRateClass(row.success_rate)">{{ fmtPct(row.success_rate) }}</strong></td>
@@ -297,124 +556,89 @@
               <small v-if="Number(row.unpriced_calls || 0) > 0" class="cost-aggregate-meta">{{ t('monitoring.costEstimate.unpricedShort', {count: fmtInt(row.unpriced_calls)}) }}</small>
             </td>
             <td>{{ fmtDuration(row.average_latency_ms) }}</td>
-            <td>{{ formatDateTime(row.last_seen_ms) }}</td>
-            <td><button type="button" class="btn btn-xs" @click.stop="filterAccountAPIKey(row)">{{ t('monitoring.labels.filter') }}</button></td>
+            <td class="account-last-cell">{{ formatDateTime(row.last_seen_ms) }}</td>
+            <td class="account-actions-cell">
+              <div class="account-actions-group">
+                <button
+                  v-if="isOAuthAuthType(row.auth_type)"
+                  type="button"
+                  class="quota-trigger-pill"
+                  @click.stop="openOAuthQuotaDrawer(row)"
+                >{{ t('monitoring.quotaDrawer.shortTrigger') }}</button>
+                <button type="button" class="btn btn-xs" @click.stop="filterAccountAPIKey(row)">{{ t('monitoring.labels.filter') }}</button>
+              </div>
+            </td>
           </tr>
           </tbody>
         </table>
       </div>
-      <div v-else class="empty">{{ t('monitoring.empty.accounts') }}</div>
+      <div v-if="mobileViewMode === 'card' && accountApiKeyRows.length" class="mobile-cards-only mobile-account-cards">
+        <article
+          v-for="row in accountApiKeyRows"
+          :key="`acc-card-${row.id}`"
+          class="mobile-event-card clickable"
+          :class="{ 'selected-row': row.id === selectedAccountId }"
+          @click="selectAccountAPIKey(row)"
+        >
+          <div class="mobile-card-head">
+            <div class="mobile-card-identity">
+              <template v-if="isOAuthAuthType(row.auth_type)">
+                <strong class="source-primary-text">{{ isAccountSourceApiKey(row) ? eventApiKeyDisplay(accountSource(row), isAccountSourceExpanded(row)) : accountSource(row) }}</strong>
+                <button v-if="isAccountSourceApiKey(row)" type="button" class="sensitive-value-toggle" @click.stop="toggleAccountSource(row)">
+                  {{ isAccountSourceExpanded(row) ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}
+                </button>
+              </template>
+              <template v-else>
+                <strong class="source-primary-text" :class="{ 'is-mono': accountApiKeyDisplay(row).isKeyFallback }">{{ accountApiKeyDisplay(row).primary }}</strong>
+                <button v-if="accountApiKeyDisplay(row).showExpand" type="button" class="sensitive-value-toggle" @click.stop="toggleAccountSource(row)">
+                  {{ isAccountSourceExpanded(row) ? t('monitoring.labels.collapse') : t('monitoring.labels.expand') }}
+                </button>
+              </template>
+            </div>
+            <button type="button" class="btn btn-xs" @click.stop="filterAccountAPIKey(row)">{{ t('monitoring.labels.filter') }}</button>
+          </div>
+          <div class="mobile-card-meta-row">
+            <div class="source-meta-line">
+              <span v-if="accountProviderChip(row).tag" :class="['provider-chip', accountProviderChip(row).chip]">{{ accountProviderChip(row).tag }}</span>
+              <template v-if="isOAuthAuthType(row.auth_type)">
+                <button
+                  v-if="accountQuotaCapsule(row)"
+                  type="button"
+                  class="q-fused-capsule"
+                  :class="accountQuotaCapsule(row).capsuleTone ? `tone-${accountQuotaCapsule(row).capsuleTone}` : ''"
+                  @click.stop="openOAuthQuotaDrawer(row)"
+                >
+                  <span v-for="seg in accountQuotaCapsule(row).segments" :key="seg.key" class="q-seg" :class="seg.tone ? `seg-${seg.tone}` : ''">
+                    <span class="q-seg-lbl">{{ seg.displayLabel }}</span>
+                    <span class="q-seg-pct">{{ seg.remainingPercent }}%</span>
+                    <span class="q-seg-bar" aria-hidden="true"><i :style="{ width: `${seg.barWidth}%` }"></i></span>
+                  </span>
+                  <span v-if="accountQuotaCapsule(row).hiddenCount > 0" class="q-seg-more" :class="accountQuotaCapsule(row).hiddenTone ? `more-${accountQuotaCapsule(row).hiddenTone}` : ''">+{{ accountQuotaCapsule(row).hiddenCount }}</span>
+                </button>
+                <button v-else type="button" class="quota-trigger-pill" @click.stop="openOAuthQuotaDrawer(row)">
+                  <svg class="quota-trigger-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+                  </svg>
+                  <span>{{ t('monitoring.quotaDrawer.shortTrigger') }}</span>
+                </button>
+              </template>
+              <span v-else-if="accountApiKeyDisplay(row).secondary" class="source-endpoint-text">{{ accountApiKeyDisplay(row).secondary }}</span>
+            </div>
+            <strong :class="successRateClass(row.success_rate)">{{ fmtPct(row.success_rate) }}</strong>
+          </div>
+          <div class="mobile-card-metrics">
+            <div><span class="muted">{{ t('monitoring.accountColumns.requests') }}</span><strong>{{ fmtInt(row.calls) }}</strong></div>
+            <div><span class="muted">{{ t('monitoring.accountColumns.token') }}</span><strong>{{ fmtCompact(row.total_tokens) }}</strong></div>
+            <div><span class="muted">{{ t('monitoring.accountColumns.latency') }}</span><strong>{{ fmtDuration(row.average_latency_ms) }}</strong></div>
+            <div class="mobile-card-metric-right"><span class="muted">{{ t('monitoring.accountColumns.cost') }}</span><strong>{{ aggregateCostText(row) }}</strong></div>
+          </div>
+        </article>
+      </div>
+      <div v-if="!accountApiKeyRows.length" class="empty">{{ t('monitoring.empty.accounts') }}</div>
     </DataCard>
 
-    <div v-if="activeDataTab === 'accounts' && selectedAccount" style="margin-top:16px">
-      <article v-if="isOAuthAuthType(selectedAccount.auth_type)" class="auth-card">
-        <div class="auth-card-head">
-          <div :class="['auth-card-logo', accountProviderChip(selectedAccount).chip || 'is-oauth']">{{ accountProviderChip(selectedAccount).tag.slice(0, 1) || '•' }}</div>
-          <div class="auth-card-title">
-            <div class="auth-card-badges">
-              <span v-if="accountProviderChip(selectedAccount).tag" :class="['provider-chip', accountProviderChip(selectedAccount).chip]">{{ accountProviderChip(selectedAccount).tag }}</span>
-              <span class="auth-type-badge">{{ formatAuthType(accountQuota.authMetadata?.authType || selectedAccount.auth_type) }}</span>
-            </div>
-            <h3>{{ accountQuota.authMetadata?.email || accountSource(selectedAccount) }}</h3>
-            <div class="auth-card-file">{{ accountQuota.fileName || accountQuota.authMetadata?.name || EMPTY_VALUE }}</div>
-          </div>
-          <span :class="['status-chip', accountQuota.disabled ? 'off' : '']">
-            <i></i>{{ accountQuota.disabled ? t('monitoring.authCard.disabled') : t('monitoring.authCard.enabled') }}
-          </span>
-        </div>
-        <div v-if="accountQuota.authMetadata?.statusMessage" class="auth-status-message">
-          {{ accountQuota.authMetadata.statusMessage }}
-        </div>
-        <div class="auth-health">
-          <div class="auth-health-row">
-            <span>{{ t('monitoring.authCard.health') }}</span>
-            <span class="health-counts">
-              <span class="good-text">{{ t('monitoring.authCard.successCount', { count: fmtInt(selectedAccount.success_calls) }) }}</span>
-              <span class="bad-text">{{ t('monitoring.authCard.failureCount', { count: fmtInt(selectedAccount.failure_calls) }) }}</span>
-            </span>
-          </div>
-          <div class="spark" :aria-label="t('monitoring.authCard.health')">
-            <i v-for="(ok, idx) in accountHealthBlocks(selectedAccount)" :key="idx" :class="ok == null ? 'idle' : ok ? 'ok' : 'bad'"></i>
-            <span :class="['spark-rate', successRateClass(selectedAccount.success_rate)]">{{ fmtPct(selectedAccount.success_rate) }}</span>
-          </div>
-        </div>
-        <div class="auth-meta">
-          {{ fmtCompact(selectedAccount.total_tokens) }} tok · {{ aggregateCostText(selectedAccount) }} · {{ fmtDuration(selectedAccount.average_latency_ms) }} · {{ formatDateTime(selectedAccount.last_seen_ms) }}
-        </div>
-        <div class="auth-file-meta">
-          <span v-if="accountQuota.authMetadata?.authIndex" class="auth-file-meta-item"><b>{{ t('monitoring.authCard.authIndex') }}</b> {{ accountQuota.authMetadata.authIndex }}</span>
-          <span v-if="accountQuota.authMetadata?.projectId" class="auth-file-meta-item"><b>{{ t('monitoring.authCard.projectId') }}</b> {{ accountQuota.authMetadata.projectId }}</span>
-          <span v-if="accountQuota.authMetadata?.size" class="auth-file-meta-item"><b>{{ t('monitoring.authCard.fileSize') }}</b> {{ formatBytes(accountQuota.authMetadata.size) }}</span>
-          <span v-if="accountQuota.authMetadata?.modTime" class="auth-file-meta-item"><b>{{ t('monitoring.authCard.modified') }}</b> {{ formatMetadataDate(accountQuota.authMetadata.modTime) }}</span>
-          <span v-if="accountQuota.authMetadata?.priority != null" class="auth-file-meta-item is-priority"><b>{{ t('monitoring.authCard.priority') }}</b> {{ accountQuota.authMetadata.priority }}</span>
-          <span v-if="accountQuota.authMetadata?.weight != null" class="auth-file-meta-item is-weight"><b>{{ t('monitoring.authCard.weight') }}</b> {{ accountQuota.authMetadata.weight }}</span>
-        </div>
-        <div v-if="accountQuota.authMetadata?.note" class="auth-note">
-          <span>{{ t('monitoring.authCard.note') }}</span>{{ accountQuota.authMetadata.note }}
-        </div>
-        <div v-if="hasQuotaSummary" class="auth-plan">
-          <div class="auth-summary-grid">
-            <div v-if="accountQuota.planType" class="auth-summary-item">
-              <span>{{ t('monitoring.authCard.plan') }}</span><b>{{ formatPlanType(accountQuota.planType) }}</b>
-            </div>
-            <div v-if="accountQuota.subscriptionActiveUntil" class="auth-summary-item">
-              <span>{{ t('monitoring.authCard.renewal') }}</span><b>{{ formatMetadataDate(accountQuota.subscriptionActiveUntil) }}</b>
-            </div>
-            <div v-if="accountQuota.resetCreditsAvailableCount != null" class="auth-summary-item">
-              <span>{{ t('monitoring.authCard.resetCredits') }}</span><b>{{ accountQuota.resetCreditsAvailableCount }}</b>
-            </div>
-            <div v-if="accountQuota.extraUsage?.is_enabled" class="auth-summary-item">
-              <span>{{ t('monitoring.authCard.extraUsage') }}</span><b>{{ formatExtraUsage(accountQuota.extraUsage) }}</b>
-            </div>
-          </div>
-          <div v-if="accountQuota.resetCreditsError" class="auth-quota-hint">{{ accountQuota.resetCreditsError }}</div>
-          <div v-if="accountQuota.resetCredits.length" class="reset-credit-list">
-            <span v-for="(credit, index) in accountQuota.resetCredits" :key="credit.id || index">
-              {{ t('monitoring.authCard.resetCreditItem', { index: index + 1, date: formatMetadataDate(credit.expiresAt) }) }}
-            </span>
-          </div>
-          <template v-if="accountQuota.groups.length">
-            <div v-for="group in accountQuota.groups" :key="group.id" class="quota-group">
-              <div class="quota-group-title">{{ group.label }}<span v-if="group.description">{{ group.description }}</span></div>
-              <div v-for="bucket in group.buckets" :key="bucket.id" class="quota-row quota-row-group">
-                <div class="quota-row-header">
-                  <span>{{ bucket.label }}</span>
-                  <div class="quota-meta"><b>{{ Math.round(bucket.remainingPercent) }}%</b><span v-if="bucket.resetAt" class="quota-reset">{{ formatQuotaReset(bucket.resetAt) }}<span v-if="formatQuotaResetRelative(bucket.resetAt)" class="quota-reset-relative"> · {{ formatQuotaResetRelative(bucket.resetAt) }}</span></span></div>
-                </div>
-                <div class="quota-bar" :class="quotaTone(bucket.remainingPercent)"><span :style="{ width: `${bucket.remainingPercent}%` }"></span></div>
-              </div>
-            </div>
-          </template>
-          <template v-else-if="accountQuota.windows.length">
-            <div v-for="window in accountQuota.windows" :key="window.id" class="quota-row">
-              <div class="quota-row-header">
-                <span>{{ quotaWindowLabel(window) }}</span>
-                <div class="quota-meta">
-                  <b v-if="window.hasRemainingPercent">{{ Math.round(window.remainingPercent) }}%</b>
-                  <span v-if="window.usedLabel" class="muted">{{ window.usedLabel }}</span>
-                  <span v-if="window.amountLabel" class="quota-amount">{{ window.amountLabel }}</span>
-                  <span v-if="window.resetText" class="quota-reset">{{ formatQuotaReset(window.resetText) }}<span v-if="formatQuotaResetRelative(window.resetText)" class="quota-reset-relative"> · {{ formatQuotaResetRelative(window.resetText) }}</span></span>
-                </div>
-              </div>
-              <div v-if="window.hasRemainingPercent" class="quota-bar" :class="quotaTone(window.remainingPercent)"><span :style="{ width: `${window.remainingPercent}%` }"></span></div>
-              <div v-if="window.remainingText && !window.hasRemainingPercent" class="muted quota-text">{{ window.remainingText }}</div>
-            </div>
-          </template>
-          <p v-else>{{ accountQuota.message || t('monitoring.authCard.noQuota') }}</p>
-        </div>
-        <div v-else class="auth-plan auth-plan-empty">
-          <div class="auth-plan-kicker">{{ t('monitoring.authCard.quota') }}</div>
-          <p>{{ accountQuota.message || t('monitoring.authCard.noQuota') }}</p>
-        </div>
-        <div class="auth-actions">
-          <button class="btn primary" type="button" :disabled="quotaLoading" @click="queryAccountQuota(selectedAccount, {force: true})">
-            {{ quotaLoading ? t('monitoring.authCard.querying') : t('monitoring.authCard.queryQuota') }}
-          </button>
-          <button class="btn" type="button" @click="filterAccountAPIKey(selectedAccount)">{{ t('monitoring.authCard.filterEvents') }}</button>
-          <button v-if="inspectionTabVisible" class="btn" type="button" @click="emit('open-inspection')">{{ t('monitoring.authCard.openInspection') }}</button>
-        </div>
-      </article>
-      <DataCard v-else :title="t('monitoring.cards.sourceDetail')" :subtitle="accountDetailSubtitle(selectedAccount)">
+    <div v-if="activeDataTab === 'accounts' && selectedAccount && !isOAuthAuthType(selectedAccount.auth_type)" style="margin-top:16px">
+      <DataCard :title="t('monitoring.cards.sourceDetail')" :subtitle="accountDetailSubtitle(selectedAccount)">
         <DetailGrid :items="buildAccountDetail(selectedAccount)"/>
       </DataCard>
     </div>
@@ -444,7 +668,15 @@
             <div><h2 id="monitoring-event-detail-title">{{ t('monitoring.cards.requestDetail') }}</h2>
               <p class="muted">{{ formatDateTime(selectedEvent.timestamp_ms) }} ·
                 {{ selectedEvent.event_hash || selectedEvent.request_id || EMPTY_VALUE }}</p></div>
-            <button type="button" class="btn detail-modal-close" @click="selectedEvent = null">{{ t('common.close') }}</button>
+            <div class="modal-head-actions">
+              <button
+                v-if="isOAuthAuthType(selectedEvent.auth_type)"
+                type="button"
+                class="btn"
+                @click="openQuotaFromSelectedEvent"
+              >{{ t('monitoring.quotaDrawer.openFromEvent') }}</button>
+              <button type="button" class="btn detail-modal-close" @click="selectedEvent = null">{{ t('common.close') }}</button>
+            </div>
           </div>
           <MetricGrid :cards="eventDetailCards"/>
           <div class="detail-grid">
@@ -461,6 +693,33 @@
         </div>
       </div>
     </Teleport>
+
+    <CredentialQuotaDrawer
+      :open="quotaDrawerOpen"
+      :credential="drawerCredential"
+      :history="drawerHistory"
+      :history-from-ms="drawerHistoryFromMs"
+      :history-to-ms="drawerHistoryToMs"
+      :window-cards="drawerWindowCards"
+      :probing="drawerProbing"
+      :action-notice="drawerNotice"
+      :time-zone="analyticsTimeZone"
+      :context-label="drawerContextLabel"
+      :show-open-event="Boolean(drawerSourceEvent)"
+      :health="drawerHealth"
+      :subscription-summary="drawerSubscriptionSummary"
+      :show-filter-action="Boolean(drawerTargetRow)"
+      :show-inspection-action="inspectionTabVisible"
+      :probe-meta-text="drawerProbeMetaText"
+      :format-compact="formatDrawerCompact"
+      :format-percent="formatDrawerPercent"
+      :format-cost-text="formatDrawerCostText"
+      @close="closeQuotaDrawer"
+      @refresh-quota="refreshQuotaDrawer({ force: true })"
+      @filter-events="filterFromQuotaDrawer"
+      @open-inspection="openInspectionFromQuotaDrawer"
+      @open-event="openEventFromQuotaDrawer"
+    />
   </section>
 </template>
 
@@ -468,12 +727,31 @@
 import {computed, defineComponent, h, inject, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import { LIVE_EVENTS_KEY } from '../utils/liveEvents.js';
-import { formatPlanType as formatOAuthPlanType, isProbeFailure } from '../utils/credentialPresentation.js';
+import {
+  formatCompactNumber,
+  formatCredentialCost,
+  formatPlanType as formatOAuthPlanType,
+  formatSuccessRate,
+  formatWindowRange,
+  isProbeFailure,
+  maskEmail,
+  planLabelFrom,
+  probeFailureMessage,
+  resolveAvailability,
+} from '../utils/credentialPresentation.js';
 import DataCard from './DataCard.vue';
 import MetricGrid from './MetricGrid.vue';
-import { eventApiKeyDisplay, isSensitiveSource, maskSecretSummary, shortHash } from '../utils/apiKeyDisplay.js';
+import CredentialQuotaDrawer from './credentials/CredentialQuotaDrawer.vue';
+import {
+  eventApiKeyDisplay,
+  isSensitiveSource,
+  maskSecretSummary,
+  resolveApiKeySourceDisplay,
+  shortHash,
+} from '../utils/apiKeyDisplay.js';
+import { buildFusedQuotaCapsule } from '../utils/quotaPills.js';
 import { isOAuthAuthType, providerChip } from '../utils/providerTag.js';
-import { EMPTY_VALUE, formatDate, formatDateTime, formatInt, formatTime } from '../utils/localeFormat.js';
+import { EMPTY_VALUE, formatCompactDateTime, formatDate, formatDateTime, formatInt, formatTime } from '../utils/localeFormat.js';
 import { computeCacheHitRate, formatCacheHitRate } from '../utils/cacheHitRate.js';
 import { requestProtocol, requestProtocolLabel } from '../utils/requestProtocol.js';
 import { buildUsageIOC, cacheTokenCount } from '../utils/usageBreakdown.js';
@@ -486,6 +764,12 @@ import {
   formatQuotaStatusMessage,
   normalizeQuotaWindows,
 } from '../utils/quotaDisplay.js';
+import {
+  buildAccountWindowUsageTargets,
+  credentialQuotaWindowsFromProbe,
+  normalizeUsageRequestKey,
+  resolveWindowUsagePresentation,
+} from '../utils/quotaWindowRanges.js';
 import { focusInitialIn, trapTabKeydown } from '../utils/focusTrap.js';
 import {
   QUOTA_ERROR_COOLDOWN_MS,
@@ -495,6 +779,9 @@ import {
   quotaCacheKey,
   setQuotaCacheEntry,
 } from '../utils/quotaCache.js';
+
+const MOBILE_VIEW_STORAGE_KEY = 'cpa-manager-plus:monitoring-mobile-view';
+const OAUTH_INVENTORY_TTL_MS = 60_000;
 
 const props = defineProps({
   ready: {type: Boolean, default: false},
@@ -537,9 +824,59 @@ const filters = ref(defaultFilters());
 const failureTooltip = ref({visible: false, row: null, style: {}});
 const modelRouteTooltip = ref({visible: false, row: null, style: {}});
 const quotaNowMs = ref(Date.now());
+const quotaCacheTick = ref(0);
+const mobileViewMode = ref(loadInitialMobileViewMode());
+const isCompactViewport = ref(readIsCompactViewport());
+const oauthInventory = ref([]);
+const analyticsTimeZone = ref('');
+let oauthInventoryFetchedAt = 0;
+let oauthInventoryInflight = null;
+const quotaDrawerOpen = ref(false);
+const drawerTargetRow = ref(null);
+const drawerSourceEvent = ref(null);
+const drawerProbing = ref(false);
+const drawerNotice = ref('');
+const drawerProbeResult = ref(null);
+const drawerProbeFetchedAt = ref(0);
+const drawerWindows = ref([]);
+const drawerUsageByRequestKey = ref(new Map());
+let drawerGeneration = 0;
+let compactMediaQuery = null;
 let failureHideTimer = null;
 let modelRouteHideTimer = null;
 let quotaClockTimer = null;
+
+function loadInitialMobileViewMode() {
+  try {
+    const stored = window?.localStorage?.getItem(MOBILE_VIEW_STORAGE_KEY);
+    if (stored === 'card' || stored === 'list') return stored;
+  } catch {}
+  return 'list';
+}
+
+function setMobileViewMode(mode) {
+  const normalized = mode === 'card' ? 'card' : 'list';
+  mobileViewMode.value = normalized;
+  try {
+    window?.localStorage?.setItem(MOBILE_VIEW_STORAGE_KEY, normalized);
+  } catch {}
+}
+
+function readIsCompactViewport() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-width: 720px)').matches;
+    }
+    if (typeof window !== 'undefined' && Number.isFinite(window.innerWidth)) {
+      return window.innerWidth <= 720;
+    }
+  } catch {}
+  return false;
+}
+
+function handleCompactViewportChange(ev) {
+  isCompactViewport.value = Boolean(ev?.matches);
+}
 
 const dataTabs = computed(() => [
   {key: 'events', label: t('monitoring.tabs.events'), count: eventRows.value.length, note: ''},
@@ -675,7 +1012,7 @@ const eventDetailCards = computed(() => selectedEvent.value ? [
   {label: t('monitoring.labels.latency'), value: fmtMs(selectedEvent.value.latency_ms)},
   {label: t('monitoring.labels.cost'), value: fmtMoney(eventCostAmount(selectedEvent.value)), sub: eventCostMeta(selectedEvent.value)},
 ] : []);
-const eventBaseDetail = computed(() => selectedEvent.value ? decodeDetailObject(pickObject(selectedEvent.value, ['request_id', 'event_hash', 'timestamp_ms', 'model', 'alias', 'requested_model', 'resolved_model', 'response_model', 'host_response_model', 'observed_response_model', 'response_model_source', 'response_model_conflict', 'endpoint', 'method', 'path', 'protocol', 'executor_type', 'auth_index', 'source', 'source_hash', 'api_key_hash', 'account_snapshot', 'auth_label_snapshot', 'auth_provider_snapshot', 'auth_project_id_snapshot', 'input_tokens', 'output_tokens', 'cached_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'cache_input_mode', 'cache_hit_tokens', 'cache_hit_input_tokens', 'cache_hit_rate', 'reasoning_effort', 'service_tier', 'response_service_tier', 'cost_estimate', 'reasoning_tokens', 'total_tokens', 'latency_ms', 'ttft_ms', 'failed', 'fail_status_code', 'fail_summary'])) : {});
+const eventBaseDetail = computed(() => selectedEvent.value ? decodeDetailObject(pickObject(selectedEvent.value, ['request_id', 'event_hash', 'timestamp_ms', 'model', 'alias', 'requested_model', 'resolved_model', 'response_model', 'host_response_model', 'observed_response_model', 'response_model_source', 'response_model_conflict', 'endpoint', 'method', 'path', 'protocol', 'executor_type', 'auth_index', 'source', 'provider_name', 'base_url', 'source_hash', 'api_key_hash', 'account_snapshot', 'auth_label_snapshot', 'auth_provider_snapshot', 'auth_project_id_snapshot', 'input_tokens', 'output_tokens', 'cached_tokens', 'cache_read_tokens', 'cache_creation_tokens', 'cache_input_mode', 'cache_hit_tokens', 'cache_hit_input_tokens', 'cache_hit_rate', 'reasoning_effort', 'service_tier', 'response_service_tier', 'cost_estimate', 'reasoning_tokens', 'total_tokens', 'latency_ms', 'ttft_ms', 'failed', 'fail_status_code', 'fail_summary'])) : {});
 const eventHeaderDetail = computed(() => selectedEvent.value ? decodeDetailObject(pickObject(selectedEvent.value, ['header_quota_recover_at_ms', 'header_quota_used_percent', 'header_quota_plan_type', 'header_error_kind', 'header_error_code', 'header_trace_id'])) : {});
 
 watch(timeRange, () => {
@@ -792,6 +1129,11 @@ function handleDetailEscape(event) {
 onMounted(() => {
   window.addEventListener?.('cpa-manager-plus:open-monitoring', handleExternalOpenMonitoring);
   window.addEventListener?.('keydown', handleDetailEscape);
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    compactMediaQuery = window.matchMedia('(max-width: 720px)');
+    isCompactViewport.value = Boolean(compactMediaQuery.matches);
+    compactMediaQuery.addEventListener?.('change', handleCompactViewportChange);
+  }
   const appliedPending = consumePendingMonitoringFilter();
   quotaClockTimer = window.setInterval(() => {
     quotaNowMs.value = Date.now();
@@ -808,6 +1150,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener?.('cpa-manager-plus:open-monitoring', handleExternalOpenMonitoring);
   window.removeEventListener?.('keydown', handleDetailEscape);
+  compactMediaQuery?.removeEventListener?.('change', handleCompactViewportChange);
+  compactMediaQuery = null;
   if (stopLiveSub) {
     stopLiveSub();
     stopLiveSub = null;
@@ -819,6 +1163,40 @@ onBeforeUnmount(() => {
   if (modelRouteHideTimer) clearTimeout(modelRouteHideTimer);
   if (failureCopyTimer) clearTimeout(failureCopyTimer);
 });
+
+function analyticsHasOAuthRows(analyticsData) {
+  const items = analyticsData?.events?.items;
+  if (Array.isArray(items) && items.some((row) => isOAuthAuthType(row?.auth_type))) return true;
+  const accounts = analyticsData?.account_api_key_stats;
+  if (Array.isArray(accounts) && accounts.some((row) => isOAuthAuthType(row?.auth_type))) return true;
+  return false;
+}
+
+async function loadOAuthInventory({ force = false } = {}) {
+  if (!props.ready || !props.proxyCall) return oauthInventory.value;
+  const now = Date.now();
+  if (!force && oauthInventoryFetchedAt > 0 && now - oauthInventoryFetchedAt < OAUTH_INVENTORY_TTL_MS) {
+    return oauthInventory.value;
+  }
+  if (oauthInventoryInflight) return oauthInventoryInflight;
+  const request = (async () => {
+    try {
+      const resp = await props.proxyCall({ method: 'GET', path: '/v0/management/monitoring/oauth-credentials' });
+      const items = Array.isArray(resp?.items) ? resp.items : [];
+      oauthInventory.value = items.filter((item) => isOAuthAuthType(item?.authType));
+      if (resp?.time_zone) analyticsTimeZone.value = String(resp.time_zone).trim();
+      oauthInventoryFetchedAt = Date.now();
+      quotaCacheTick.value += 1;
+      return oauthInventory.value;
+    } catch {
+      return oauthInventory.value;
+    } finally {
+      if (oauthInventoryInflight === request) oauthInventoryInflight = null;
+    }
+  })();
+  oauthInventoryInflight = request;
+  return request;
+}
 
 async function refresh(force = false) {
   if (!props.ready) return;
@@ -832,7 +1210,13 @@ async function refresh(force = false) {
     if (analyticsData && analyticsData.error) {
       error.value = String(analyticsData.error);
     }
+    if (analyticsData?.time_zone) {
+      analyticsTimeZone.value = String(analyticsData.time_zone).trim();
+    }
     data.value = analyticsData;
+    if (analyticsHasOAuthRows(analyticsData)) {
+      void loadOAuthInventory();
+    }
   } catch (e) {
     if (sequence === refreshSequence) error.value = e.message || String(e);
   } finally {
@@ -945,8 +1329,123 @@ function isAccountSourceApiKey(row) {
 }
 
 function accountDetailSubtitle(row) {
+  if (!row) return EMPTY_VALUE;
+  if (!isOAuthAuthType(row.auth_type)) {
+    const info = accountApiKeyDisplay(row);
+    return info.secondary ? `${info.primary} · ${info.secondary}` : info.primary;
+  }
   const source = accountSource(row);
   return isSensitiveSource(source, row?.auth_type) ? maskSecretSummary(source) : source;
+}
+
+function accountApiKeyDisplay(row) {
+  return resolveApiKeySourceDisplay({
+    providerName: row?.provider_name || '',
+    baseUrl: row?.base_url || '',
+    source: accountSource(row),
+    authType: row?.auth_type || '',
+    expanded: isAccountSourceExpanded(row),
+  });
+}
+
+function accountFileName(row) {
+  const inv = lookupOAuthInventory(row);
+  if (inv?.fileName) return inv.fileName;
+  const authId = String(row?.auth_id || row?.auth_file_snapshot || '').trim();
+  if (authId && authId !== accountSource(row) && !authId.startsWith('auth-index::')) {
+    return authId.split('/').pop() || authId;
+  }
+  return '';
+}
+
+const oauthInventoryIndex = computed(() => {
+  const byIndex = new Map();
+  const byId = new Map();
+  const byFile = new Map();
+  const byEmailProvider = new Map();
+  for (const item of oauthInventory.value) {
+    if (item.authIndex) byIndex.set(String(item.authIndex).trim(), item);
+    if (item.authId) byId.set(String(item.authId).trim(), item);
+    if (item.fileName) {
+      byFile.set(String(item.fileName).trim().toLowerCase(), item);
+    }
+    const prov = String(item.provider || '').trim().toLowerCase();
+    for (const candidate of [item.email, item.displayName, item.source]) {
+      const clean = String(candidate || '').trim().toLowerCase();
+      if (clean && clean !== 'unknown') {
+        const key = `${prov}|${clean}`;
+        if (!byEmailProvider.has(key)) byEmailProvider.set(key, item);
+      }
+    }
+  }
+  return { byIndex, byId, byFile, byEmailProvider };
+});
+
+function lookupOAuthInventory(row) {
+  if (!row) return null;
+  const idx = oauthInventoryIndex.value;
+  const authIndex = String(row.auth_index || row.authIndex || '').trim();
+  if (authIndex && idx.byIndex.has(authIndex)) return idx.byIndex.get(authIndex);
+  const authId = String(row.auth_id || row.authId || row.auth_file_snapshot || '').trim();
+  if (authId && idx.byId.has(authId)) return idx.byId.get(authId);
+  if (authId) {
+    const base = authId.split('/').pop().toLowerCase();
+    if (idx.byFile.has(base)) return idx.byFile.get(base);
+  }
+  const fileName = String(row.file_name || row.fileName || '').trim().toLowerCase();
+  if (fileName && idx.byFile.has(fileName)) return idx.byFile.get(fileName);
+  const prov = String(row.auth_provider_snapshot || row.provider || '').trim().toLowerCase();
+  for (const candidate of [row.source, row.account_snapshot, row.email]) {
+    const clean = String(candidate || '').trim().toLowerCase();
+    if (clean && clean !== 'unknown') {
+      const hit = idx.byEmailProvider.get(`${prov}|${clean}`);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function canonicalQuotaIdentityRow(row, inventoryItem = null) {
+  const inv = inventoryItem || lookupOAuthInventory(row);
+  return {
+    id: row?.id || inv?.rowKey || '',
+    auth_provider_snapshot: row?.auth_provider_snapshot || row?.provider || inv?.provider || '',
+    provider: row?.provider || row?.auth_provider_snapshot || inv?.provider || '',
+    auth_type: row?.auth_type || inv?.authType || 'oauth',
+    auth_id: row?.auth_id || row?.auth_file_snapshot || inv?.authId || '',
+    auth_index: row?.auth_index || inv?.authIndex || '',
+    file_name: row?.file_name || inv?.fileName || '',
+    source: row?.source || inv?.source || inv?.email || '',
+  };
+}
+
+function resolveQuotaWindowsForRow(row) {
+  // Touch reactive tick so probes/inventory updates recompute capsules immediately.
+  void quotaCacheTick.value;
+  if (!row || !isOAuthAuthType(row.auth_type)) return [];
+  const inv = lookupOAuthInventory(row);
+  const keyRow = canonicalQuotaIdentityRow(row, inv);
+  const provider = keyRow.auth_provider_snapshot || keyRow.provider || '';
+  const cached = getQuotaCacheEntry(quotaCacheKey(keyRow), quotaNowMs.value);
+  if (cached?.result && !isProbeFailure(cached.result)) {
+    const wins = credentialQuotaWindowsFromProbe(cached.result, quotaNowMs.value, provider);
+    if (wins.length) return wins;
+  }
+  if (inv?.quotaWindows) {
+    return credentialQuotaWindowsFromProbe(inv, quotaNowMs.value, provider);
+  }
+  return [];
+}
+
+function accountQuotaCapsule(row) {
+  if (!row || !isOAuthAuthType(row.auth_type)) return null;
+  const windows = resolveQuotaWindowsForRow(row);
+  if (!windows.length) return null;
+  const chip = accountProviderChip(row);
+  return buildFusedQuotaCapsule(windows, {
+    providerTag: chip?.tag || '',
+    compactMobile: isCompactViewport.value,
+  });
 }
 
 function isAccountSourceExpanded(row) {
@@ -993,14 +1492,366 @@ function selectAccountAPIKey(row) {
   quotaLoading.value = false;
   accountQuota.value = emptyAccountQuota();
   if (!row || !isOAuthAuthType(row.auth_type)) return;
+  void openOAuthQuotaDrawer(row);
+}
 
-  const key = selectedQuotaKey.value;
+function findMatchingAccountStatsRow(row) {
+  if (!row) return null;
+  const rows = accountApiKeyRows.value || [];
+  if (row.id && rows.some((r) => r.id === row.id)) {
+    return rows.find((r) => r.id === row.id) || null;
+  }
+  return rows.find((r) => sameAccountIdentity(row, r)) || null;
+}
+
+function mergeDrawerUsageResponseItems(nextMap, payloadTargets, items) {
+  const expected = new Map();
+  for (const target of payloadTargets) {
+    expected.set(target.request_key, target);
+    expected.set(normalizeUsageRequestKey(target.request_key), target);
+  }
+  for (const item of Array.isArray(items) ? items : []) {
+    const rawKey = item?.request_key;
+    const normKey = normalizeUsageRequestKey(rawKey);
+    const target = expected.get(rawKey) || expected.get(normKey);
+    if (target && item.from_ms === target.from_ms && item.to_ms === target.to_ms && item.period === target.period) {
+      const canonical = item.request_key === target.request_key ? item : { ...item, request_key: target.request_key };
+      nextMap.set(target.request_key, canonical);
+    }
+  }
+}
+
+async function openOAuthQuotaDrawer(row, { fromEvent = null } = {}) {
+  if (!row || !isOAuthAuthType(row.auth_type)) return;
+  const matchingAccount = findMatchingAccountStatsRow(row);
+  const target = matchingAccount || row;
+  if (matchingAccount?.id) {
+    selectedAccountId.value = matchingAccount.id;
+  }
+  drawerTargetRow.value = target;
+  drawerSourceEvent.value = fromEvent || null;
+  drawerNotice.value = '';
+  drawerUsageByRequestKey.value = new Map();
+  quotaDrawerOpen.value = true;
+
+  // Ensure OAuth inventory metadata is available when opening from Events/Accounts.
+  if (!oauthInventory.value.length && props.ready) {
+    await loadOAuthInventory();
+  }
+  if (!quotaDrawerOpen.value || drawerTargetRow.value !== target) return;
+
+  const inv = lookupOAuthInventory(target);
+  const keyRow = canonicalQuotaIdentityRow(target, inv);
+  const key = quotaCacheKey(keyRow);
+  selectedQuotaKey.value = key;
   const cached = getQuotaCacheEntry(key);
-  if (cached) {
-    applyCachedQuotaResult(key, cached);
+  if (cached?.result) {
+    drawerProbeResult.value = cached.result;
+    drawerProbeFetchedAt.value = cached.fetchedAt || Date.now();
+    applyQuotaResultForDisplay(cached.result);
+    await refreshQuotaDrawer({ force: false });
     return;
   }
-  queryAccountQuota(row);
+  drawerProbeResult.value = null;
+  drawerProbeFetchedAt.value = 0;
+  if (inv?.quotaWindows) {
+    drawerWindows.value = credentialQuotaWindowsFromProbe(inv, Date.now(), keyRow.provider);
+  } else {
+    drawerWindows.value = [];
+  }
+  await refreshQuotaDrawer({ force: false });
+}
+
+async function refreshQuotaDrawer({ force = true } = {}) {
+  const target = drawerTargetRow.value;
+  if (!target || !props.proxyCall) return;
+  const generation = ++drawerGeneration;
+  const isCurrent = () => generation === drawerGeneration && quotaDrawerOpen.value && drawerTargetRow.value === target;
+
+  const inv = lookupOAuthInventory(target);
+  const keyRow = canonicalQuotaIdentityRow(target, inv);
+  const key = quotaCacheKey(keyRow);
+  const rowKey = inv?.rowKey || keyRow.auth_index || keyRow.auth_id || keyRow.file_name || key;
+  drawerProbing.value = true;
+  drawerNotice.value = '';
+  try {
+    let probe = null;
+    let usingInventorySnapshot = false;
+    const cached = !force ? getQuotaCacheEntry(key) : null;
+    if (cached?.result) {
+      probe = cached.result;
+      drawerProbeFetchedAt.value = cached.fetchedAt || Date.now();
+    } else {
+      const invWindows = !force && inv?.quotaWindows
+        ? credentialQuotaWindowsFromProbe(inv, Date.now(), keyRow.provider)
+        : [];
+      const invValid = invWindows.length > 0 && invWindows.every(
+        (w) => !w.stale && !(w.cycleEndMs != null && w.cycleEndMs <= Date.now()) && w.modelScope && w.modelScope !== 'unknown',
+      );
+      if (invValid) {
+        usingInventorySnapshot = true;
+        probe = { quotaWindows: invWindows.map((w) => w.raw || w), planType: inv.planLabel || '' };
+      } else {
+        const response = await getOrCreateQuotaRequest(key, () => fetchQuotaResult(keyRow));
+        const fetchedAt = Date.now();
+        setQuotaCacheEntry(key, response.result, response.cooldownMs, fetchedAt);
+        quotaCacheTick.value += 1;
+        probe = response.result;
+        drawerProbeFetchedAt.value = fetchedAt;
+      }
+    }
+    if (!isCurrent()) return;
+    drawerProbeResult.value = usingInventorySnapshot ? null : probe;
+    if (probe) applyQuotaResultForDisplay(probe);
+    quotaNowMs.value = Date.now();
+    const credForTargets = {
+      rowKey,
+      provider: keyRow.provider,
+      authIndex: keyRow.auth_index,
+      authId: keyRow.auth_id,
+      fileName: keyRow.file_name,
+      displayName: inv?.displayName || accountSource(target),
+      email: inv?.email || '',
+      source: keyRow.source,
+    };
+    const { windows, targets } = buildAccountWindowUsageTargets(credForTargets, probe || {}, quotaNowMs.value);
+    drawerWindows.value = windows;
+    if (!usingInventorySnapshot && isProbeFailure(probe)) {
+      drawerNotice.value = t('monitoring.credentials.refreshFailed', { error: probeFailureMessage(probe) || t('monitoring.authCard.noQuota') });
+    }
+    drawerUsageByRequestKey.value = new Map();
+    const payloadTargets = targets.map(({ definition, ...item }) => item);
+    if (payloadTargets.length) {
+      try {
+        const resp = await props.proxyCall({
+          method: 'POST',
+          path: '/v0/management/monitoring/account-window-usage',
+          body: { windows: payloadTargets },
+        });
+        if (!isCurrent()) return;
+        const next = new Map();
+        mergeDrawerUsageResponseItems(next, payloadTargets, resp?.items);
+        drawerUsageByRequestKey.value = next;
+      } catch (err) {
+        if (isCurrent()) {
+          drawerNotice.value = t('monitoring.credentials.usageFailed', { error: err?.message || String(err) });
+        }
+      }
+    }
+  } catch (err) {
+    if (isCurrent()) {
+      drawerNotice.value = t('monitoring.credentials.refreshFailed', { error: err?.message || String(err) });
+    }
+  } finally {
+    if (isCurrent()) {
+      drawerProbing.value = false;
+    }
+  }
+}
+
+function closeQuotaDrawer() {
+  quotaDrawerOpen.value = false;
+  drawerNotice.value = '';
+}
+
+function filterFromQuotaDrawer() {
+  const target = drawerTargetRow.value;
+  closeQuotaDrawer();
+  if (target) filterAccountAPIKey(target);
+}
+
+function openInspectionFromQuotaDrawer() {
+  closeQuotaDrawer();
+  emit('open-inspection');
+}
+
+function openEventFromQuotaDrawer() {
+  const ev = drawerSourceEvent.value;
+  closeQuotaDrawer();
+  if (ev) selectedEvent.value = ev;
+}
+
+function openQuotaFromSelectedEvent() {
+  const ev = selectedEvent.value;
+  if (!ev || !isOAuthAuthType(ev.auth_type)) return;
+  selectedEvent.value = null;
+  void openOAuthQuotaDrawer(ev, { fromEvent: ev });
+}
+
+const drawerCredential = computed(() => {
+  const target = drawerTargetRow.value;
+  if (!target) return null;
+  const inv = lookupOAuthInventory(target);
+  const probe = drawerProbeResult.value;
+  const meta = probe?.authMetadata || inv?.metadata || {};
+  const provider = String(target.auth_provider_snapshot || target.provider || inv?.provider || meta.provider || '').trim();
+  const authType = String(target.auth_type || inv?.authType || meta.authType || 'oauth').trim();
+  const email = inv?.email || meta.email || (isSensitiveSource(accountSource(target), authType) ? accountSource(target) : '');
+  const displayName = inv?.displayName || email || accountSource(target);
+  const fileName = inv?.fileName || probe?.fileName || meta.name || accountFileName(target);
+  const rowKey = inv?.rowKey || target.auth_index || target.auth_id || fileName || target.id || 'drawer-cred';
+  const baseCred = {
+    rowKey,
+    provider,
+    authType: formatAuthType(authType),
+    providerChip: providerChip(provider, authType),
+    displayName,
+    maskedEmail: email ? maskEmail(email) : (isSensitiveSource(displayName, authType) ? maskSecretSummary(displayName) : displayName),
+    fileName,
+    path: inv?.path || meta.path || fileName,
+    status: inv?.status || probe?.status || meta.status || '',
+    disabled: Boolean(inv?.disabled || probe?.disabled || meta.disabled),
+    unavailable: Boolean(inv?.unavailable || meta.unavailable),
+    statusMessage: formatQuotaStatusMessage(inv?.statusMessage || meta.statusMessage || ''),
+    priority: inv?.priority ?? meta.priority ?? null,
+    weight: inv?.weight ?? meta.weight ?? null,
+    projectId: inv?.projectId || meta.projectId || '',
+    accountId: inv?.accountId || meta.account || '',
+    note: inv?.note || meta.note || '',
+    lastRefresh: inv?.lastRefresh ? formatMetadataDate(inv.lastRefresh) : (meta.lastRefresh ? formatMetadataDate(meta.lastRefresh) : ''),
+    updatedAt: inv?.updatedAt ? formatMetadataDate(inv.updatedAt) : (meta.updatedAt ? formatMetadataDate(meta.updatedAt) : ''),
+    quotaWindows: drawerWindows.value,
+    probe,
+  };
+  const availability = resolveAvailability(baseCred, probe, t);
+  const rawPlan = planLabelFrom(probe, inv || { planType: target.plan_type || target.planType });
+  return {
+    ...baseCred,
+    planLabel: formatOAuthPlanType(rawPlan, provider),
+    availabilityLabel: availability.label,
+    availabilityTone: availability.tone,
+    probeFailed: isProbeFailure(probe),
+  };
+});
+
+const drawerHistory = computed(() => {
+  const target = drawerTargetRow.value;
+  if (!target) return null;
+  const inv = lookupOAuthInventory(target);
+  if (inv?.history && Number(inv.history.requests || 0) > 0) {
+    return inv.history;
+  }
+  const acct = findMatchingAccountStatsRow(target) || target;
+  if (acct && Number(acct.calls || 0) > 0) {
+    return {
+      requests: Number(acct.calls || 0),
+      tokens: Number(acct.total_tokens || 0),
+      cost: Number(acct.total_cost ?? acct.cost ?? 0),
+      successRate: acct.success_rate ?? null,
+      costComplete: acct.cost_complete !== false && !(Number(acct.unpriced_calls || 0) > 0),
+      unpricedCalls: Number(acct.unpriced_calls || 0),
+      lastSeenMs: acct.last_seen_ms ?? null,
+    };
+  }
+  return inv?.history || null;
+});
+
+const drawerHistoryToMs = computed(() => {
+  const target = drawerTargetRow.value;
+  if (!target) return 0;
+  const inv = lookupOAuthInventory(target);
+  if (inv?.history && Number(inv.history.requests || 0) > 0) return quotaNowMs.value;
+  return resolveRange().toMs;
+});
+
+const drawerHistoryFromMs = computed(() => {
+  const target = drawerTargetRow.value;
+  if (!target) return 0;
+  const inv = lookupOAuthInventory(target);
+  if (inv?.history && Number(inv.history.requests || 0) > 0) {
+    return Math.max(1, quotaNowMs.value - 90 * 24 * 3600 * 1000);
+  }
+  return resolveRange().fromMs;
+});
+
+const drawerWindowCards = computed(() => {
+  const cred = drawerCredential.value;
+  if (!cred || !drawerWindows.value.length) return [];
+  const fmt = (ms) => formatCompactDateTime(ms, locale.value, analyticsTimeZone.value || undefined);
+  return drawerWindows.value.map((definition) => {
+    const presentation = resolveWindowUsagePresentation(definition, drawerUsageByRequestKey.value, cred.rowKey, quotaNowMs.value);
+    return {
+      key: definition.key,
+      kind: definition.kind,
+      label: definition.label,
+      groupId: definition.groupId || '',
+      groupLabel: definition.groupLabel || '',
+      bucketLabel: definition.bucketLabel || definition.label,
+      models: Array.isArray(definition.models) ? definition.models : [],
+      remainingPercent: definition.remainingPercent,
+      usedPercent: definition.usedPercent,
+      resetLabel: definition.resetAtMs ? fmt(definition.resetAtMs) : '',
+      previous: presentation.previous,
+      current: presentation.current,
+      forecast: presentation.forecast,
+      previousPeriod: presentation.previousPeriod,
+      previousRangeLabel: formatWindowRange(presentation.previousFromMs, presentation.previousToMs, fmt),
+      currentRangeLabel: formatWindowRange(presentation.currentFromMs, presentation.currentToMs, fmt),
+    };
+  });
+});
+
+const drawerHealth = computed(() => {
+  const target = drawerTargetRow.value;
+  if (!target) return null;
+  const acct = findMatchingAccountStatsRow(target);
+  const blocks = accountHealthBlocks(acct || target);
+  if (!blocks.some((b) => b !== null)) return null;
+  return {
+    blocks,
+    successCalls: Number(acct?.success_calls ?? blocks.filter((b) => b === true).length),
+    failureCalls: Number(acct?.failure_calls ?? blocks.filter((b) => b === false).length),
+    successRate: acct?.success_rate ?? null,
+  };
+});
+
+const drawerSubscriptionSummary = computed(() => {
+  const probe = drawerProbeResult.value;
+  const meta = probe?.quotaMetadata || {};
+  const renewalRaw = probe?.subscriptionActiveUntil || meta.subscriptionActiveUntil || null;
+  const resetCount = probe?.resetCreditsAvailableCount ?? meta.resetCreditsAvailableCount ?? null;
+  const resetErr = probe?.resetCreditsError || meta.resetCreditsError || '';
+  const extra = probe?.extraUsage || meta.extraUsage || null;
+  const renewalLabel = renewalRaw ? formatMetadataDate(renewalRaw) : '';
+  const extraUsageLabel = extra?.is_enabled ? formatExtraUsage(extra) : '';
+  if (!renewalLabel && resetCount == null && !extraUsageLabel && !resetErr) return null;
+  return {
+    renewalLabel,
+    resetCreditsCount: resetCount,
+    resetCreditsError: resetErr,
+    extraUsageLabel,
+  };
+});
+
+const drawerContextLabel = computed(() => {
+  const ev = drawerSourceEvent.value;
+  if (!ev) return '';
+  const timeText = ev.timestamp_ms ? formatTime(ev.timestamp_ms) : '';
+  const modelText = requestedModelName(ev) || ev.model || '';
+  return t('monitoring.quotaDrawer.fromEventContext', {
+    time: timeText || EMPTY_VALUE,
+    model: modelText || EMPTY_VALUE,
+  });
+});
+
+const drawerProbeMetaText = computed(() => {
+  if (drawerProbing.value) return t('monitoring.authCard.querying');
+  if (!drawerProbeFetchedAt.value) return '';
+  const ageSec = Math.max(0, Math.round((quotaNowMs.value - drawerProbeFetchedAt.value) / 1000));
+  if (ageSec < 60) return t('monitoring.quotaDrawer.probedJustNow');
+  return t('monitoring.quotaDrawer.probedMinutesAgo', { minutes: Math.floor(ageSec / 60) });
+});
+
+function formatDrawerCompact(value) {
+  return formatCompactNumber(value);
+}
+
+function formatDrawerPercent(value) {
+  return formatSuccessRate(value);
+}
+
+function formatDrawerCostText(metrics) {
+  return formatCredentialCost(metrics, t('monitoring.costEstimate.estimateUnavailable'));
 }
 
 function accountProviderChip(row) {
@@ -1339,11 +2190,13 @@ async function queryAccountQuota(row, {force = false} = {}) {
   try {
     const response = await getOrCreateQuotaRequest(key, () => fetchQuotaResult(row));
     setQuotaCacheEntry(key, response.result, response.cooldownMs);
+    quotaCacheTick.value += 1;
     if (isSelectedQuotaKey(key)) applyQuotaResultForDisplay(response.result);
     return response.result;
   } catch (error) {
     const result = {actionReason: error.message || String(error), error: error.message || String(error)};
     setQuotaCacheEntry(key, result, QUOTA_ERROR_COOLDOWN_MS);
+    quotaCacheTick.value += 1;
     if (isSelectedQuotaKey(key)) applyQuotaResultForDisplay(result);
     return result;
   } finally {
@@ -1593,15 +2446,37 @@ function buildEventTableRow(row, groupMap) {
   const latencyMs = positiveNumberOrNull(row.latency_ms);
   const outputTokens = Number(row.output_tokens || 0) + (isSeparateReasoningProvider(row) ? Number(row.reasoning_tokens || 0) : 0);
   const sourceName = String(row.source || '').trim() || EMPTY_VALUE;
+  const isOAuth = isOAuthAuthType(row.auth_type);
+  const chip = providerChip(row.auth_provider_snapshot || row.provider, row.auth_type);
+  const expandedSource = expandedEventKeys.value.has(`${eventId}:source`);
+  const apiKeyDisplay = isOAuth
+    ? null
+    : resolveApiKeySourceDisplay({
+        providerName: row.provider_name || '',
+        baseUrl: row.base_url || '',
+        source: sourceName,
+        authType: row.auth_type || '',
+        expanded: expandedSource,
+      });
+  const quotaWindows = isOAuth ? resolveQuotaWindowsForRow(row) : [];
+  const quotaCapsule = isOAuth && quotaWindows.length
+    ? buildFusedQuotaCapsule(quotaWindows, {
+        providerTag: chip?.tag || '',
+        compactMobile: isCompactViewport.value,
+      })
+    : null;
   const resolvedIntensity = String(row.reasoning_effort || '').trim();
   const resolvedTier = String(row.response_service_tier || row.service_tier || '').trim();
   const built = {
     id: eventId,
     raw: row,
+    isOAuth,
     sourceName,
     sourceIsApiKey: isSensitiveSource(sourceName, row.auth_type),
+    apiKeyDisplay,
+    quotaCapsule,
     provider: row.auth_provider_snapshot || row.provider || EMPTY_VALUE,
-    providerChip: providerChip(row.auth_provider_snapshot || row.provider, row.auth_type),
+    providerChip: chip,
     apiKeyHash: row.api_key_hash || EMPTY_VALUE,
     model: requestedModelName(row) || EMPTY_VALUE,
     alias: String(row.alias || '').trim(),
@@ -1908,7 +2783,14 @@ function buildAccountDetail(row) {
   const source = accountSource(row);
   const sensitive = isSensitiveSource(source, row.auth_type);
   const expanded = isAccountSourceExpanded(row);
-  return [
+  const items = [];
+  if (row.provider_name) {
+    items.push({ label: t('monitoring.labels.providerName'), value: row.provider_name, wide: true });
+  }
+  if (row.base_url) {
+    items.push({ label: t('monitoring.labels.baseUrl'), value: row.base_url, wide: true });
+  }
+  items.push(
     {
       label: t('monitoring.labels.source'),
       value: sensitive ? eventApiKeyDisplay(source, expanded) : source,
@@ -1931,7 +2813,8 @@ function buildAccountDetail(row) {
       label: t('monitoring.labels.planType'),
       value: (row.plan_type || row.planType || EMPTY_VALUE)
     },
-  ];
+  );
+  return items;
 }
 
 const PaginationBar = defineComponent({

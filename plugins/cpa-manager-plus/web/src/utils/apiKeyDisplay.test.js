@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   eventApiKeyDisplay,
+  formatCompactEndpoint,
   isSensitiveSource,
   looksLikeApiKey,
   maskApiKey,
   maskSecretSummary,
+  resolveApiKeySourceDisplay,
   shortHash,
 } from './apiKeyDisplay.js';
 
@@ -59,5 +61,65 @@ describe('API Key display helpers', () => {
 
   it('continues shortening API key hashes', () => {
     expect(shortHash('0123456789abcdef')).toBe('0123456…bcdef');
+  });
+
+  it('formats compact endpoints without scheme, path, query, or default ports', () => {
+    expect(formatCompactEndpoint('https://api.deepseek.com/v1/chat')).toBe('api.deepseek.com');
+    expect(formatCompactEndpoint('https://api.deepseek.com:443/v1')).toBe('api.deepseek.com');
+    expect(formatCompactEndpoint('http://10.18.4.22:8080/v1?foo=bar')).toBe('10.18.4.22:8080');
+    expect(formatCompactEndpoint('http://10.18.4.22:80/v1')).toBe('10.18.4.22');
+    expect(formatCompactEndpoint('http://user:pass@192.168.1.5:11434/v1')).toBe('192.168.1.5:11434');
+    expect(formatCompactEndpoint('javascript:alert(1)')).toBe('');
+    expect(formatCompactEndpoint('')).toBe('');
+  });
+
+  it('resolves API key source display in 4-tier priority order', () => {
+    const tier1 = resolveApiKeySourceDisplay({
+      providerName: 'DeepSeek Official',
+      baseUrl: 'https://api.deepseek.com/v1',
+      source: 'sk-deepseek-prod-992841b9',
+      authType: 'apikey',
+    });
+    expect(tier1).toEqual({
+      primary: 'DeepSeek Official',
+      secondary: 'api.deepseek.com',
+      fullTitle: 'DeepSeek Official · https://api.deepseek.com/v1',
+      isKeyFallback: false,
+      showExpand: false,
+    });
+
+    const tier2 = resolveApiKeySourceDisplay({
+      providerName: 'MyRelay',
+      baseUrl: '',
+      source: 'sk-secret-key-12345678',
+      authType: 'apikey',
+    });
+    expect(tier2).toMatchObject({ primary: 'MyRelay', secondary: '', isKeyFallback: false, showExpand: false });
+
+    const tier3 = resolveApiKeySourceDisplay({
+      providerName: '',
+      baseUrl: 'http://192.168.31.100:11434/v1',
+      source: 'sk-ollama-token-002a',
+      authType: 'apikey',
+    });
+    expect(tier3).toMatchObject({ primary: '192.168.31.100:11434', secondary: '', isKeyFallback: false, showExpand: false });
+
+    const tier4Collapsed = resolveApiKeySourceDisplay({
+      providerName: '',
+      baseUrl: '',
+      source: 'sk-example-secret-value',
+      authType: 'apikey',
+      expanded: false,
+    });
+    expect(tier4Collapsed).toMatchObject({ primary: 'sk-••••alue', secondary: '', isKeyFallback: true, showExpand: true });
+
+    const tier4Expanded = resolveApiKeySourceDisplay({
+      providerName: '',
+      baseUrl: '',
+      source: 'sk-example-secret-value',
+      authType: 'apikey',
+      expanded: true,
+    });
+    expect(tier4Expanded).toMatchObject({ primary: 'sk-example-secret-value', isKeyFallback: true, showExpand: true });
   });
 });

@@ -79,3 +79,111 @@ func TestOAuthCredentialEnrichmentAuthTypeIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestEnrichAnalyticsDisplayMetadataAndBaseURLSanitization(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if got := store.SanitizeBaseURL("https://user:secret@api.deepseek.com:443/v1?key=abc#frag"); got != "https://api.deepseek.com:443/v1" {
+		t.Fatalf("SanitizeBaseURL leaked or misformatted: %q", got)
+	}
+	if got := store.SanitizeBaseURL("http://10.18.4.22:8080/v1/"); got != "http://10.18.4.22:8080/v1" {
+		t.Fatalf("SanitizeBaseURL ip:port = %q", got)
+	}
+	if got := store.SanitizeBaseURL("javascript:alert(1)"); got != "" {
+		t.Fatalf("SanitizeBaseURL should reject non-http schemes, got %q", got)
+	}
+
+	r := &Runtime{store: st}
+	r.SetAuthList(func() ([]pluginapi.HostAuthFileEntry, error) {
+		return []pluginapi.HostAuthFileEntry{
+			{
+				AuthIndex:   "idx-ds",
+				ID:          "id-ds",
+				Name:        "openai-compat-0",
+				Provider:    "openai-compatibility",
+				Label:       "DeepSeek Official",
+				BaseURL:     "https://api.deepseek.com/v1?api_key=secret",
+				AccountType: "api_key",
+			},
+			{
+				AuthIndex:   "idx-ollama",
+				ID:          "id-ollama",
+				Name:        "openai-compat-1",
+				Provider:    "openai-compatibility",
+				BaseURL:     "http://192.168.31.100:11434/v1",
+				AccountType: "api_key",
+			},
+			{
+				AuthIndex:   "idx-raw",
+				ID:          "id-raw",
+				Name:        "claude-api-key-0",
+				Provider:    "claude",
+				Label:       "sk-ant-secret-key-1234",
+				AccountType: "api_key",
+			},
+		}, nil
+	})
+
+	now := time.Now().UnixMilli()
+	if _, err := st.InsertEvents(ctx, []store.Event{
+		{Hash: "ev-ds", TimestampMS: now - 3000, Model: "deepseek-reasoner", AuthIndex: "idx-ds", AuthType: "apikey", Provider: "openai-compatibility", Source: "sk-ds-1234", TotalTokens: 100},
+		{Hash: "ev-ollama", TimestampMS: now - 2000, Model: "qwen2.5-coder", AuthIndex: "idx-ollama", AuthType: "apikey", Provider: "openai-compatibility", Source: "sk-ol-1234", BaseURL: "http://192.168.31.100:11434/v1", TotalTokens: 50},
+		{Hash: "ev-raw", TimestampMS: now - 1000, Model: "claude-sonnet-4-6", AuthIndex: "idx-raw", AuthType: "apikey", Provider: "claude", Source: "sk-ant-9999", TotalTokens: 60},
+		{Hash: "ev-custom-deleted", TimestampMS: now, Model: "qwen3-235b", AuthIndex: "idx-gone", AuthType: "apikey", Provider: "openrouter", Source: "sk-or-5555", BaseURL: "https://openrouter.ai/api/v1", TotalTokens: 80},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	analytics, err := st.Analytics(ctx, store.AnalyticsRequest{
+		FromMS:        now - 10_000,
+		ToMS:          now + 10_000,
+		Limit:         20,
+		IncludeFailed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnrichAnalyticsDisplayMetadata(analytics)
+
+	eventsObj := analytics["events"].(map[string]any)
+	items := eventsObj["items"].([]map[string]any)
+	byIdx := map[string]map[string]any{}
+	for _, item := range items {
+		byIdx[item["auth_index"].(string)] = item
+	}
+	if got := byIdx["idx-ds"]["provider_name"]; got != "DeepSeek Official" {
+		t.Fatalf("idx-ds provider_name = %#v, want DeepSeek Official", got)
+	}
+	if got := byIdx["idx-ds"]["base_url"]; got != "https://api.deepseek.com/v1" {
+		t.Fatalf("idx-ds base_url = %#v", got)
+	}
+	if got, _ := byIdx["idx-ollama"]["provider_name"].(string); got != "" {
+		t.Fatalf("idx-ollama provider_name = %q, want empty", got)
+	}
+	if got := byIdx["idx-ollama"]["base_url"]; got != "http://192.168.31.100:11434/v1" {
+		t.Fatalf("idx-ollama base_url = %#v", got)
+	}
+	if got, _ := byIdx["idx-raw"]["provider_name"].(string); got != "" {
+		t.Fatalf("idx-raw should NOT promote sk- secret label or generic builtin provider, got %q", got)
+	}
+	if got := byIdx["idx-gone"]["provider_name"]; got != "openrouter" {
+		t.Fatalf("idx-gone custom provider fallback = %#v, want openrouter", got)
+	}
+
+	acctRows := analytics["account_api_key_stats"].([]map[string]any)
+	acctByIdx := map[string]map[string]any{}
+	for _, row := range acctRows {
+		acctByIdx[row["auth_index"].(string)] = row
+	}
+	if acctByIdx["idx-ds"]["provider_name"] != "DeepSeek Official" || acctByIdx["idx-ds"]["base_url"] != "https://api.deepseek.com/v1" {
+		t.Fatalf("account_api_key_stats idx-ds = %#v", acctByIdx["idx-ds"])
+	}
+	if acctByIdx["idx-ollama"]["base_url"] != "http://192.168.31.100:11434/v1" {
+		t.Fatalf("account_api_key_stats idx-ollama = %#v", acctByIdx["idx-ollama"])
+	}
+}

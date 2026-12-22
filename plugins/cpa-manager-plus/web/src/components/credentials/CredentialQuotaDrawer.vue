@@ -43,6 +43,16 @@
         <button class="btn cred-drawer-close" type="button" @click="$emit('close')">{{ t('common.close') }}</button>
       </div>
 
+      <div v-if="contextLabel" class="cred-drawer-context-bar">
+        <span class="muted small-text cred-drawer-context-text" :title="contextLabel">{{ contextLabel }}</span>
+        <button
+          v-if="showOpenEvent"
+          type="button"
+          class="btn btn-xs cred-drawer-context-btn"
+          @click="$emit('open-event')"
+        >{{ t('monitoring.quotaDrawer.viewEventDetail') }}</button>
+      </div>
+
       <div class="monitor-tabs-list cred-drawer-tabs" role="tablist">
         <button
           v-for="tab in tabs"
@@ -57,6 +67,19 @@
 
       <div v-if="activeTab === 'overview'" class="cred-drawer-body">
         <MetricGrid class="cred-kpi-grid cred-overview-kpi" :cards="overviewCards" />
+        <div v-if="health && Array.isArray(health.blocks) && health.blocks.length" class="cred-overview-section cred-drawer-health">
+          <div class="auth-health-row">
+            <span class="cred-drawer-section-title">{{ t('monitoring.authCard.health') }}</span>
+            <span class="health-counts">
+              <span class="good-text">{{ t('monitoring.authCard.successCount', { count: formatInt(health.successCalls || 0) }) }}</span>
+              <span class="bad-text">{{ t('monitoring.authCard.failureCount', { count: formatInt(health.failureCalls || 0) }) }}</span>
+            </span>
+          </div>
+          <div class="spark" :aria-label="t('monitoring.authCard.health')">
+            <i v-for="(ok, idx) in health.blocks" :key="idx" :class="ok == null ? 'idle' : ok ? 'ok' : 'bad'"></i>
+            <span v-if="health.successRate != null" class="spark-rate">{{ formatPercent(health.successRate) }}</span>
+          </div>
+        </div>
         <div class="cred-overview-section">
           <div class="cred-drawer-section-title">{{ t('monitoring.credentials.drawer.overviewIdentity') }}</div>
           <div class="detail-grid cred-overview-grid">
@@ -98,6 +121,24 @@
           <span v-if="historyRangeLabel" class="muted small-text">{{ historyRangeLabel }}</span>
         </div>
         <MetricGrid class="cred-kpi-grid cred-quota-summary" :cards="historyCards" />
+
+        <div v-if="hasSubscriptionSummary" class="cred-drawer-sub-summary">
+          <div v-if="subscriptionSummary.renewalLabel" class="cred-drawer-sub-item">
+            <span>{{ t('monitoring.authCard.renewal') }}</span>
+            <b>{{ subscriptionSummary.renewalLabel }}</b>
+          </div>
+          <div v-if="subscriptionSummary.resetCreditsCount != null" class="cred-drawer-sub-item">
+            <span>{{ t('monitoring.authCard.resetCredits') }}</span>
+            <b>{{ subscriptionSummary.resetCreditsCount }}</b>
+          </div>
+          <div v-if="subscriptionSummary.extraUsageLabel" class="cred-drawer-sub-item">
+            <span>{{ t('monitoring.authCard.extraUsage') }}</span>
+            <b>{{ subscriptionSummary.extraUsageLabel }}</b>
+          </div>
+          <div v-if="subscriptionSummary.resetCreditsError" class="cred-drawer-sub-hint muted small-text">
+            {{ subscriptionSummary.resetCreditsError }}
+          </div>
+        </div>
 
         <div class="cred-drawer-section-head">
           <div class="cred-drawer-section-title">{{ t('monitoring.credentials.drawer.standardQuota') }}</div>
@@ -192,9 +233,26 @@
       <div v-if="actionNotice" class="notice error cred-drawer-notice" role="alert" aria-live="assertive">{{ actionNotice }}</div>
 
       <div class="cred-drawer-footer">
-        <button class="btn primary" type="button" :disabled="probing" @click="$emit('refresh-quota')">
-          {{ probing ? t('monitoring.authCard.querying') : t('monitoring.credentials.drawer.refreshQuota') }}
-        </button>
+        <div v-if="showFilterAction || showInspectionAction" class="cred-drawer-footer-left">
+          <button
+            v-if="showFilterAction"
+            class="btn"
+            type="button"
+            @click="$emit('filter-events')"
+          >{{ t('monitoring.authCard.filterEvents') }}</button>
+          <button
+            v-if="showInspectionAction"
+            class="btn"
+            type="button"
+            @click="$emit('open-inspection')"
+          >{{ t('monitoring.authCard.openInspection') }}</button>
+        </div>
+        <div class="cred-drawer-footer-right">
+          <span v-if="probeMetaText" class="muted small-text cred-drawer-probe-meta">{{ probeMetaText }}</span>
+          <button class="btn primary" type="button" :disabled="probing" @click="$emit('refresh-quota')">
+            {{ probing ? t('monitoring.authCard.querying') : t('monitoring.credentials.drawer.refreshQuota') }}
+          </button>
+        </div>
       </div>
     </aside>
   </div>
@@ -220,12 +278,19 @@ const props = defineProps({
   actionNotice: { type: String, default: '' },
   initialTab: { type: String, default: 'quota' },
   timeZone: { type: String, default: '' },
+  contextLabel: { type: String, default: '' },
+  showOpenEvent: { type: Boolean, default: false },
+  health: { type: Object, default: null },
+  subscriptionSummary: { type: Object, default: null },
+  showFilterAction: { type: Boolean, default: false },
+  showInspectionAction: { type: Boolean, default: false },
+  probeMetaText: { type: String, default: '' },
   formatCompact: { type: Function, required: true },
   formatPercent: { type: Function, required: true },
   formatCostText: { type: Function, required: true },
 });
 
-const emit = defineEmits(['close', 'refresh-quota']);
+const emit = defineEmits(['close', 'refresh-quota', 'filter-events', 'open-inspection', 'open-event']);
 
 const { t, locale } = useI18n();
 const activeTab = ref('quota');
@@ -382,6 +447,12 @@ const historyCards = computed(() => [
   },
 ]);
 
+const hasSubscriptionSummary = computed(() => {
+  const s = props.subscriptionSummary;
+  if (!s) return false;
+  return Boolean(s.renewalLabel || s.resetCreditsCount != null || s.extraUsageLabel || s.resetCreditsError);
+});
+
 const windowGroups = computed(() => {
   const cards = Array.isArray(props.windowCards) ? props.windowCards : [];
   const hasBuckets = cards.some((c) => Boolean(c?.groupLabel));
@@ -406,6 +477,11 @@ const windowGroups = computed(() => {
       group.models = card.models;
     }
     group.cards.push(card);
+  }
+  // Keep Gemini model group first when multiple groups exist.
+  const isGeminiGroup = (g) => `${g.key} ${g.groupLabel}`.toLowerCase().includes('gemini');
+  if (groups.length > 1 && groups.some(isGeminiGroup) && groups.some((g) => !isGeminiGroup(g))) {
+    return [...groups.filter(isGeminiGroup), ...groups.filter((g) => !isGeminiGroup(g))];
   }
   return groups;
 });

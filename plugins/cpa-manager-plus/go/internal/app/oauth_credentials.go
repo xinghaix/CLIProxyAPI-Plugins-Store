@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/store"
 )
 
@@ -28,6 +30,7 @@ type OAuthCredential struct {
 	Weight         *int                          `json:"weight,omitempty"`
 	Source         string                        `json:"source,omitempty"`
 	Label          string                        `json:"label,omitempty"`
+	BaseURL        string                        `json:"baseUrl,omitempty"`
 	ProjectID      string                        `json:"projectId,omitempty"`
 	ModTime        string                        `json:"modTime,omitempty"`
 	CreatedAt      string                        `json:"createdAt,omitempty"`
@@ -91,6 +94,7 @@ func (r *Runtime) ListOAuthCredentials(ctx context.Context, includeAPIKeys bool)
 			Weight:        meta.Weight,
 			Source:        meta.Source,
 			Label:         meta.Label,
+			BaseURL:       store.SanitizeBaseURL(auth.BaseURL),
 			ProjectID:     meta.ProjectID,
 			ModTime:       meta.ModTime,
 			CreatedAt:     meta.CreatedAt,
@@ -148,4 +152,173 @@ func (r *Runtime) ListOAuthCredentials(ctx context.Context, includeAPIKeys bool)
 // scheduling (and monitoring analytics buckets) when the client omits one.
 func (r *Runtime) AnalyticsTimeZone() string {
 	return strings.TrimSpace(r.CodexInspectionSettings().Schedule.TimeZone)
+}
+
+// AuthDisplayMetadata holds non-secret display metadata (provider display name
+// and sanitized upstream base URL) for enriching Monitoring analytics rows.
+type AuthDisplayMetadata struct {
+	ProviderName string
+	BaseURL      string
+	Label        string
+}
+
+func looksLikeAPIKeySecret(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{"sk-", "sk_", "aiza", "gsk_", "xai-", "ant-", "rk-", "pk-"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.Contains(trimmed, "****") || strings.Contains(trimmed, "••••") || strings.Contains(trimmed, "...") {
+		return true
+	}
+	return false
+}
+
+func isGenericBuiltinProvider(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "unknown", "api", "apikey", "api_key", "api-key", "oauth", "oauth2",
+		"openai-compatibility", "openai-compat", "openai_compat", "openai",
+		"claude", "anthropic", "codex", "gemini", "gemini-cli", "vertex", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveAPIKeyProviderDisplayName(auth pluginapi.HostAuthFileEntry) string {
+	for _, candidate := range []string{auth.Label, auth.AccountID} {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed != "" && !looksLikeAPIKeySecret(trimmed) && !strings.EqualFold(trimmed, "unknown") {
+			return trimmed
+		}
+	}
+	provider := strings.TrimSpace(auth.Provider)
+	if provider != "" && !looksLikeAPIKeySecret(provider) && !isGenericBuiltinProvider(provider) {
+		return provider
+	}
+	return ""
+}
+
+// EnrichAnalyticsDisplayMetadata attaches provider_name and sanitized base_url
+// from host auth metadata to analytics events and account_api_key_stats rows so
+// historical API-key rows also display provider name and upstream endpoint.
+func (r *Runtime) EnrichAnalyticsDisplayMetadata(result map[string]any) {
+	if r == nil || result == nil {
+		return
+	}
+	r.mu.Lock()
+	list := r.authList
+	r.mu.Unlock()
+	if list == nil {
+		return
+	}
+	auths, err := list()
+	if err != nil || len(auths) == 0 {
+		return
+	}
+	byIndex := make(map[string]AuthDisplayMetadata, len(auths))
+	byID := make(map[string]AuthDisplayMetadata, len(auths))
+	byName := make(map[string]AuthDisplayMetadata, len(auths))
+	for _, auth := range auths {
+		authType := inspectionAuthType(auth)
+		meta := AuthDisplayMetadata{
+			BaseURL: store.SanitizeBaseURL(auth.BaseURL),
+			Label:   strings.TrimSpace(auth.Label),
+		}
+		if authType == "apikey" {
+			meta.ProviderName = resolveAPIKeyProviderDisplayName(auth)
+		} else if meta.Label != "" && !looksLikeAPIKeySecret(meta.Label) {
+			meta.ProviderName = meta.Label
+		}
+		if meta.ProviderName == "" && meta.BaseURL == "" {
+			continue
+		}
+		if key := strings.TrimSpace(auth.AuthIndex); key != "" {
+			byIndex[key] = meta
+		}
+		if key := strings.TrimSpace(auth.ID); key != "" {
+			byID[key] = meta
+		}
+		if key := strings.TrimSpace(auth.Name); key != "" {
+			byName[key] = meta
+			if base := filepath.Base(key); base != "" && base != "." && base != "/" {
+				if _, exists := byName[base]; !exists {
+					byName[base] = meta
+				}
+			}
+		}
+	}
+	lookup := func(row map[string]any) (AuthDisplayMetadata, bool) {
+		if idx := strings.TrimSpace(fmt.Sprint(row["auth_index"])); idx != "" && idx != "<nil>" {
+			if m, ok := byIndex[idx]; ok {
+				return m, true
+			}
+		}
+		for _, field := range []string{"auth_id", "auth_file_snapshot"} {
+			if val := strings.TrimSpace(fmt.Sprint(row[field])); val != "" && val != "<nil>" {
+				if m, ok := byID[val]; ok {
+					return m, true
+				}
+				if m, ok := byName[val]; ok {
+					return m, true
+				}
+				if base := filepath.Base(val); base != "" && base != "." && base != "/" {
+					if m, ok := byName[base]; ok {
+						return m, true
+					}
+				}
+			}
+		}
+		return AuthDisplayMetadata{}, false
+	}
+	apply := func(rows []map[string]any) {
+		for _, row := range rows {
+			if row == nil {
+				continue
+			}
+			authType := normalizeInspectionAuthType(fmt.Sprint(row["auth_type"]))
+			meta, matched := lookup(row)
+			if matched {
+				if curBase, _ := row["base_url"].(string); strings.TrimSpace(curBase) == "" && meta.BaseURL != "" {
+					row["base_url"] = meta.BaseURL
+				}
+				if curName, _ := row["provider_name"].(string); strings.TrimSpace(curName) == "" && meta.ProviderName != "" {
+					row["provider_name"] = meta.ProviderName
+				}
+			}
+			// Fallback for API-key rows whose custom provider name was recorded on the event
+			// even if the credential was later removed from host auth list.
+			if authType == "apikey" {
+				if curName, _ := row["provider_name"].(string); strings.TrimSpace(curName) == "" {
+					for _, field := range []string{"provider", "auth_provider_snapshot"} {
+						if p, _ := row[field].(string); p != "" && !looksLikeAPIKeySecret(p) && !isGenericBuiltinProvider(p) {
+							row["provider_name"] = strings.TrimSpace(p)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	if eventsObj, ok := result["events"].(map[string]any); ok {
+		if items, ok := eventsObj["items"].([]map[string]any); ok {
+			apply(items)
+		}
+	}
+	if drillObj, ok := result["drilldown_preview"].(map[string]any); ok {
+		if items, ok := drillObj["items"].([]map[string]any); ok {
+			apply(items)
+		}
+	}
+	if acctRows, ok := result["account_api_key_stats"].([]map[string]any); ok {
+		apply(acctRows)
+	}
+	if failRows, ok := result["recent_failures"].([]map[string]any); ok {
+		apply(failRows)
+	}
 }
