@@ -1045,12 +1045,12 @@ func (r *Runtime) inspectionAuthMetadata(ctx context.Context, authIndex string) 
 	if document := r.inspectionAuthDocument(ctx, authIndex); document != nil {
 		return document, nil
 	}
-	response, err := r.callCPA(ctx, http.MethodGet, "/v0/management/auth-files", nil)
+	response, err := r.callCPAPreferV8(ctx, http.MethodGet, "/v8/management/credentials", "/v0/management/auth-files", nil)
 	if err != nil {
 		return nil, err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("CPA auth-files returned HTTP %d", response.StatusCode)
+		return nil, fmt.Errorf("CPA credentials returned HTTP %d", response.StatusCode)
 	}
 	var value any
 	if err := json.Unmarshal(response.Body, &value); err != nil {
@@ -1199,7 +1199,7 @@ func (r *Runtime) callInspectionAPI(ctx context.Context, settings CodexInspectio
 	if err != nil {
 		return inspectionAPIResponse{}, err
 	}
-	response, err := r.callCPA(requestCtx, http.MethodPost, "/v0/management/api-call", body)
+	response, err := r.callCPAPreferV8(requestCtx, http.MethodPost, "/v8/management/requests/api-call", "/v0/management/api-call", body)
 	if err != nil {
 		return inspectionAPIResponse{}, err
 	}
@@ -1228,6 +1228,19 @@ func (r *Runtime) callInspectionAPI(ctx context.Context, settings CodexInspectio
 		bodyText = string(raw)
 	}
 	return inspectionAPIResponse{StatusCode: int(status), Body: bodyValue, BodyText: truncateInspection(bodyText)}, nil
+}
+
+// callCPAPreferV8 invokes a CPA v8 management route first and falls back to the
+// legacy v0 route only when the host does not expose the v8 endpoint (404/405).
+func (r *Runtime) callCPAPreferV8(ctx context.Context, method, v8Route, v0Route string, body []byte) (pricesync.HTTPResponse, error) {
+	response, err := r.callCPA(ctx, method, v8Route, body)
+	if err != nil {
+		return response, err
+	}
+	if v0Route != "" && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed) {
+		return r.callCPA(ctx, method, v0Route, body)
+	}
+	return response, nil
 }
 
 func (r *Runtime) callCPA(ctx context.Context, method, route string, body []byte) (pricesync.HTTPResponse, error) {
@@ -1379,16 +1392,19 @@ func (r *Runtime) executeInspectionAction(ctx context.Context, result store.Insp
 			return fmt.Errorf("automatic recovery requires a healthy credential with matching disable ownership and no auto-ban hold")
 		}
 	}
-	var method, route string
+	var method, v8Route, v0Route string
 	var body []byte
 	switch result.Action {
 	case "delete":
-		method, route = http.MethodDelete, "/v0/management/auth-files?name="+url.QueryEscape(result.FileName)
+		method = http.MethodDelete
+		query := "?name=" + url.QueryEscape(result.FileName)
+		v8Route, v0Route = "/v8/management/credentials"+query, "/v0/management/auth-files"+query
 	case "disable", "enable":
-		method, route = http.MethodPatch, "/v0/management/auth-files/status"
+		method = http.MethodPatch
+		v8Route, v0Route = "/v8/management/credentials/status", "/v0/management/auth-files/status"
 		body, _ = json.Marshal(map[string]any{"name": result.FileName, "auth_index": result.AuthIndex, "disabled": result.Action == "disable"})
 	}
-	response, err := r.callCPA(ctx, method, route, body)
+	response, err := r.callCPAPreferV8(ctx, method, v8Route, v0Route, body)
 	if err != nil {
 		return err
 	}

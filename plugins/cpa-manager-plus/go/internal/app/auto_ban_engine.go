@@ -251,7 +251,8 @@ func (r *Runtime) executeAutoBanStateAction(ctx context.Context, state store.Aut
 		return fmt.Errorf("account has no manageable auth-file")
 	}
 	method := http.MethodPatch
-	route := "/v0/management/auth-files/status"
+	v8Route := "/v8/management/credentials/status"
+	v0Route := "/v0/management/auth-files/status"
 	var body []byte
 	switch action {
 	case store.AutoBanActionDisable, store.AutoBanActionCooldownEnable, "manual_disable":
@@ -260,13 +261,15 @@ func (r *Runtime) executeAutoBanStateAction(ctx context.Context, state store.Aut
 		body, _ = json.Marshal(map[string]any{"name": state.FileName, "auth_index": state.AuthIndex, "disabled": false})
 	case store.AutoBanActionDelete, "manual_delete":
 		method = http.MethodDelete
-		route = "/v0/management/auth-files?name=" + url.QueryEscape(state.FileName)
+		query := "?name=" + url.QueryEscape(state.FileName)
+		v8Route = "/v8/management/credentials" + query
+		v0Route = "/v0/management/auth-files" + query
 	default:
 		return fmt.Errorf("unsupported auto-ban action %q", action)
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, autoBanActionTimeout)
 	defer cancel()
-	response, err := r.callCPA(requestCtx, method, route, body)
+	response, err := r.callCPAPreferV8(requestCtx, method, v8Route, v0Route, body)
 	if err == nil && (response.StatusCode < 200 || response.StatusCode >= 300) {
 		err = fmt.Errorf("CPA auto-ban action returned HTTP %d", response.StatusCode)
 	}

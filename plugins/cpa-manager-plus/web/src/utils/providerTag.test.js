@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chipClass, isCodexOAuth, isOAuthAuthType, providerChip } from './providerTag.js';
+import { chipClass, isCodexOAuth, isOAuthAuthType, providerChip, supportsOAuthQuota } from './providerTag.js';
 
 describe('providerChip', () => {
   it('maps official oauth credential providers', () => {
@@ -65,5 +65,16 @@ describe('providerChip', () => {
     expect(isCodexOAuth({ provider: 'codex', auth_type: 'apikey' })).toBe(false);
     expect(isCodexOAuth({ provider: 'openai', auth_type: 'oauth' })).toBe(false);
     expect(isCodexOAuth(null)).toBe(false);
+  });
+
+  it('excludes vertex and non-oauth credentials from quota display support', () => {
+    expect(supportsOAuthQuota('vertex', 'oauth')).toBe(false);
+    expect(supportsOAuthQuota('vertex', 'oauth2')).toBe(false);
+    expect(supportsOAuthQuota('vertex-gcp', 'oauth')).toBe(false);
+    expect(supportsOAuthQuota('codex', 'oauth')).toBe(true);
+    expect(supportsOAuthQuota('claude', 'oauth')).toBe(true);
+    expect(supportsOAuthQuota('antigravity', 'oauth')).toBe(true);
+    expect(supportsOAuthQuota('xai', 'oauth')).toBe(true);
+    expect(supportsOAuthQuota('codex', 'apikey')).toBe(false);
   });
 });

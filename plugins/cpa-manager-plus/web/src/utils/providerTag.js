@@ -28,6 +28,14 @@ export function isOAuthAuthType(authType) {
   return type === 'oauth' || type === 'oauth2';
 }
 
+export function supportsOAuthQuota(provider, authType) {
+  if (!isOAuthAuthType(authType)) return false;
+  const raw = String(provider || '').trim().toLowerCase();
+  if (raw === 'vertex' || raw.startsWith('vertex-') || raw.startsWith('vertex.')) return false;
+  const chip = providerChip(provider, authType);
+  return chip?.kind !== 'vertex';
+}
+
 export function isCodexOAuth(providerOrRow, authType) {
   if (!providerOrRow) return false;
   let provider = providerOrRow;

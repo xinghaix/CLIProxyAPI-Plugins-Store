@@ -30,7 +30,7 @@ func TestAutoBanUsage429DisablesAndStartsCooldown(t *testing.T) {
 		return []pluginapi.HostAuthFileEntry{{Name: "codex.json", AuthIndex: "codex-1", Provider: "codex", Status: "available"}}, nil
 	})
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, body []byte) (pricesync.HTTPResponse, error) {
-		if method != http.MethodPatch || target != "http://127.0.0.1:8317/v0/management/auth-files/status" || len(body) == 0 {
+		if method != http.MethodPatch || target != "http://127.0.0.1:8317/v8/management/credentials/status" || len(body) == 0 {
 			t.Fatalf("unexpected auto-ban CPA action: %s %s %s", method, target, body)
 		}
 		return pricesync.HTTPResponse{StatusCode: http.StatusOK}, nil

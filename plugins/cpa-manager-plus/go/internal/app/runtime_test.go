@@ -77,7 +77,7 @@ func TestRuntimeEncryptsConnectionAndCallsHostForEnable(t *testing.T) {
 	}
 	called := false
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, headers http.Header, body []byte) (pricesync.HTTPResponse, error) {
-		called = method == http.MethodPatch && strings.Contains(target, "/v0/management/auth-files/status") && headers.Get("Authorization") == "Bearer secret"
+		called = method == http.MethodPatch && strings.Contains(target, "/v8/management/credentials/status") && headers.Get("Authorization") == "Bearer secret"
 		return pricesync.HTTPResponse{StatusCode: http.StatusOK}, nil
 	})
 	if err := runtime.ExecuteCandidate(context.Background(), candidates[0].ID, "enable"); err != nil {
@@ -108,7 +108,7 @@ func TestInspectionUsesHostCredentialList(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, _ []byte) (pricesync.HTTPResponse, error) {
-		if method != http.MethodPost || !strings.Contains(target, "/v0/management/api-call") {
+		if method != http.MethodPost || !strings.Contains(target, "/v8/management/requests/api-call") {
 			t.Fatalf("unexpected inspection request: %s %s", method, target)
 		}
 		return pricesync.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{"status_code":200,"body":{"rate_limit":{"used_percent":10}}}`)}, nil
@@ -142,10 +142,10 @@ func TestInspectionProbesXAIProvider(t *testing.T) {
 		return []pluginapi.HostAuthFileEntry{{Name: "xai.json", AuthIndex: "xai-1", Provider: "xai", Email: "xai@example.test", Status: "available"}}, nil
 	})
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, body []byte) (pricesync.HTTPResponse, error) {
-		if method == http.MethodGet && strings.Contains(target, "/v0/management/auth-files") {
+		if method == http.MethodGet && strings.Contains(target, "/v8/management/credentials") {
 			return pricesync.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`[{"auth_index":"xai-1","auth_kind":"oauth","user_id":"user-1"}]`)}, nil
 		}
-		if method != http.MethodPost || !strings.Contains(target, "/v0/management/api-call") {
+		if method != http.MethodPost || !strings.Contains(target, "/v8/management/requests/api-call") {
 			t.Fatalf("unexpected xAI inspection request: %s %s", method, target)
 		}
 		if !strings.Contains(string(body), "cli-chat-proxy.grok.com") || !strings.Contains(string(body), "x-userid") {
@@ -199,7 +199,7 @@ func TestInspectionProbesXAIAPIKeyWithoutOAuthBilling(t *testing.T) {
 	})
 	calls := []string{}
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, body []byte) (pricesync.HTTPResponse, error) {
-		if method != http.MethodPost || !strings.Contains(target, "/v0/management/api-call") {
+		if method != http.MethodPost || !strings.Contains(target, "/v8/management/requests/api-call") {
 			t.Fatalf("unexpected xAI API-key inspection request: %s %s", method, target)
 		}
 		var payload map[string]any
@@ -265,10 +265,10 @@ func TestInspectionUsesDerivedXAIMonthlyPercentForThreshold(t *testing.T) {
 		return []pluginapi.HostAuthFileEntry{{Name: "xai.json", AuthIndex: "xai-threshold", Provider: "xai", Email: "xai@example.test", Status: "available"}}, nil
 	})
 	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, body []byte) (pricesync.HTTPResponse, error) {
-		if method == http.MethodGet && strings.Contains(target, "/v0/management/auth-files") {
+		if method == http.MethodGet && strings.Contains(target, "/v8/management/credentials") {
 			return pricesync.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`[{"auth_index":"xai-threshold","auth_kind":"oauth","user_id":"user-1"}]`)}, nil
 		}
-		if method != http.MethodPost || !strings.Contains(target, "/v0/management/api-call") {
+		if method != http.MethodPost || !strings.Contains(target, "/v8/management/requests/api-call") {
 			t.Fatalf("unexpected xAI threshold request: %s %s", method, target)
 		}
 		request := string(body)
@@ -355,5 +355,33 @@ func TestCPAConnectionConfigErrorDistinguishesMissingParts(t *testing.T) {
 	}
 	if err := cpaConnectionConfigErrorEN(connection{BaseURL: "http://127.0.0.1:8317"}, do); err == nil || err.Error() != "CPA management key is not configured" {
 		t.Fatalf("EN empty ManagementKey: %v", err)
+	}
+}
+
+func TestCallCPAPreferV8FallsBackToV0OnNotFound(t *testing.T) {
+	runtime, err := New([]byte("data_dir: " + t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if err := runtime.UpdateConnection(context.Background(), "http://127.0.0.1:8317", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	runtime.SetHTTPDo(func(_ context.Context, method, target string, _ http.Header, _ []byte) (pricesync.HTTPResponse, error) {
+		seen = append(seen, method+" "+target)
+		if strings.Contains(target, "/v8/management/") {
+			return pricesync.HTTPResponse{StatusCode: http.StatusNotFound, Body: []byte(`{"error":"not_found"}`)}, nil
+		}
+		return pricesync.HTTPResponse{StatusCode: http.StatusOK, Body: []byte(`{"ok":true}`)}, nil
+	})
+	resp, err := runtime.callCPAPreferV8(context.Background(), http.MethodGet, "/v8/management/credentials", "/v0/management/auth-files", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("fallback response = %+v, err = %v", resp, err)
+	}
+	if len(seen) != 2 ||
+		!strings.HasSuffix(seen[0], "/v8/management/credentials") ||
+		!strings.HasSuffix(seen[1], "/v0/management/auth-files") {
+		t.Fatalf("unexpected call sequence: %#v", seen)
 	}
 }

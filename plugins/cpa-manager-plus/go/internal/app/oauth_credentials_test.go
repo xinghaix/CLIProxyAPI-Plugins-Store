@@ -187,3 +187,71 @@ func TestEnrichAnalyticsDisplayMetadataAndBaseURLSanitization(t *testing.T) {
 		t.Fatalf("account_api_key_stats idx-ollama = %#v", acctByIdx["idx-ollama"])
 	}
 }
+
+func TestBackfillHistoricalBaseURLAndSyntheticAPIKeyLabels(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	r := &Runtime{store: st}
+	r.SetAuthList(func() ([]pluginapi.HostAuthFileEntry, error) {
+		return []pluginapi.HostAuthFileEntry{
+			{
+				AuthIndex:   "idx-claude-synth",
+				ID:          "claude:apikey:1",
+				Name:        "claude:apikey:1",
+				Provider:    "claude",
+				Label:       "claude-apikey",
+				AccountID:   "AnyRouter-Claude",
+				BaseURL:     "https://anyrouter.top",
+				AccountType: "api_key",
+			},
+		}, nil
+	})
+
+	now := time.Now().UnixMilli()
+	if _, err := st.InsertEvents(ctx, []store.Event{
+		// Historical event recorded before base_url/account_id existed (and empty auth_type).
+		{Hash: "ev-old", TimestampMS: now - 120_000, Model: "gemini-4-neon", AuthIndex: "idx-hist", Provider: "claude", Source: "sk-BdP000000000000000000uAB1", TotalTokens: 100},
+		// Newer event for the exact same credential carrying BaseURL and AccountID.
+		{Hash: "ev-new", TimestampMS: now - 10_000, Model: "gemini-4-neon", AuthIndex: "idx-hist", Provider: "claude", Source: "sk-BdP000000000000000000uAB1", BaseURL: "https://anyrouter.top", AccountID: "AnyRouter", TotalTokens: 120},
+		// OpenAI-compatible event with openai-compatible- prefix and empty auth_type, absent from host.auth.list.
+		{Hash: "ev-compat", TimestampMS: now - 5_000, Model: "deepseek-r1", AuthIndex: "idx-compat-missing", Provider: "openai-compatible-deepseek", Source: "sk-ds-9999", BaseURL: "https://api.deepseek.com/v1", TotalTokens: 80},
+		// Event matched to host.auth.list whose synthetic label is "claude-apikey".
+		{Hash: "ev-synth", TimestampMS: now, Model: "claude-sonnet-4-6", AuthIndex: "idx-claude-synth", AuthType: "apikey", Provider: "claude", Source: "sk-ant-synth", TotalTokens: 90},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	analytics, err := st.Analytics(ctx, store.AnalyticsRequest{
+		FromMS:        now - 200_000,
+		ToMS:          now + 10_000,
+		Limit:         20,
+		IncludeFailed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.EnrichAnalyticsDisplayMetadata(analytics)
+
+	items := analytics["events"].(map[string]any)["items"].([]map[string]any)
+	byHash := map[string]map[string]any{}
+	for _, item := range items {
+		byHash[item["event_hash"].(string)] = item
+	}
+	if byHash["ev-old"]["base_url"] != "https://anyrouter.top" {
+		t.Fatalf("historical ev-old should inherit base_url from ev-new, got %#v", byHash["ev-old"]["base_url"])
+	}
+	if byHash["ev-old"]["provider_name"] != "AnyRouter" {
+		t.Fatalf("historical ev-old should inherit account_id -> provider_name, got %#v", byHash["ev-old"]["provider_name"])
+	}
+	if byHash["ev-compat"]["provider_name"] != "deepseek" {
+		t.Fatalf("ev-compat should strip openai-compatible- prefix, got %#v", byHash["ev-compat"]["provider_name"])
+	}
+	if byHash["ev-synth"]["provider_name"] != "AnyRouter-Claude" {
+		t.Fatalf("ev-synth should skip synthetic 'claude-apikey' label and use AccountID, got %#v", byHash["ev-synth"]["provider_name"])
+	}
+}

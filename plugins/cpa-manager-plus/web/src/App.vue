@@ -18,7 +18,7 @@
     </section>
 
     <section class="panel" v-if="activeTab === 'monitoring'">
-      <MonitoringView ref="monitoringView" :ready="!!resolvedCPAKey" :proxy-call="proxyCall" :inspection-tab-visible="showInspectionTab" @open-inspection="openInspectionTab"/>
+      <MonitoringView ref="monitoringView" :ready="!!resolvedCPAKey" :proxy-call="proxyCall" :fetch-host-config="fetchHostConfig" :inspection-tab-visible="showInspectionTab" @open-inspection="openInspectionTab"/>
     </section>
 
     <section class="panel" v-if="activeTab === 'credentials'">
@@ -359,6 +359,29 @@ async function proxyCall(payloadOrMethod, maybePath, maybeQuery, maybeBody) {
   const body = await readJSONResponse(res);
   if (!res.ok) throw new Error(formatError(res.status, body));
   return body;
+}
+
+async function fetchHostConfig() {
+  if (!resolvedCPAKey.value) return null;
+  try {
+    const v8Res = await fetch('/v8/management/config/api-keys', { headers: authHeaders(false) });
+    if (v8Res.ok) {
+      const v8Body = await readJSONResponse(v8Res);
+      if (v8Body && typeof v8Body === 'object') {
+        return { 'api-keys': v8Body };
+      }
+    }
+  } catch {
+    // Fall back to legacy /v0/management/config below.
+  }
+  try {
+    const res = await fetch('/v0/management/config', { headers: authHeaders(false) });
+    if (!res.ok) return null;
+    const body = await readJSONResponse(res);
+    return body && typeof body === 'object' ? body : null;
+  } catch {
+    return null;
+  }
 }
 
 async function checkHealth() {

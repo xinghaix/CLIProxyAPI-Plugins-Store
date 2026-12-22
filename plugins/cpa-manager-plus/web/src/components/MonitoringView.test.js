@@ -706,4 +706,118 @@ describe('latest refresh snapshots', () => {
     expect(state.quotaDrawerOpen).toBe(false);
     expect(state.selectedEvent).toEqual(evRow.raw);
   });
+
+  it('enriches historical API-key rows from host /v0/management/config when base_url and provider_name are absent', async () => {
+    const proxyCall = vi.fn().mockResolvedValue({
+      events: {
+        items: [
+          {
+            id: 10,
+            event_hash: 'ev-hist-claude',
+            timestamp_ms: 1766394484000,
+            provider: 'claude',
+            auth_provider_snapshot: 'claude',
+            auth_type: 'apikey',
+            source: 'sk-BdP000000000000000000uAB1',
+            model: 'gemini-4-neon',
+          },
+          {
+            id: 11,
+            event_hash: 'ev-hist-compat',
+            timestamp_ms: 1766394400000,
+            provider: 'openai-compatible-myrelay',
+            auth_provider_snapshot: 'openai-compatible-myrelay',
+            auth_type: 'apikey',
+            source: 'sk-relay-99887766',
+            model: 'deepseek-r1',
+          },
+        ],
+      },
+      account_api_key_stats: [
+        {
+          id: 'api-1',
+          auth_provider_snapshot: 'claude',
+          auth_type: 'apikey',
+          source: 'sk-BdP000000000000000000uAB1',
+          calls: 215,
+          success_rate: 0.786,
+          total_tokens: 50000,
+        },
+      ],
+    });
+    const fetchHostConfig = vi.fn().mockResolvedValue({
+      'api-keys': {
+        claude: [
+          {
+            name: 'anyrouter-gemini',
+            'base-url': 'https://anyrouter.top',
+            keys: [{ 'api-key': 'sk-BdP000000000000000000uAB1', auth_index: 'idx-claude-1' }],
+          },
+        ],
+        'openai-compatibility': [
+          {
+            name: 'MyRelay',
+            'base-url': 'http://10.18.4.22:8080/v1',
+            keys: [{ 'api-key': 'sk-relay-99887766', auth_index: 'idx-relay-1' }],
+          },
+        ],
+      },
+    });
+
+    app = renderer.createApp({ ...MonitoringView, render: () => null }, { ready: true, proxyCall, fetchHostConfig });
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }));
+    app.provide(ssrContextKey, {});
+    const state = app.mount({}).$.setupState;
+    await nextTick();
+    await state.loadConfigProviderIndex();
+    await nextTick();
+
+    expect(state.pagedEvents[0].apiKeyDisplay).toMatchObject({
+      primary: 'anyrouter-gemini',
+      secondary: 'anyrouter.top',
+      isKeyFallback: false,
+      showExpand: false,
+    });
+    expect(state.pagedEvents[1].apiKeyDisplay).toMatchObject({
+      primary: 'MyRelay',
+      secondary: '10.18.4.22:8080',
+      isKeyFallback: false,
+      showExpand: false,
+    });
+    expect(state.accountApiKeyDisplay(state.accountApiKeyRows[0])).toMatchObject({
+      primary: 'anyrouter-gemini',
+      secondary: 'anyrouter.top',
+    });
+  });
+
+  it('does not show quota trigger or open quota drawer for vertex oauth credentials', async () => {
+    const proxyCall = vi.fn();
+    app = renderer.createApp({ ...MonitoringView, render: () => null }, { ready: false, proxyCall });
+    app.use(createI18n({ legacy: false, locale: 'en', messages: { en } }));
+    app.provide(ssrContextKey, {});
+    const state = app.mount({}).$.setupState;
+
+    const vertexEvent = {
+      event_hash: 'ev-vertex-1',
+      provider: 'vertex',
+      auth_provider_snapshot: 'vertex',
+      auth_type: 'oauth',
+      auth_index: 'idx-vtx-1',
+      source: 'project-5235df2a-3d47-4755-849',
+      model: 'gemini-3.5-pro',
+    };
+    const built = state.buildEventTableRow(vertexEvent, new Map());
+    expect(built.isOAuth).toBe(true);
+    expect(built.supportsQuota).toBe(false);
+    expect(built.quotaCapsule).toBeNull();
+    expect(state.accountSupportsQuota(vertexEvent)).toBe(false);
+
+    await state.openOAuthQuotaDrawer(vertexEvent);
+    expect(state.quotaDrawerOpen).toBe(false);
+    expect(proxyCall).not.toHaveBeenCalled();
+
+    state.selectAccountAPIKey({ id: 'vtx-row-1', ...vertexEvent });
+    expect(state.selectedAccountId).toBe('vtx-row-1');
+    expect(state.quotaDrawerOpen).toBe(false);
+  });
 });

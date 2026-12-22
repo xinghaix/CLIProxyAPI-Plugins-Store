@@ -352,7 +352,7 @@ func (s *Store) ensureUsageEventColumns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, column := range []string{"alias", "response_model", "response_correlation_key", "base_url"} {
+	for _, column := range []string{"alias", "response_model", "response_correlation_key", "base_url", "account_id"} {
 		if existing[column] {
 			continue
 		}

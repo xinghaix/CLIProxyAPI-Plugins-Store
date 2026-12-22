@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildConfigProviderIndex,
   eventApiKeyDisplay,
   formatCompactEndpoint,
   isSensitiveSource,
+  lookupConfigProviderMeta,
   looksLikeApiKey,
   maskApiKey,
   maskSecretSummary,
@@ -121,5 +123,102 @@ describe('API Key display helpers', () => {
       expanded: true,
     });
     expect(tier4Expanded).toMatchObject({ primary: 'sk-example-secret-value', isKeyFallback: true, showExpand: true });
+  });
+
+  it('indexes CPA /v0/management/config API key providers and resolves name/prefix/account-id and base-url', () => {
+    const idx = buildConfigProviderIndex({
+      'claude-api-key': [
+        {
+          'api-key': 'sk-BdP000000000000000000uAB1',
+          'base-url': 'https://anyrouter.top',
+          prefix: 'anyrouter',
+          'auth-index': 'idx-any-1',
+        },
+        {
+          'api-key': 'sk-plain-baseurl-only-1234',
+          'base-url': 'http://10.0.0.8:8080/v1',
+        },
+      ],
+      'openai-compatibility': [
+        {
+          name: 'DeepSeek Official',
+          'base-url': 'https://api.deepseek.com/v1',
+          'api-key-entries': [{ 'api-key': 'sk-ds-key-9999' }],
+        },
+      ],
+    });
+
+    expect(lookupConfigProviderMeta(idx, {
+      provider: 'claude',
+      source: 'sk-BdP000000000000000000uAB1',
+    })).toEqual({ providerName: 'anyrouter', baseUrl: 'https://anyrouter.top' });
+
+    expect(lookupConfigProviderMeta(idx, {
+      auth_index: 'idx-any-1',
+      provider: 'claude',
+      source: 'unknown',
+    })).toEqual({ providerName: 'anyrouter', baseUrl: 'https://anyrouter.top' });
+
+    expect(lookupConfigProviderMeta(idx, {
+      provider: 'claude',
+      source: 'sk-plain-baseurl-only-1234',
+    })).toEqual({ providerName: '', baseUrl: 'http://10.0.0.8:8080/v1' });
+
+    expect(lookupConfigProviderMeta(idx, {
+      provider: 'openai-compatible-deepseek official',
+      source: 'sk-ds-key-9999',
+    })).toEqual({ providerName: 'DeepSeek Official', baseUrl: 'https://api.deepseek.com/v1' });
+  });
+
+  it('indexes CPA v8 /v8/management/config/api-keys connection groups with name, base-url, and auth_index', () => {
+    const idx = buildConfigProviderIndex({
+      'api-keys': {
+        claude: [
+          {
+            name: 'anyrouter-gemini',
+            'base-url': 'https://anyrouter.top',
+            keys: [
+              { 'api-key': 'sk-BdP000000000000000000uAB1', auth_index: 'idx-claude-anyrouter' },
+            ],
+          },
+        ],
+        gemini: [
+          {
+            name: 'anyrouter-gemini',
+            'base-url': 'https://anyrouter.top',
+            keys: [
+              { 'api-key': 'sk******B1', auth_index: 'idx-gemini-anyrouter' },
+            ],
+          },
+        ],
+        'openai-compatibility': [
+          {
+            name: 'vLLM-Cluster',
+            'base-url': 'http://10.18.4.22:8080/v1',
+            auth_index: 'idx-vllm-keyless',
+            keys: [],
+          },
+        ],
+      },
+    });
+
+    // Matches by auth_index even when key is masked or source is unknown
+    expect(lookupConfigProviderMeta(idx, {
+      auth_index: 'idx-gemini-anyrouter',
+      provider: 'gemini',
+      source: 'unknown',
+    })).toEqual({ providerName: 'anyrouter-gemini', baseUrl: 'https://anyrouter.top' });
+
+    // Matches by raw api-key on historical rows missing auth_index
+    expect(lookupConfigProviderMeta(idx, {
+      provider: 'claude',
+      source: 'sk-BdP000000000000000000uAB1',
+    })).toEqual({ providerName: 'anyrouter-gemini', baseUrl: 'https://anyrouter.top' });
+
+    // Matches keyless openai-compatibility group by group-level auth_index
+    expect(lookupConfigProviderMeta(idx, {
+      auth_index: 'idx-vllm-keyless',
+      provider: 'openai-compatible-vllm-cluster',
+    })).toEqual({ providerName: 'vLLM-Cluster', baseUrl: 'http://10.18.4.22:8080/v1' });
   });
 });

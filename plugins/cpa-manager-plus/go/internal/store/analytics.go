@@ -59,7 +59,7 @@ type eventRow struct {
 	ResponseUsageCount                                                                                                                 int64
 	ID                                                                                                                                 int64
 	TimestampMS                                                                                                                        int64
-	Provider, ExecutorType, Model, Alias, ResponseModel, APIKeyHash, AuthID, AuthIndex, AuthType, Source, BaseURL, ReasoningEffort, ServiceTier string
+	Provider, ExecutorType, Model, Alias, ResponseModel, APIKeyHash, AuthID, AuthIndex, AuthType, Source, BaseURL, AccountID, ReasoningEffort, ServiceTier string
 	InputTokens, OutputTokens, ReasoningTokens, CachedTokens, CacheReadTokens, CacheCreationTokens, TotalTokens                        int64
 	LatencyMS, TTFTMS                                                                                                                  sql.NullInt64
 	Failed                                                                                                                             int
@@ -189,6 +189,7 @@ func (s *Store) eventsWithWindow(ctx context.Context, request AnalyticsRequest) 
 	for i := range rows {
 		rows[i].Provider = resolvedProvider(rows[i], providerLookup)
 	}
+	s.backfillAuthDisplayMetadata(ctx, rows)
 	results := make([]eventRow, 0, len(rows))
 	for _, row := range rows {
 		if matchesStatus(row, request) && matches(row, request) && matchesSearch(row, request.Search) {
@@ -212,7 +213,7 @@ func matchesStatus(row eventRow, request AnalyticsRequest) bool {
 // internal SQL predicates and bound values. Provider stays raw: callers backfill
 // within their own range before identity/model filtering.
 func (s *Store) enrichedEvents(ctx context.Context, where string, args ...any) ([]eventRow, error) {
-	query := `select response_correlation_key,coalesce(event_hash,''),id,timestamp_ms,coalesce(provider,''),coalesce(executor_type,''),model,coalesce(alias,''),coalesce(response_model,''),coalesce(api_key_hash,''),coalesce(auth_id,''),coalesce(auth_index,''),coalesce(auth_type,''),coalesce(source,''),coalesce(base_url,''),coalesce(reasoning_effort,''),coalesce(service_tier,''),input_tokens,output_tokens,reasoning_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,total_tokens,latency_ms,ttft_ms,failed,fail_status_code,fail_summary,coalesce(response_headers_json,'') from usage_events where ` + where
+	query := `select response_correlation_key,coalesce(event_hash,''),id,timestamp_ms,coalesce(provider,''),coalesce(executor_type,''),model,coalesce(alias,''),coalesce(response_model,''),coalesce(api_key_hash,''),coalesce(auth_id,''),coalesce(auth_index,''),coalesce(auth_type,''),coalesce(source,''),coalesce(base_url,''),coalesce(account_id,''),coalesce(reasoning_effort,''),coalesce(service_tier,''),input_tokens,output_tokens,reasoning_tokens,cached_tokens,cache_read_tokens,cache_creation_tokens,total_tokens,latency_ms,ttft_ms,failed,fail_status_code,fail_summary,coalesce(response_headers_json,'') from usage_events where ` + where
 	// ponytail: O(N) candidate memory for this range; streaming with a provider
 	// evidence prepass is the upgrade path. Never limit aggregate input rows.
 	// Count matches globally, not only inside the selected time/filter window.
@@ -235,7 +236,7 @@ func (s *Store) enrichedEvents(ctx context.Context, where string, args ...any) (
 	for dbRows.Next() {
 		var row eventRow
 		var correlationKey sql.NullString
-		if err := dbRows.Scan(&correlationKey, &row.EventHash, &row.ID, &row.TimestampMS, &row.Provider, &row.ExecutorType, &row.Model, &row.Alias, &row.ResponseModel, &row.APIKeyHash, &row.AuthID, &row.AuthIndex, &row.AuthType, &row.Source, &row.BaseURL, &row.ReasoningEffort, &row.ServiceTier, &row.InputTokens, &row.OutputTokens, &row.ReasoningTokens, &row.CachedTokens, &row.CacheReadTokens, &row.CacheCreationTokens, &row.TotalTokens, &row.LatencyMS, &row.TTFTMS, &row.Failed, &row.FailStatus, &row.FailSummary, &row.ResponseHeadersJSON, &row.ObservedResponseModel, &row.ResponseObservationPresent, &row.ResponseObservationAmbiguous, &row.ObservedServiceTier, &row.ResponseTierAmbiguous, &row.ResponseUsageCount); err != nil {
+		if err := dbRows.Scan(&correlationKey, &row.EventHash, &row.ID, &row.TimestampMS, &row.Provider, &row.ExecutorType, &row.Model, &row.Alias, &row.ResponseModel, &row.APIKeyHash, &row.AuthID, &row.AuthIndex, &row.AuthType, &row.Source, &row.BaseURL, &row.AccountID, &row.ReasoningEffort, &row.ServiceTier, &row.InputTokens, &row.OutputTokens, &row.ReasoningTokens, &row.CachedTokens, &row.CacheReadTokens, &row.CacheCreationTokens, &row.TotalTokens, &row.LatencyMS, &row.TTFTMS, &row.Failed, &row.FailStatus, &row.FailSummary, &row.ResponseHeadersJSON, &row.ObservedResponseModel, &row.ResponseObservationPresent, &row.ResponseObservationAmbiguous, &row.ObservedServiceTier, &row.ResponseTierAmbiguous, &row.ResponseUsageCount); err != nil {
 			return nil, err
 		}
 		row.ResponseCorrelationKey = correlationKey.String
@@ -524,7 +525,121 @@ func lookupPrice(prices, lowerPrices map[string]Price, model string) Price {
 
 type accountAPIKeyStats struct {
 	stats
-	Source, APIKey, Provider, AuthType, AuthID, AuthIndex, BaseURL string
+	Source, APIKey, Provider, AuthType, AuthID, AuthIndex, BaseURL, AccountID string
+}
+
+type authDisplayHint struct {
+	BaseURL   string
+	AccountID string
+}
+
+func authDisplayBackfillKeys(authIndex, authID, provider, source string) []string {
+	keys := make([]string, 0, 4)
+	if idx := strings.TrimSpace(authIndex); idx != "" {
+		keys = append(keys, "idx:"+idx)
+	}
+	if id := strings.TrimSpace(authID); id != "" {
+		keys = append(keys, "id:"+id)
+	}
+	src := strings.TrimSpace(source)
+	if src != "" && !strings.EqualFold(src, "unknown") {
+		if prov := normalizeProvider(provider); prov != "" {
+			keys = append(keys, "ps:"+prov+"\x00"+src)
+		}
+		keys = append(keys, "src:"+src)
+	}
+	return keys
+}
+
+// backfillAuthDisplayMetadata fills missing base_url and account_id on older
+// events using newer rows of the same credential (within the current window and
+// across usage_events) so historical API-key rows stay consistent after upgrades.
+func (s *Store) backfillAuthDisplayMetadata(ctx context.Context, rows []eventRow) {
+	if len(rows) == 0 {
+		return
+	}
+	needsBackfill := false
+	hints := make(map[string]authDisplayHint)
+	recordHint := func(authIndex, authID, provider, source, baseURL, accountID string) {
+		cleanURL := SanitizeBaseURL(baseURL)
+		cleanAcct := strings.TrimSpace(accountID)
+		if cleanURL == "" && cleanAcct == "" {
+			return
+		}
+		for _, key := range authDisplayBackfillKeys(authIndex, authID, provider, source) {
+			cur := hints[key]
+			changed := false
+			if cur.BaseURL == "" && cleanURL != "" {
+				cur.BaseURL = cleanURL
+				changed = true
+			}
+			if cur.AccountID == "" && cleanAcct != "" {
+				cur.AccountID = cleanAcct
+				changed = true
+			}
+			if changed {
+				hints[key] = cur
+			}
+		}
+	}
+	for i := range rows {
+		if normalizeAuthTypeSnapshot(rows[i].AuthType) == "oauth" {
+			continue
+		}
+		cleanURL := SanitizeBaseURL(rows[i].BaseURL)
+		cleanAcct := strings.TrimSpace(rows[i].AccountID)
+		rows[i].BaseURL = cleanURL
+		rows[i].AccountID = cleanAcct
+		if cleanURL != "" || cleanAcct != "" {
+			recordHint(rows[i].AuthIndex, rows[i].AuthID, rows[i].Provider, rows[i].Source, cleanURL, cleanAcct)
+		}
+		if cleanURL == "" || cleanAcct == "" {
+			needsBackfill = true
+		}
+	}
+	if !needsBackfill {
+		return
+	}
+	// Supplement from latest non-empty rows across usage_events so viewing a past
+	// time range (before base_url/account_id existed) still inherits known metadata.
+	if s != nil && s.db != nil {
+		dbRows, err := s.db.QueryContext(ctx, `select coalesce(auth_index,''), coalesce(auth_id,''), coalesce(provider,''), coalesce(source,''), coalesce(base_url,''), coalesce(account_id,'') from usage_events where (base_url is not null and base_url <> '') or (account_id is not null and account_id <> '') order by timestamp_ms desc, id desc limit 2000`)
+		if err == nil {
+			defer dbRows.Close()
+			for dbRows.Next() {
+				var authIndex, authID, provider, source, baseURL, accountID string
+				if scanErr := dbRows.Scan(&authIndex, &authID, &provider, &source, &baseURL, &accountID); scanErr == nil {
+					recordHint(authIndex, authID, provider, source, baseURL, accountID)
+				}
+			}
+		}
+	}
+	if len(hints) == 0 {
+		return
+	}
+	for i := range rows {
+		if normalizeAuthTypeSnapshot(rows[i].AuthType) == "oauth" {
+			continue
+		}
+		if rows[i].BaseURL != "" && rows[i].AccountID != "" {
+			continue
+		}
+		for _, key := range authDisplayBackfillKeys(rows[i].AuthIndex, rows[i].AuthID, rows[i].Provider, rows[i].Source) {
+			h, ok := hints[key]
+			if !ok {
+				continue
+			}
+			if rows[i].BaseURL == "" && h.BaseURL != "" {
+				rows[i].BaseURL = h.BaseURL
+			}
+			if rows[i].AccountID == "" && h.AccountID != "" {
+				rows[i].AccountID = h.AccountID
+			}
+			if rows[i].BaseURL != "" && rows[i].AccountID != "" {
+				break
+			}
+		}
+	}
 }
 
 // SanitizeBaseURL normalizes an upstream base URL for display/storage while
@@ -1125,9 +1240,19 @@ func addAccountAPIKeyStats(group map[string]*accountAPIKeyStats, row eventRow, p
 		if baseURL := SanitizeBaseURL(row.BaseURL); baseURL != "" {
 			value.BaseURL = baseURL
 		}
-	} else if value.BaseURL == "" {
-		if baseURL := SanitizeBaseURL(row.BaseURL); baseURL != "" {
-			value.BaseURL = baseURL
+		if acctID := strings.TrimSpace(row.AccountID); acctID != "" {
+			value.AccountID = acctID
+		}
+	} else {
+		if value.BaseURL == "" {
+			if baseURL := SanitizeBaseURL(row.BaseURL); baseURL != "" {
+				value.BaseURL = baseURL
+			}
+		}
+		if value.AccountID == "" {
+			if acctID := strings.TrimSpace(row.AccountID); acctID != "" {
+				value.AccountID = acctID
+			}
 		}
 	}
 	value.add(row, price)
@@ -1147,6 +1272,9 @@ func accountAPIKeyStatsRows(group map[string]*accountAPIKeyStats) []map[string]a
 		row["auth_index"] = value.AuthIndex
 		if value.BaseURL != "" {
 			row["base_url"] = value.BaseURL
+		}
+		if value.AccountID != "" {
+			row["account_id"] = value.AccountID
 		}
 		out = append(out, row)
 	}
@@ -1422,6 +1550,7 @@ func eventJSON(row eventRow, price Price) map[string]any {
 		"auth_file_snapshot":      row.AuthID,
 		"source":                  sourceSnapshot(row),
 		"base_url":                SanitizeBaseURL(row.BaseURL),
+		"account_id":              strings.TrimSpace(row.AccountID),
 		"reasoning_effort":        row.ReasoningEffort,
 		"service_tier":            row.ServiceTier,
 		"response_service_tier":   dispTier,

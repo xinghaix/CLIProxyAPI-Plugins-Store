@@ -432,25 +432,33 @@ func (r *Runtime) ExecuteCandidate(ctx context.Context, id int64, action string)
 		return fmt.Errorf("invalid CPA Base URL")
 	}
 	headers := http.Header{"Authorization": []string{"Bearer " + connection.ManagementKey}, "Accept": []string{"application/json"}}
-	var method, target string
+	var method, v8Route, v0Route string
 	var body []byte
 	switch action {
 	case "enable":
 		method = http.MethodPatch
-		target = base.ResolveReference(&url.URL{Path: "/v0/management/auth-files/status"}).String()
+		v8Route, v0Route = "/v8/management/credentials/status", "/v0/management/auth-files/status"
 		headers.Set("Content-Type", "application/json")
 		body, _ = json.Marshal(map[string]any{"name": candidate.AuthFileName, "auth_index": candidate.AuthIndex, "disabled": false})
 	case "delete":
 		method = http.MethodDelete
-		endpoint := base.ResolveReference(&url.URL{Path: "/v0/management/auth-files"})
-		q := endpoint.Query()
-		q.Set("name", candidate.AuthFileName)
-		endpoint.RawQuery = q.Encode()
-		target = endpoint.String()
+		q := url.Values{"name": {candidate.AuthFileName}}.Encode()
+		v8Route = "/v8/management/credentials?" + q
+		v0Route = "/v0/management/auth-files?" + q
 	default:
 		return fmt.Errorf("unsupported candidate action")
 	}
-	response, err := do(ctx, method, target, headers, body)
+	invoke := func(route string) (pricesync.HTTPResponse, error) {
+		ref, parseErr := url.Parse(route)
+		if parseErr != nil {
+			return pricesync.HTTPResponse{}, parseErr
+		}
+		return do(ctx, method, base.ResolveReference(ref).String(), headers, body)
+	}
+	response, err := invoke(v8Route)
+	if err == nil && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed) {
+		response, err = invoke(v0Route)
+	}
 	if err != nil {
 		return err
 	}

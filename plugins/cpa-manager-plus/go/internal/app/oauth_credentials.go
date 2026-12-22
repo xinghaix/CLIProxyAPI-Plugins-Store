@@ -179,29 +179,55 @@ func looksLikeAPIKeySecret(value string) bool {
 	return false
 }
 
+func isSyntheticAPIKeyLabel(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	if lower == "" {
+		return true
+	}
+	return strings.HasSuffix(lower, "-apikey") ||
+		strings.HasSuffix(lower, "-api-key") ||
+		strings.HasSuffix(lower, "_apikey") ||
+		strings.HasSuffix(lower, "_api_key")
+}
+
 func isGenericBuiltinProvider(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "unknown", "api", "apikey", "api_key", "api-key", "oauth", "oauth2",
 		"openai-compatibility", "openai-compat", "openai_compat", "openai",
-		"claude", "anthropic", "codex", "gemini", "gemini-cli", "vertex", "antigravity":
+		"claude", "anthropic", "codex", "gemini", "gemini-cli", "gemini-interactions",
+		"vertex", "antigravity", "xai", "meta":
 		return true
 	default:
 		return false
 	}
 }
 
-func resolveAPIKeyProviderDisplayName(auth pluginapi.HostAuthFileEntry) string {
-	for _, candidate := range []string{auth.Label, auth.AccountID} {
-		trimmed := strings.TrimSpace(candidate)
-		if trimmed != "" && !looksLikeAPIKeySecret(trimmed) && !strings.EqualFold(trimmed, "unknown") {
-			return trimmed
+func extractCustomProviderDisplayName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || looksLikeAPIKeySecret(trimmed) {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{"openai-compatible-", "openai-compatibility-", "openai-compat-"} {
+		if strings.HasPrefix(lower, prefix) {
+			trimmed = strings.TrimSpace(trimmed[len(prefix):])
+			break
 		}
 	}
-	provider := strings.TrimSpace(auth.Provider)
-	if provider != "" && !looksLikeAPIKeySecret(provider) && !isGenericBuiltinProvider(provider) {
-		return provider
+	if trimmed == "" || looksLikeAPIKeySecret(trimmed) || isGenericBuiltinProvider(trimmed) || isSyntheticAPIKeyLabel(trimmed) {
+		return ""
 	}
-	return ""
+	return trimmed
+}
+
+func resolveAPIKeyProviderDisplayName(auth pluginapi.HostAuthFileEntry) string {
+	if label := strings.TrimSpace(auth.Label); label != "" && !looksLikeAPIKeySecret(label) && !strings.EqualFold(label, "unknown") && !isSyntheticAPIKeyLabel(label) {
+		return label
+	}
+	if acctID := strings.TrimSpace(auth.AccountID); acctID != "" && !looksLikeAPIKeySecret(acctID) && !strings.EqualFold(acctID, "unknown") {
+		return acctID
+	}
+	return extractCustomProviderDisplayName(auth.Provider)
 }
 
 // EnrichAnalyticsDisplayMetadata attaches provider_name and sanitized base_url
@@ -211,15 +237,14 @@ func (r *Runtime) EnrichAnalyticsDisplayMetadata(result map[string]any) {
 	if r == nil || result == nil {
 		return
 	}
+	var auths []pluginapi.HostAuthFileEntry
 	r.mu.Lock()
 	list := r.authList
 	r.mu.Unlock()
-	if list == nil {
-		return
-	}
-	auths, err := list()
-	if err != nil || len(auths) == 0 {
-		return
+	if list != nil {
+		if fetched, err := list(); err == nil {
+			auths = fetched
+		}
 	}
 	byIndex := make(map[string]AuthDisplayMetadata, len(auths))
 	byID := make(map[string]AuthDisplayMetadata, len(auths))
@@ -230,9 +255,9 @@ func (r *Runtime) EnrichAnalyticsDisplayMetadata(result map[string]any) {
 			BaseURL: store.SanitizeBaseURL(auth.BaseURL),
 			Label:   strings.TrimSpace(auth.Label),
 		}
-		if authType == "apikey" {
+		if authType != "oauth" {
 			meta.ProviderName = resolveAPIKeyProviderDisplayName(auth)
-		} else if meta.Label != "" && !looksLikeAPIKeySecret(meta.Label) {
+		} else if meta.Label != "" && !looksLikeAPIKeySecret(meta.Label) && !isSyntheticAPIKeyLabel(meta.Label) {
 			meta.ProviderName = meta.Label
 		}
 		if meta.ProviderName == "" && meta.BaseURL == "" {
@@ -291,14 +316,22 @@ func (r *Runtime) EnrichAnalyticsDisplayMetadata(result map[string]any) {
 					row["provider_name"] = meta.ProviderName
 				}
 			}
-			// Fallback for API-key rows whose custom provider name was recorded on the event
-			// even if the credential was later removed from host auth list.
-			if authType == "apikey" {
+			// Fallback for non-OAuth (API-key) rows using persisted account_id or
+			// custom provider name (e.g. openai-compatible-<name>) even if host.auth.list
+			// omits config-backed credentials or the credential was later removed.
+			if authType != "oauth" {
+				if curName, _ := row["provider_name"].(string); strings.TrimSpace(curName) == "" {
+					if acctID, _ := row["account_id"].(string); strings.TrimSpace(acctID) != "" && !looksLikeAPIKeySecret(acctID) {
+						row["provider_name"] = strings.TrimSpace(acctID)
+					}
+				}
 				if curName, _ := row["provider_name"].(string); strings.TrimSpace(curName) == "" {
 					for _, field := range []string{"provider", "auth_provider_snapshot"} {
-						if p, _ := row[field].(string); p != "" && !looksLikeAPIKeySecret(p) && !isGenericBuiltinProvider(p) {
-							row["provider_name"] = strings.TrimSpace(p)
-							break
+						if p, _ := row[field].(string); p != "" {
+							if extracted := extractCustomProviderDisplayName(p); extracted != "" {
+								row["provider_name"] = extracted
+								break
+							}
 						}
 					}
 				}

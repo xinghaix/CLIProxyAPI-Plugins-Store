@@ -23,6 +23,7 @@ type Event struct {
 	AuthType               string
 	Source                 string
 	BaseURL                string
+	AccountID              string
 	ReasoningEffort        string
 	ServiceTier            string
 	InputTokens            int64
@@ -72,8 +73,8 @@ func (s *Store) insertEventsCommitted(ctx context.Context, events []Event) (int,
 		event_hash, timestamp_ms, provider, executor_type, model, alias, api_key_hash, auth_id, auth_index, auth_type, source,
 		reasoning_effort, service_tier, input_tokens, output_tokens, reasoning_tokens, cached_tokens, cache_read_tokens,
 		cache_creation_tokens, total_tokens, latency_ms, ttft_ms, failed, fail_status_code, fail_summary,
-		response_headers_json, created_at_ms, response_model, response_correlation_key, base_url
-	) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		response_headers_json, created_at_ms, response_model, response_correlation_key, base_url, account_id
+	) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -87,7 +88,7 @@ func (s *Store) insertEventsCommitted(ctx context.Context, events []Event) (int,
 			event.AuthIndex, event.AuthType, event.Source, event.ReasoningEffort, event.ServiceTier, event.InputTokens,
 			event.OutputTokens, event.ReasoningTokens, event.CachedTokens, event.CacheReadTokens, event.CacheCreationTokens,
 			event.TotalTokens, nullableInt64(event.LatencyMS), nullableInt64(event.TTFTMS), boolInt(event.Failed), nullableInt(event.FailStatusCode),
-			nullableString(event.FailSummary), nullableString(event.ResponseHeadersJSON), now, nullableString(event.ResponseModel), nullableString(event.ResponseCorrelationKey), nullableString(event.BaseURL),
+			nullableString(event.FailSummary), nullableString(event.ResponseHeadersJSON), now, nullableString(event.ResponseModel), nullableString(event.ResponseCorrelationKey), nullableString(event.BaseURL), nullableString(event.AccountID),
 		)
 		if err != nil {
 			return 0, nil, fmt.Errorf("insert usage event: %w", err)

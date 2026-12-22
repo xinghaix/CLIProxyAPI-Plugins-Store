@@ -212,6 +212,7 @@ func ToEvent(record pluginapi.UsageRecord) store.Event {
 		AuthType:               strings.TrimSpace(record.AuthType),
 		Source:                 strings.TrimSpace(record.Source),
 		BaseURL:                store.SanitizeBaseURL(record.BaseURL),
+		AccountID:              strings.TrimSpace(record.AccountID),
 		ReasoningEffort:        strings.TrimSpace(record.ReasoningEffort),
 		ServiceTier:            strings.TrimSpace(record.ServiceTier),
 		InputTokens:            record.Detail.InputTokens,
