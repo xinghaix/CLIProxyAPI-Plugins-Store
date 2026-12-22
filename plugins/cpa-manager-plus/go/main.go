@@ -43,7 +43,7 @@ import (
 	"github.com/xinghaix/CLIProxyAPI-Plugins-Store/plugins/cpa-manager-plus/go/internal/pricesync"
 )
 
-var pluginVersion = "0.5.52"
+var pluginVersion = "0.5.53"
 
 const (
 	// minPluginSchemaVersion requires CPA v8 (schema >= 11 for host.context.wait).
