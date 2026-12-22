@@ -177,7 +177,7 @@ func cliproxyPluginFree(ptr unsafe.Pointer, len C.size_t) {
 //export cliproxyPluginShutdown
 func cliproxyPluginShutdown() { shutdownReset() }
 
-var pluginVersion = "0.3.15"
+var pluginVersion = "0.3.16"
 
 const minPluginSchemaVersion = pluginabi.SchemaVersionResponseInterceptorOmitRequestBodies
 
