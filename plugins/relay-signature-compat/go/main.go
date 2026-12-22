@@ -1,4 +1,4 @@
-// ABI bridge adapted from CLIProxyAPI v8.1.27 examples/plugin/request-lifecycle (MIT).
+// ABI bridge adapted from CLIProxyAPI v8.1.35 examples/plugin/request-lifecycle (MIT).
 package main
 
 /*
@@ -179,6 +179,18 @@ func cliproxyPluginShutdown() { shutdownReset() }
 
 var pluginVersion = "0.3.14"
 
+const minPluginSchemaVersion = pluginabi.SchemaVersionResponseInterceptorOmitRequestBodies
+
+func negotiatePluginSchemaVersion(hostSchema uint32) (uint32, error) {
+	if hostSchema < minPluginSchemaVersion {
+		return 0, fmt.Errorf("unsupported schema or invalid config")
+	}
+	if hostSchema > pluginabi.SchemaVersion {
+		return pluginabi.SchemaVersion, nil
+	}
+	return hostSchema, nil
+}
+
 func handleMethod(method string, raw []byte) ([]byte, error) {
 	if fastSkipMethod(method) {
 		return emptyOK, nil
@@ -186,8 +198,12 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		var req lifecycleRequest
-		if json.Unmarshal(raw, &req) != nil || req.SchemaVersion < pluginabi.SchemaVersion {
+		if json.Unmarshal(raw, &req) != nil {
 			return nil, fmt.Errorf("unsupported schema or invalid config")
+		}
+		schemaVersion, errSchema := negotiatePluginSchemaVersion(req.SchemaVersion)
+		if errSchema != nil {
+			return nil, errSchema
 		}
 		var cfg config
 		parsedRules, err := cfg.parseRules(req.ConfigYAML)
@@ -200,7 +216,7 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 			reconfigure(parsedRules, cfg)
 		}
 		return okEnvelope(registration{
-			SchemaVersion: pluginabi.SchemaVersion,
+			SchemaVersion: schemaVersion,
 			Metadata: pluginapi.Metadata{
 				Name:             "Relay Signature Compat",
 				Version:          pluginVersion,
@@ -233,6 +249,9 @@ func handleMethod(method string, raw []byte) ([]byte, error) {
 				ManagementAPI:          true,
 			},
 		})
+	case pluginabi.MethodPluginQuiesce:
+		mgmtHub.notifyShutdown()
+		return emptyOK, nil
 	case pluginabi.MethodManagementRegister:
 		return okEnvelope(managementRegistration())
 	case pluginabi.MethodManagementHandle:

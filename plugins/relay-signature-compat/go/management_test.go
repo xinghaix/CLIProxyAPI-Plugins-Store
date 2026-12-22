@@ -56,6 +56,7 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GET /plugins/relay-signature-compat/status",
+		"GET /plugins/relay-signature-compat/events/wait",
 		"POST /plugins/relay-signature-compat/cache/clear",
 		"POST /plugins/relay-signature-compat/diagnostics/reset",
 		"POST /plugins/relay-signature-compat/provenance/flush",
@@ -78,8 +79,8 @@ func TestManagementRegistrationAndEmbeddedPage(t *testing.T) {
 	if !bytes.Contains(page.Body, []byte("enc::v2::")) || !bytes.Contains(page.Body, []byte("enc::v1::")) {
 		t.Fatal("management page missing CPAMC enc::v2:: / enc::v1:: auth support")
 	}
-	if !bytes.Contains(page.Body, []byte(`const PLUGIN_ID = "relay-signature-compat"`)) || !bytes.Contains(page.Body, []byte("/v0/management/plugins/${PLUGIN_ID}/status")) {
-		t.Fatal("management page missing status endpoint wiring")
+	if !bytes.Contains(page.Body, []byte(`const PLUGIN_ID = "relay-signature-compat"`)) || !bytes.Contains(page.Body, []byte("/v0/management/plugins/${PLUGIN_ID}/status")) || !bytes.Contains(page.Body, []byte("/v0/management/plugins/${PLUGIN_ID}/events/wait")) {
+		t.Fatal("management page missing status or live push endpoint wiring")
 	}
 	if !bytes.Contains(page.Body, []byte("extractRedactedProviderKeys")) || !bytes.Contains(page.Body, []byte("maskApiKey")) {
 		t.Fatal("management page missing in-memory API key redaction helpers")

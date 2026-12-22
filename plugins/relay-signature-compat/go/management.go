@@ -40,6 +40,8 @@ const (
 	pluginLogoURL           = "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/relay-signature-compat/assets/logo.svg"
 	managementStatusRel     = "/plugins/relay-signature-compat/status"
 	managementStatusAbs     = "/v0/management/plugins/relay-signature-compat/status"
+	managementEventsWaitRel = "/plugins/relay-signature-compat/events/wait"
+	managementEventsWaitAbs = "/v0/management/plugins/relay-signature-compat/events/wait"
 	managementCacheClearRel = "/plugins/relay-signature-compat/cache/clear"
 	managementCacheClearAbs = "/v0/management/plugins/relay-signature-compat/cache/clear"
 	managementDiagResetRel  = "/plugins/relay-signature-compat/diagnostics/reset"
@@ -57,11 +59,12 @@ type managementRegistrationResponse struct {
 }
 
 type managementRequest struct {
-	Method  string      `json:"Method"`
-	Path    string      `json:"Path"`
-	Headers http.Header `json:"Headers,omitempty"`
-	Query   url.Values  `json:"Query,omitempty"`
-	Body    []byte      `json:"Body,omitempty"`
+	Method         string      `json:"Method"`
+	Path           string      `json:"Path"`
+	Headers        http.Header `json:"Headers,omitempty"`
+	Query          url.Values  `json:"Query,omitempty"`
+	Body           []byte      `json:"Body,omitempty"`
+	HostCallbackID string      `json:"host_callback_id,omitempty"`
 }
 
 type managementResponse struct {
@@ -135,6 +138,7 @@ type statusResponse struct {
 	Version          string            `json:"version"`
 	StartedAt        string            `json:"started_at"`
 	ReconfiguredAt   string            `json:"reconfigured_at"`
+	Revision         changeRevision    `json:"revision"`
 	Config           configView        `json:"config"`
 	Runtime          runtimeView       `json:"runtime"`
 	Counters         map[string]uint64 `json:"counters"`
@@ -158,6 +162,7 @@ func managementRegistration() managementRegistrationResponse {
 	return managementRegistrationResponse{
 		Routes: []pluginapi.ManagementRoute{
 			{Method: http.MethodGet, Path: managementStatusRel},
+			{Method: http.MethodGet, Path: managementEventsWaitRel},
 			{Method: http.MethodPost, Path: managementCacheClearRel},
 			{Method: http.MethodPost, Path: managementDiagResetRel},
 			{Method: http.MethodPost, Path: managementProvFlushRel},
@@ -195,6 +200,13 @@ func handleManagement(raw []byte) ([]byte, error) {
 	if strings.EqualFold(req.Method, http.MethodGet) && (reqPath == managementStatusRel || reqPath == managementStatusAbs) {
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, buildStatus(query)))
 	}
+	if strings.EqualFold(req.Method, http.MethodGet) && (reqPath == managementEventsWaitRel || reqPath == managementEventsWaitAbs) {
+		since := parseUint64Query(query, "since")
+		mask := parseDomainMask(query.Get("domains"))
+		timeout := parseLongPollTimeout(query)
+		res := mgmtHub.wait(since, mask, timeout, req.HostCallbackID)
+		return okEnvelope(jsonMgmtResponse(http.StatusOK, res))
+	}
 	if strings.EqualFold(req.Method, http.MethodPost) && (reqPath == managementCacheClearRel || reqPath == managementCacheClearAbs) {
 		mu.Lock()
 		cleared := len(saved)
@@ -219,6 +231,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 		if shouldClearDisk {
 			_, _, _, _ = flushProvenanceSnapshot("clear")
 		}
+		mgmtHub.publish(domainCache)
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{
 			"status":             "ok",
 			"cleared":            cleared,
@@ -247,6 +260,9 @@ func handleManagement(raw []byte) ([]byte, error) {
 				"error":   sanitizeStoreError(errFlush),
 			}))
 		}
+		if flushed {
+			mgmtHub.publish(domainCache)
+		}
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{
 			"status":  "ok",
 			"flushed": flushed,
@@ -263,6 +279,7 @@ func handleManagement(raw []byte) ([]byte, error) {
 		recentFull = false
 		recentRuleMisses = map[string]*ruleMissRecord{}
 		mu.Unlock()
+		mgmtHub.publish(domainEvents)
 		return okEnvelope(jsonMgmtResponse(http.StatusOK, map[string]any{"status": "ok"}))
 	}
 	return okEnvelope(jsonMgmtResponse(http.StatusNotFound, map[string]any{"error": "route_not_found", "path": reqPath}))
@@ -436,6 +453,7 @@ func buildStatus(query url.Values) statusResponse {
 		missesOut = append(missesOut, *rec)
 	}
 	allEvents := snapshotRecentEventsLocked()
+	revSnap := mgmtHub.snapshot()
 	mu.Unlock()
 
 	sort.Slice(missesOut, func(i, j int) bool {
@@ -486,6 +504,7 @@ func buildStatus(query url.Values) statusResponse {
 		Version:        pluginVersion,
 		StartedAt:      startSnap.Format(time.RFC3339),
 		ReconfiguredAt: reconfSnap.Format(time.RFC3339),
+		Revision:       revSnap,
 		Config: configView{
 			Diagnostics:             cfgSnap.Diagnostics,
 			CrossProtocolFallback:   fbMode,

@@ -217,6 +217,7 @@ func traceLocked(id, event string) {
 	if diagnostics {
 		log.Printf("relay-signature-compat request=%s event=%s", reqHex, event)
 	}
+	mgmtHub.publish(domainForDiagEvent(event))
 }
 
 func trace(id, event string) {
@@ -252,6 +253,7 @@ func setActiveLocked(id string, a *attempt) {
 		byToken[a.link.token] = id
 	}
 	adjustAttemptCountersLocked(a, 1)
+	mgmtHub.publish(domainCache)
 }
 
 func deleteActiveLocked(id string) *attempt {
@@ -266,6 +268,7 @@ func deleteActiveLocked(id string) *attempt {
 		}
 	}
 	adjustAttemptCountersLocked(a, -1)
+	mgmtHub.publish(domainCache)
 	return a
 }
 
@@ -299,6 +302,7 @@ func reset(next ruleSet, cfg config) {
 }
 
 func shutdownReset() {
+	mgmtHub.notifyShutdown()
 	mu.Lock()
 	provStopping = true
 	stopProvenanceTimerLocked()
@@ -354,6 +358,10 @@ func resetLocked(next ruleSet, cfg config, isConfigured bool) {
 	activeDirectNonStream.Store(0)
 	pendingSentTotal.Store(0)
 	reconfigAt = time.Now().UTC()
+	if isConfigured {
+		mgmtHub.rearm()
+		mgmtHub.publish(domainAll)
+	}
 }
 
 // reconfigure applies hot config reloads without wiping cached signatures or killing
@@ -370,8 +378,10 @@ func reconfigure(next ruleSet, cfg config) {
 		return
 	}
 	if configEqual(currentCfg, cfg) {
+		mgmtHub.rearm()
 		eventCounts["reconfigure_noop"]++
 		mu.Unlock()
+		mgmtHub.publish(domainEvents)
 		return
 	}
 	newEnabled, newPath, pathErr := resolveProvenanceStorage(cfg)
@@ -500,6 +510,7 @@ func reconfigure(next ruleSet, cfg config) {
 		// Advance ruleGen past authInvalidGen so newly started attempts for any re-added rule succeed.
 		ruleGen++
 	}
+	mgmtHub.rearm()
 	traceLocked("", "reconfigured")
 	mu.Unlock()
 
@@ -947,6 +958,7 @@ func recordRuleMissLocked(authID, model, requestedModel, sourceFormat, toFormat 
 	if rec, ok := recentRuleMisses[key]; ok {
 		rec.Count++
 		rec.LastSeenMs = now.UnixMilli()
+		mgmtHub.publish(domainEvents)
 		return
 	}
 	if len(recentRuleMisses) >= recentRuleMissCap {
@@ -971,6 +983,7 @@ func recordRuleMissLocked(authID, model, requestedModel, sourceFormat, toFormat 
 		Count:          1,
 		LastSeenMs:     now.UnixMilli(),
 	}
+	mgmtHub.publish(domainEvents)
 }
 
 func activeRetainedBytesLocked(exclude *attempt) int {

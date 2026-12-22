@@ -1520,10 +1520,9 @@
           <p class="card-subtitle" data-i18n="eventsSub"></p>
         </div>
         <div class="card-actions">
-          <select class="input input-sm" id="auto-refresh" aria-label="Auto refresh" style="width:auto;">
-            <option value="0" selected></option>
-            <option value="3000"></option>
-            <option value="10000"></option>
+          <select class="input input-sm" id="auto-refresh" aria-label="Live push" style="width:auto;">
+            <option value="live" selected></option>
+            <option value="off"></option>
           </select>
         </div>
       </div>
@@ -1884,9 +1883,8 @@
       presetDefault: "默认 (15m/30m/2048)",
       presetLong: "长思考 Agent (30m/1h/4096)",
       presetCompact: "紧凑 (5m/15m/512)",
-      autoOff: "自动刷新：关",
-      auto3s: "每 3 秒刷新",
-      auto10s: "每 10 秒刷新",
+      liveOn: "实时推送：开",
+      liveOff: "实时推送：关",
       errTimeout: "格式须为正数 Go 时长，且在 1s–1h 之间（如 15m）",
       errTTL: "格式须为正数 Go 时长，且在 1s–24h 之间（如 30m）",
       errKiB: "必须为 1–4096 之间的整数",
@@ -2097,9 +2095,8 @@
       presetDefault: "預設 (15m/30m/2048)",
       presetLong: "長思考 Agent (30m/1h/4096)",
       presetCompact: "精簡 (5m/15m/512)",
-      autoOff: "自動重新整理：關",
-      auto3s: "每 3 秒更新",
-      auto10s: "每 10 秒更新",
+      liveOn: "即時推送：開",
+      liveOff: "即時推送：關",
       errTimeout: "格式須為正數 Go 時長，且在 1s–1h 之間（如 15m）",
       errTTL: "格式須為正數 Go 時長，且在 1s–24h 之間（如 30m）",
       errKiB: "必須為 1–4096 之間的整數",
@@ -2310,9 +2307,8 @@
       presetDefault: "Default (15m/30m/2048)",
       presetLong: "Long Agent (30m/1h/4096)",
       presetCompact: "Compact (5m/15m/512)",
-      autoOff: "Auto-refresh: Off",
-      auto3s: "Every 3s",
-      auto10s: "Every 10s",
+      liveOn: "Live Push: On",
+      liveOff: "Live Push: Off",
       errTimeout: "Must be a valid Go duration between 1s and 1h",
       errTTL: "Must be a valid Go duration between 1s and 24h",
       errKiB: "Must be an integer between 1 and 4096",
@@ -2430,7 +2426,9 @@
     eventsCategory: "all",
     eventsQuery: "",
     rulesPage: 1,
-    fetchSeq: 0
+    fetchSeq: 0,
+    liveEnabled: true,
+    lastSeq: 0
   };
 
   const $ = (id) => document.getElementById(id);
@@ -2820,9 +2818,10 @@
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch {}
-      return { ok: res.ok, status: res.status, data, text };
-    } catch {
-      return { ok: false, status: 0, data: { error: "network_error" }, text: "" };
+      return { ok: res.ok, status: res.status, data, text, aborted: false };
+    } catch (err) {
+      const aborted = Boolean(err && err.name === "AbortError");
+      return { ok: false, status: 0, data: { error: aborted ? "aborted" : "network_error" }, text: "", aborted };
     }
   }
 
@@ -2838,6 +2837,11 @@
     $("btn-auth-toggle").classList.toggle("hidden", !showKeyBtn);
     if (mode === "auth") $("auth-bar").classList.remove("hidden");
     else if (mode === "ok") $("auth-bar").classList.add("hidden");
+    if (mode === "ok") {
+      if (typeof state._scheduleLiveSync === "function") state._scheduleLiveSync();
+    } else if (typeof state._stopLiveSync === "function") {
+      state._stopLiveSync();
+    }
   }
 
   // ---- Data Fetching (Paginated Status + Raw Config) ----
@@ -2888,6 +2892,9 @@
       return;
     }
     state.status = res.data;
+    if (res.data.revision && typeof res.data.revision.seq === "number" && res.data.revision.seq > 0) {
+      state.lastSeq = res.data.revision.seq;
+    }
     state.eventsPage = res.data.events_page || 1;
     renderOverview();
   }
@@ -3128,6 +3135,9 @@
     }
     setConnBadge("ok");
     state.status = stRes.data;
+    if (stRes.data.revision && typeof stRes.data.revision.seq === "number" && stRes.data.revision.seq > 0) {
+      state.lastSeq = stRes.data.revision.seq;
+    }
     if (keyMeta !== null) state.claudeKeyMeta = keyMeta;
     rebuildMergedCreds();
     state.eventsPage = stRes.data.events_page || 1;
@@ -3196,10 +3206,9 @@
       opt.textContent = t("perPageFmt", { n: opt.value });
     });
     const ar = $("auto-refresh");
-    if (ar && ar.options.length >= 3) {
-      ar.options[0].textContent = t("autoOff");
-      ar.options[1].textContent = t("auto3s");
-      ar.options[2].textContent = t("auto10s");
+    if (ar && ar.options.length >= 2) {
+      ar.options[0].textContent = t("liveOn");
+      ar.options[1].textContent = t("liveOff");
     }
 
     if (state.connected) setConnBadge("ok");
@@ -4243,6 +4252,9 @@
     ["overview", "rules", "settings"].forEach((id) => {
       $("panel-" + id).classList.toggle("hidden", id !== tab);
     });
+    if (tab === "overview" && state.status) {
+      renderOverview();
+    }
   }
 
   // ---- Wire Events ----
@@ -4447,19 +4459,135 @@
     $("btn-preset-long").addEventListener("click", () => applySettingsPreset("30m", "1h", 4096));
     $("btn-preset-compact").addEventListener("click", () => applySettingsPreset("5m", "15m", 512));
 
-    let autoTimer = null;
-    $("auto-refresh").addEventListener("change", () => {
-      clearInterval(autoTimer);
-      autoTimer = null;
-      const ms = Number($("auto-refresh").value) || 0;
-      if (ms > 0) {
-        autoTimer = setInterval(() => {
-          if (!document.hidden && state.connected && state.activeTab === "overview") {
-            refreshEventsOnly();
+    let liveAbort = null;
+    let liveRetryTimer = null;
+    let liveToken = 0;
+    let liveActive = false;
+
+    function stopLiveSync() {
+      liveToken++;
+      liveActive = false;
+      if (liveRetryTimer) {
+        clearTimeout(liveRetryTimer);
+        liveRetryTimer = null;
+      }
+      if (liveAbort) {
+        try { liveAbort.abort(); } catch {}
+        liveAbort = null;
+      }
+    }
+
+    function ensureLiveSync() {
+      if (!state.liveEnabled || !state.connected || document.hidden) return;
+      if (liveActive) return;
+      scheduleLiveSync();
+    }
+
+    function scheduleLiveSync() {
+      stopLiveSync();
+      if (!state.liveEnabled || !state.connected || document.hidden) return;
+      const myToken = liveToken;
+      liveActive = true;
+      let backoffMs = 1000;
+
+      const loop = async () => {
+        try {
+          while (myToken === liveToken && state.liveEnabled && state.connected && !document.hidden) {
+            const controller = typeof AbortController === "function" ? new AbortController() : null;
+            liveAbort = controller;
+            const qs = new URLSearchParams();
+            qs.set("since", String(state.lastSeq || 0));
+            qs.set("timeout", "20");
+            const res = await apiFetch(
+              `/v0/management/plugins/${PLUGIN_ID}/events/wait?` + qs.toString(),
+              controller ? { signal: controller.signal } : {}
+            );
+            if (liveAbort === controller) liveAbort = null;
+            if (myToken !== liveToken || res.aborted) return;
+
+            if (res.status === 401 || res.status === 403) {
+              setConnBadge("auth");
+              stopLiveSync();
+              return;
+            }
+            if (!res.ok || !res.data) {
+              const delay = backoffMs;
+              backoffMs = Math.min(backoffMs * 2, 15000);
+              await new Promise((resolve) => {
+                liveRetryTimer = setTimeout(() => { liveRetryTimer = null; resolve(); }, delay);
+              });
+              continue;
+            }
+
+            backoffMs = 1000;
+            const payload = res.data;
+            if (payload.revision && typeof payload.revision.seq === "number" && payload.revision.seq > 0) {
+              state.lastSeq = payload.revision.seq;
+            }
+            if (payload.reason === "busy") {
+              const delay = Math.max(500, Number(payload.retry_after_ms) || 2000);
+              await new Promise((resolve) => {
+                liveRetryTimer = setTimeout(() => { liveRetryTimer = null; resolve(); }, delay);
+              });
+              continue;
+            }
+            if (payload.reason === "shutdown") {
+              const delay = 1500;
+              await new Promise((resolve) => {
+                liveRetryTimer = setTimeout(() => { liveRetryTimer = null; resolve(); }, delay);
+              });
+              continue;
+            }
+            if (payload.changed) {
+              const domains = Array.isArray(payload.domains) ? payload.domains : [];
+              if (payload.reset || domains.includes("config")) {
+                await refreshAll(false);
+              } else if (state.activeTab === "overview") {
+                await refreshEventsOnly();
+              } else if (domains.includes("events") || domains.includes("cache")) {
+                // Keep overview metrics fresh when returning or viewing rule misses without disturbing edits.
+                const stRes = await apiFetch(buildStatusURL());
+                if (myToken !== liveToken) return;
+                if (stRes.ok && stRes.data) {
+                  state.status = stRes.data;
+                  if (stRes.data.revision && typeof stRes.data.revision.seq === "number" && stRes.data.revision.seq > 0) {
+                    state.lastSeq = stRes.data.revision.seq;
+                  }
+                }
+              }
+            }
           }
-        }, ms);
+        } finally {
+          if (myToken === liveToken) {
+            liveActive = false;
+          }
+        }
+      };
+
+      void loop();
+    }
+
+    $("auto-refresh").addEventListener("change", () => {
+      state.liveEnabled = $("auto-refresh").value !== "off";
+      if (state.liveEnabled) {
+        scheduleLiveSync();
+      } else {
+        stopLiveSync();
       }
     });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopLiveSync();
+      } else if (state.liveEnabled && state.connected) {
+        ensureLiveSync();
+      }
+    });
+    window.addEventListener("pagehide", stopLiveSync);
+    window.addEventListener("beforeunload", stopLiveSync);
+
+    state._scheduleLiveSync = ensureLiveSync;
+    state._stopLiveSync = stopLiveSync;
   }
 
   function applySettingsPreset(timeout, ttl, kib, diag) {
