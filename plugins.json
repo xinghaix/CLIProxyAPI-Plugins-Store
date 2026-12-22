@@ -17,7 +17,7 @@
       "name": "Developer Role Normalizer",
       "description": "Converts developer message roles to system for OpenAI-compatible providers (e.g. DeepSeek) that do not recognize the developer role.",
       "author": "xinghaix",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
       "logo": "",
       "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",

@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-`developer-role-normalizer` (`v0.3.10`) is a CPA request normalizer plugin for OpenAI-compatible upstream providers that do not support the `developer` message role. Before CPA forwards a request upstream, the plugin rewrites matched `messages[*].role == "developer"` values to `system`.
+`developer-role-normalizer` (`v0.3.11`) is a CPA request normalizer plugin for OpenAI-compatible upstream providers that do not support the `developer` message role. Before CPA forwards a request upstream, the plugin rewrites matched `messages[*].role == "developer"` values to `system`.
 
 The default policy is conservative: it only handles target formats `openai` / `codex` and model names containing `deepseek`.
 
@@ -224,7 +224,7 @@ The plugin must be built with `CGO_ENABLED=1` because it exports the CPA C ABI t
 Place the dynamic library in the CPA plugin directory, for example:
 
 ```text
-plugins/linux/amd64/developer-role-normalizer-v0.3.10.so
+plugins/linux/amd64/developer-role-normalizer-v0.3.11.so
 ```
 
 Restart CPA after installing or upgrading; already loaded dynamic libraries are not hot-swapped.

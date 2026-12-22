@@ -51,7 +51,7 @@ const (
 	defaultStrategy  = "role_to_system"
 )
 
-var pluginVersion = "0.3.10"
+var pluginVersion = "0.3.11"
 
 var activeConfig atomic.Value
 
