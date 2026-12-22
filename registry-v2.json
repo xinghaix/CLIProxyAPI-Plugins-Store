@@ -1,0 +1,393 @@
+{
+  "schema_version": 2,
+  "plugins": [
+    {
+      "id": "relay-signature-compat",
+      "name": "Relay Signature Compat",
+      "description": "Dual-protocol thinking signature cache & cross-protocol fallback for upstream Anthropic Messages and Gemini/Vertex channels across any downstream CPA protocol (Claude, OpenAI Chat/Responses, Codex, Gemini), with Gemini-backed Claude relay bypass sentinel injection, cross-channel thinking text preservation, alias-unified rule matching & cache sharing, HTTP 400 & in-band SSE error negative-feedback signature revocation self-healing, lock-light streaming fast paths, sliding-TTL LRU cache, decoupled long-TTL provenance index with redacted cold-snapshot persistence & idle debounce flush, full-protocol foreign-signature scrubbing, and an embedded management UI. Tested with CPA v8.1.27.",
+      "author": "xinghaix",
+      "version": "0.3.14",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
+      "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/relay-signature-compat/assets/logo.svg",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/relay-signature-compat",
+      "license": "MIT",
+      "tags": [
+        "anthropic",
+        "gemini",
+        "vertex",
+        "thinking",
+        "tool-use",
+        "cross-protocol",
+        "management-ui"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_linux_amd64.zip",
+            "sha256": "8a005512472e5ec0ef816b04bd7d4e85b8e65aeab8bed4e0971fe1123d0b0710",
+            "size": 4692617
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_linux_arm64.zip",
+            "sha256": "8879ae2ec82aae597fca17b70b13539f57bc77f4f23f22232ae20eea82e1aa59",
+            "size": 4252128
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_darwin_amd64.zip",
+            "sha256": "40e11d471b9c0f032ea97a84bce37146bc11bf760a5b2274b845d16b759c0d52",
+            "size": 2589281
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_darwin_arm64.zip",
+            "sha256": "adc4112900f88fcdef6fe49ed3ac31e1f272bf522380592dd6b9ea31a5ac00f1",
+            "size": 2390099
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_windows_amd64.zip",
+            "sha256": "a040d63fe5432e04c8a151d7a5b7de8455dd6e62e7457a556e4f739e4e1d2cdd",
+            "size": 4534685
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/relay-signature-compat-v0.3.14/relay-signature-compat_0.3.14_windows_arm64.zip",
+            "sha256": "6fa63bd18d5a08aa09e35bb1753bcdc2db4720628a619669edc9e1b5f4fad80e",
+            "size": 4071509
+          }
+        ]
+      }
+    },
+    {
+      "id": "developer-role-normalizer",
+      "name": "Developer Role Normalizer",
+      "description": "Converts developer message roles to system for OpenAI-compatible providers (e.g. DeepSeek) that do not recognize the developer role.",
+      "author": "xinghaix",
+      "version": "0.3.10",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/developer-role-normalizer",
+      "license": "MIT",
+      "tags": [
+        "request-normalizer",
+        "openai-compat",
+        "role-normalization"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_linux_amd64.zip",
+            "sha256": "6f8edca6911756bcf007dc4ac833347d1a97c9bdef14cad3c2aa81a02e8a1751",
+            "size": 4229815
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_linux_arm64.zip",
+            "sha256": "9dcff36ada07ee966217ad5a5c24e94cb4bc96961dd228eee0b8a54ae289b722",
+            "size": 3828721
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_darwin_amd64.zip",
+            "sha256": "0ab6e21d65c8741a7d8b7d8aca115eeac59552cc49d4504ebdcb09021309b872",
+            "size": 2320023
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_darwin_arm64.zip",
+            "sha256": "695e98c71a21c8f030abcbbf0ef2792b70f3417169cbf082eabddfb08ad69d92",
+            "size": 2142610
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_windows_amd64.zip",
+            "sha256": "ee4e3fe9ee3c0f5815dd72a5c4176a59bf20648cef3464ce453f078cd9692b5f",
+            "size": 4105455
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/developer-role-normalizer-v0.3.10/developer-role-normalizer_0.3.10_windows_arm64.zip",
+            "sha256": "291df7f101909aaecf3eb080113f6bd1c80647ffe055f3dc0a0b3beb7f610d45",
+            "size": 3680845
+          }
+        ]
+      }
+    },
+    {
+      "id": "cpa-manager-plus",
+      "name": "CPA Manager Plus",
+      "description": "In-process local Runtime for Manager Plus dashboard, usage, monitoring, Codex quota window keeper, and real Codex/xAI credential health inspection in CPA (local SQLite; no external Manager Server).",
+      "author": "xinghaix",
+      "version": "0.5.52",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
+      "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cpa-manager-plus/assets/logo.svg",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-manager-plus",
+      "license": "MIT",
+      "tags": [
+        "management-ui",
+        "monitoring",
+        "usage",
+        "local-runtime"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_linux_amd64.zip",
+            "sha256": "66af89eae5126f8abbcfe37903d76d917c1c915eb71d2255b99844d7d1bdac2d",
+            "size": 8550313
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_linux_arm64.zip",
+            "sha256": "158c30135253db71d7a5d2bab7ac54b7e6c8bba2507abf8fe6919729363fe2a5",
+            "size": 7842883
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_darwin_amd64.zip",
+            "sha256": "1ceaf2be609238ec340be4e4cf175c0a6a1260cf36dc4d82088345e90dec1522",
+            "size": 4775988
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_darwin_arm64.zip",
+            "sha256": "f4b068a1420c440c925e0cb132c48b592343dc47b19e495f686636a4453f774e",
+            "size": 4489844
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_windows_amd64.zip",
+            "sha256": "7f1e6b3ae1f047c0f5478e346a02cf2eb66bd98dc663c2e9876c45413b332370",
+            "size": 8372940
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-manager-plus-v0.5.52/cpa-manager-plus_0.5.52_windows_arm64.zip",
+            "sha256": "f1b087ffd6b74330b3c7435db36be3ad7578588db8e6f3fd688cb0dbc44a32c8",
+            "size": 7663783
+          }
+        ]
+      }
+    },
+    {
+      "id": "cpa-credential-splitter",
+      "name": "CPA Credential Importer",
+      "description": "Extracts JSON credential objects and object arrays from mixed text, then optionally imports them into CPA local auth storage through the host callback.",
+      "author": "JemmyIndex",
+      "version": "0.2.1",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cpa-credential-splitter",
+      "license": "MIT",
+      "tags": [
+        "management-api",
+        "credential-import",
+        "json",
+        "codex"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_linux_amd64.zip",
+            "sha256": "acdbe6db300540ff3262df3825b623a29cb4a98af907810d1f8f9cd03726f55e",
+            "size": 3977147
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_linux_arm64.zip",
+            "sha256": "fb73df69dc85ef404e03505a0de51eafb618d687c7f45c67ea7738604f34d489",
+            "size": 3612137
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_darwin_amd64.zip",
+            "sha256": "d3f1bf89eab177b9a25dd7ba9a8e0d447a55755c10a6d87fdfb14c36672c4c3b",
+            "size": 2177830
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_darwin_arm64.zip",
+            "sha256": "b35bdbae53908417f401946b53884a28e2b683f89646352e32dcf7b70d8e7f9b",
+            "size": 2014527
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_windows_amd64.zip",
+            "sha256": "f6392f3a4d441285618f73d17275b2fd5dff7f123fd765d8e6c6e6d854201ea1",
+            "size": 3860799
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cpa-credential-splitter-v0.2.1/cpa-credential-splitter_0.2.1_windows_arm64.zip",
+            "sha256": "c66d9e17f997e2e3e686efbdd2599a40e057d5f4e023c537a8dd8802a38b7ef0",
+            "size": 3470019
+          }
+        ]
+      }
+    },
+    {
+      "id": "codex-oauth-base-url",
+      "name": "Codex OAuth Base URL",
+      "description": "Rewrites the upstream base URL of Codex OAuth (ChatGPT subscription) credentials so a Codex account can target a self-hosted or third-party upstream.",
+      "author": "xinghaix",
+      "version": "0.1.2",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/codex-oauth-base-url",
+      "logo": "",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/codex-oauth-base-url",
+      "license": "MIT",
+      "tags": [
+        "auth-provider",
+        "codex",
+        "oauth",
+        "base-url",
+        "upstream-routing"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_linux_amd64.zip",
+            "sha256": "b16f59b6f1b8cdcaedc97dfa35b35de0c994631e31eb41fabb35dadcf86367af",
+            "size": 4123188
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_linux_arm64.zip",
+            "sha256": "2c399d681b79a9a23d741e63e0b1ea2ad62d16a49b20d6af623a45198586bfbf",
+            "size": 3733876
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_darwin_amd64.zip",
+            "sha256": "d4dced290fee8d0e55a2f9d6a4ed7d39d443e8b9d3160a0be32b79f38cfadb83",
+            "size": 2261062
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_darwin_arm64.zip",
+            "sha256": "39d4691a62053a8e7087bdd8809b915666ce2887c749f0b6039db15c434aedd2",
+            "size": 2086315
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_windows_amd64.zip",
+            "sha256": "38f385e72ad09a4b11f88fe98401de07aee8f2e5beab453cdf6db37738cd60cb",
+            "size": 4004109
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/codex-oauth-base-url-v0.1.2/codex-oauth-base-url_0.1.2_windows_arm64.zip",
+            "sha256": "22223552d069c903a25a9476d13b8269897411464cfb81476259d1dfdd819d06",
+            "size": 3587865
+          }
+        ]
+      }
+    },
+    {
+      "id": "cursor-oauth",
+      "name": "Cursor OAuth",
+      "description": "Cursor OAuth credentials provider and executor plugin for CLIProxyAPI with thinking stream, constraint injection, and official brand assets.",
+      "author": "kilolonion",
+      "version": "0.6.4",
+      "repository": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth",
+      "logo": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@main/plugins/cursor-oauth/assets/logo.svg",
+      "homepage": "https://github.com/xinghaix/CLIProxyAPI-Plugins-Store/tree/main/plugins/cursor-oauth",
+      "license": "MIT",
+      "tags": [
+        "auth-provider",
+        "executor",
+        "cursor",
+        "oauth",
+        "thinking-stream"
+      ],
+      "install": {
+        "type": "direct",
+        "artifacts": [
+          {
+            "goos": "linux",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_linux_amd64.zip",
+            "sha256": "9dfb01f916c2a494537b4b301194191efd4112dda5b79dbf2ddb29e4a77cff1f",
+            "size": 8169176
+          },
+          {
+            "goos": "linux",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_linux_arm64.zip",
+            "sha256": "6306f14335c16f8cdce241858b59855e1c9a9af5b173104618e7b206230b7acf",
+            "size": 7418072
+          },
+          {
+            "goos": "darwin",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_darwin_amd64.zip",
+            "sha256": "bda670c6e190f6023c27bd67a1f77644956a597de6d5d15def5ecbb9b03f0f95",
+            "size": 4490482
+          },
+          {
+            "goos": "darwin",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_darwin_arm64.zip",
+            "sha256": "c67a934ed159b0704de61c631806b5198ed443e4a58fb1cd42a51072fe83d25c",
+            "size": 4140765
+          },
+          {
+            "goos": "windows",
+            "goarch": "amd64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_windows_amd64.zip",
+            "sha256": "36149908d18fda935ddc5e3492592941cac056b97cb4d63acc07009e035639d1",
+            "size": 7955610
+          },
+          {
+            "goos": "windows",
+            "goarch": "arm64",
+            "url": "https://cdn.jsdelivr.net/gh/xinghaix/CLIProxyAPI-Plugins-Store@cdn/cursor-oauth-v0.6.4/cursor-oauth_0.6.4_windows_arm64.zip",
+            "sha256": "f6ac6a9dc6c629b301a9c371655377baca757cf0b8b13851840ae6948d9cc93b",
+            "size": 7173400
+          }
+        ]
+      }
+    }
+  ]
+}
