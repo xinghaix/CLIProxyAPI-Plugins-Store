@@ -1,5 +1,5 @@
 PLUGIN_ID := cpa-manager-plus
-VERSION := 0.5.53
+VERSION := 0.5.54
 
 .PHONY: build tidy web clean
 

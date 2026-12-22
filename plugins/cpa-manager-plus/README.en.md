@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-`cpa-manager-plus` (`v0.5.53`) adds a sidebar menu item named **CPA Manager Plus** to the CPA management UI, organizing **Dashboard, Request Monitoring, OAuth Credentials, Model Prices, Quota Windows (Window Keeper), and Configuration / Runtime Health** in a single tabbed workspace (plus config-gated Account Actions and Account Inspection).
+`cpa-manager-plus` (`v0.5.54`) adds a sidebar menu item named **CPA Manager Plus** to the CPA management UI, organizing **Dashboard, Request Monitoring, OAuth Credentials, Model Prices, Quota Windows (Window Keeper), and Configuration / Runtime Health** in a single tabbed workspace (plus config-gated Account Actions and Account Inspection).
 
 Starting with **0.4.0**, the plugin runs an in-process **local Runtime** (SQLite + workers) inside CPA. It **no longer depends on an external Manager Server or reverse proxy to `:18317`**, and natively supports **English, Simplified Chinese, Traditional Chinese, and Russian** with CPAMC light/dark theme bridging.
 
@@ -327,7 +327,7 @@ cd web && npm test
 cd ../go
 go test ./...
 go vet ./...
-nm ../cpa-manager-plus-v0.5.53.dylib | grep cliproxy_plugin_init
+nm ../cpa-manager-plus-v0.5.54.dylib | grep cliproxy_plugin_init
 ```
 
 Also check:

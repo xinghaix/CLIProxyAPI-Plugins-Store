@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-`cpa-manager-plus`（当前版本 `v0.5.53`）在 CPA 管理端提供一个侧栏菜单「CPA Manager Plus」，通过统一标签页承载**仪表盘、请求监控、OAuth 凭证、模型单价、额度窗口（Window Keeper）、配置与运行状态**（以及默认关闭、可在配置页开启总控的账号处置与账号巡检）。
+`cpa-manager-plus`（当前版本 `v0.5.54`）在 CPA 管理端提供一个侧栏菜单「CPA Manager Plus」，通过统一标签页承载**仪表盘、请求监控、OAuth 凭证、模型单价、额度窗口（Window Keeper）、配置与运行状态**（以及默认关闭、可在配置页开启总控的账号处置与账号巡检）。
 
 从 **0.4.0** 起，插件在 CPA 同进程内运行 **本地 Runtime**（SQLite + worker），**不再依赖外部 Manager Server / `:18317` 反向代理**，原生支持 **简体中文 / 繁體中文 / English / Русский** 四语切换与 CPAMC 浅色/暗色主题桥接。
 
@@ -327,7 +327,7 @@ cd web && npm test
 cd ../go
 go test ./...
 go vet ./...
-nm ../cpa-manager-plus-v0.5.53.dylib | grep cliproxy_plugin_init
+nm ../cpa-manager-plus-v0.5.54.dylib | grep cliproxy_plugin_init
 ```
 
 还应检查：
