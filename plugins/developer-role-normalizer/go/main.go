@@ -35,12 +35,13 @@ import "C"
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/tidwall/gjson"
 	"gopkg.in/yaml.v3"
 )
@@ -76,7 +77,23 @@ type envelopeError struct {
 // --- Lifecycle types ---
 
 type lifecycleRequest struct {
-	ConfigYAML []byte `json:"config_yaml"`
+	ConfigYAML    []byte `json:"config_yaml"`
+	SchemaVersion uint32 `json:"schema_version,omitempty"`
+}
+
+const minSupportedSchemaVersion = pluginabi.SchemaVersionRequestInterceptorOmitBody
+
+func negotiateSchemaVersion(hostSchema uint32) (uint32, error) {
+	if hostSchema == 0 {
+		return pluginabi.SchemaVersion, nil
+	}
+	if hostSchema < minSupportedSchemaVersion {
+		return 0, fmt.Errorf("unsupported host schema version %d; CLIProxyAPI v8 (schema >= %d) is required", hostSchema, minSupportedSchemaVersion)
+	}
+	if hostSchema > pluginabi.SchemaVersion {
+		return pluginabi.SchemaVersion, nil
+	}
+	return hostSchema, nil
 }
 
 type pluginConfig struct {
@@ -204,10 +221,11 @@ func cliproxyPluginShutdown() {}
 func handleMethod(method string, request []byte) ([]byte, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
-		if errConfigure := configure(request); errConfigure != nil {
+		schemaVersion, errConfigure := configure(request)
+		if errConfigure != nil {
 			return nil, errConfigure
 		}
-		return okEnvelope(pluginRegistration())
+		return okEnvelope(pluginRegistration(schemaVersion))
 	case pluginabi.MethodRequestNormalize:
 		return normalizeRequest(request)
 	default:
@@ -215,24 +233,28 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 	}
 }
 
-func configure(raw []byte) error {
+func configure(raw []byte) (uint32, error) {
 	var req lifecycleRequest
 	if len(raw) > 0 {
 		if errUnmarshal := json.Unmarshal(raw, &req); errUnmarshal != nil {
-			return errUnmarshal
+			return 0, errUnmarshal
 		}
+	}
+	schemaVersion, errSchema := negotiateSchemaVersion(req.SchemaVersion)
+	if errSchema != nil {
+		return 0, errSchema
 	}
 
 	cfg := defaultPluginConfig()
 	if len(req.ConfigYAML) > 0 {
 		var decoded pluginConfig
 		if errUnmarshal := yaml.Unmarshal(req.ConfigYAML, &decoded); errUnmarshal != nil {
-			return errUnmarshal
+			return 0, errUnmarshal
 		}
 		cfg = mergeConfig(cfg, decoded)
 	}
 	activeConfig.Store(normalizeConfig(cfg))
-	return nil
+	return schemaVersion, nil
 }
 
 func defaultPluginConfig() normalizerConfig {
@@ -299,9 +321,12 @@ func currentConfig() normalizerConfig {
 	return defaultPluginConfig()
 }
 
-func pluginRegistration() registration {
+func pluginRegistration(schemaVersion uint32) registration {
+	if schemaVersion == 0 {
+		schemaVersion = pluginabi.SchemaVersion
+	}
 	return registration{
-		SchemaVersion: pluginabi.SchemaVersion,
+		SchemaVersion: schemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name:             "Developer Role Normalizer",
 			Version:          pluginVersion,
